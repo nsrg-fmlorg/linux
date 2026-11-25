@@ -1450,6 +1450,20 @@ static inline u32 ntfs_reparse_bytes(u32 uni_len, bool is_absolute)
 			SymbolicLinkReparseBuffer.PathBuffer);
 }
 
+/*
+ * ntfs_path_on_drive - Is this a full path on a drive, such as C:/dir?
+ *
+ * Windows always has a separator after the colon of a full path.  Without
+ * it the colon is just a character of a name, as far as Linux is
+ * concerned.
+ */
+static bool ntfs_path_on_drive(const char *path)
+{
+	return ((path[0] >= 'A' && path[0] <= 'Z') ||
+		(path[0] >= 'a' && path[0] <= 'z')) &&
+	       path[1] == ':' && (path[2] == '/' || path[2] == '\\');
+}
+
 static struct REPARSE_DATA_BUFFER *
 ntfs_create_reparse_buffer(struct ntfs_sb_info *sbi, const char *symname,
 			   u32 size, u16 *nsize)
@@ -1460,7 +1474,7 @@ ntfs_create_reparse_buffer(struct ntfs_sb_info *sbi, const char *symname,
 	typeof(rp->SymbolicLinkReparseBuffer) *rs;
 	bool is_absolute;
 
-	is_absolute = symname[0] && symname[1] == ':';
+	is_absolute = ntfs_path_on_drive(symname);
 
 	rp = kzalloc(ntfs_reparse_bytes(2 * size + 2, is_absolute), GFP_NOFS);
 	if (!rp)
