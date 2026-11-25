@@ -124,6 +124,14 @@ this table marked with no it means default is without **no**.
        Creating a file together with a stream in a single call, and
        renaming a stream, are not supported. Enabled by default.
 
+   * - native_symlink=
+     - How readlink() gives the target of a symlink made by Windows to a
+       full path on a drive, such as C:\\dir. With ``raw``, the default, it
+       is given as it is stored, C:/dir, which cannot be followed. With
+       ``rel`` it is given as a path relative to the link, on the
+       assumption that the drive is this volume, as is always done for
+       junctions.
+
    * - nocase
      - Perform file name lookups case-insensitively.
 
