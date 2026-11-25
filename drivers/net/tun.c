@@ -1949,9 +1949,16 @@ static ssize_t tun_get_user(struct tun_struct *tun, struct tun_file *tfile,
 		if (err)
 			goto drop;
 
-		if (zerocopy)
+		if (zerocopy) {
 			err = zerocopy_sg_from_iter(skb, from);
-		else
+			/* The frags are the sender's pages, which it can
+			 * write to until the frame is sent;
+			 * skb_zcopy_init() says so only later, and the
+			 * virtio header may have the checksum completed
+			 * before.
+			 */
+			skb_shinfo(skb)->flags |= SKBFL_SHARED_FRAG;
+		} else
 			err = skb_copy_datagram_from_iter(skb, 0, from, len);
 
 		if (err) {
