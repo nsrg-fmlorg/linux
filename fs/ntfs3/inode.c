@@ -2204,7 +2204,8 @@ void ntfs_evict_inode(struct inode *inode)
 /*
  * ntfs_translate_junction
  *
- * Translate a Windows junction target to the Linux equivalent.
+ * Translate the target of a Windows junction, or of a symlink to a path
+ * on a drive, to the Linux equivalent.
  * On junctions, targets are always absolute (they include the drive
  * letter). We have no way of knowing if the target is for the current
  * mounted device or not so we just assume it is.
@@ -2323,6 +2324,30 @@ static int ntfs_strip_nt_prefix(char *name, int len)
 
 	memmove(name, name + prefix_len, len - prefix_len + 1);
 	return len - prefix_len;
+}
+
+/*
+ * ntfs_symlink_on_drive - Is a symlink target a full path on a drive?
+ * @rp:		reparse data of the link.
+ * @target:	link target, already with '\' turned into '/'.
+ *
+ * MS-FSCC 2.1.2.4: without SYMLINK_FLAG_RELATIVE the target is a full
+ * path name.  Windows writes it with a drive letter, as in C:/dir, which
+ * means nothing on this side.  A full path without a drive letter, such
+ * as a UNC name, is not one of these.
+ */
+static bool ntfs_symlink_on_drive(const struct REPARSE_DATA_BUFFER *rp,
+				  const char *target)
+{
+	if (rp->ReparseTag != IO_REPARSE_TAG_SYMLINK)
+		return false;
+	if (le32_to_cpu(rp->SymbolicLinkReparseBuffer.Flags) &
+	    SYMLINK_FLAG_RELATIVE)
+		return false;
+	/* A print name can have the prefix of a long path, \\?\C:\dir. */
+	if (!strncmp(target, "//?/", 4) || !strncmp(target, "/??/", 4))
+		target += 4;
+	return ntfs_path_on_drive(target);
 }
 
 static noinline int ntfs_readlink_hlp(const struct dentry *link_de,
@@ -2459,8 +2484,13 @@ static noinline int ntfs_readlink_hlp(const struct dentry *link_de,
 			goto out;
 	}
 
-	/* If this is a junction, translate the link target. */
-	if (rp->ReparseTag == IO_REPARSE_TAG_MOUNT_POINT)
+	/*
+	 * If this is a junction, translate the link target.  With
+	 * native_symlink=rel, also that of a symlink to a path on a drive.
+	 */
+	if (rp->ReparseTag == IO_REPARSE_TAG_MOUNT_POINT ||
+	    (sbi->options->native_symlink_rel &&
+	     ntfs_symlink_on_drive(rp, buffer)))
 		err = ntfs_translate_junction(sb, link_de, buffer, err, buflen);
 
 out:
