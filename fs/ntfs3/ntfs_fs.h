@@ -114,6 +114,7 @@ struct ntfs_mount_options {
 	unsigned ads : 1; /* ads support. */
 	unsigned ugm : 1; /* store user/group/mode in xattr. */
 	unsigned permissions : 1; /* Trust on-disk WSL uid, mode, devices. */
+	unsigned native_symlink_rel : 1; /* Translate absolute symlinks. */
 };
 
 /* Special value to unpack and deallocate. */
