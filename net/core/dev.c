@@ -8591,8 +8591,15 @@ EXPORT_SYMBOL_GPL(netdev_walk_all_upper_dev_rcu);
  */
 static bool netdev_passes_frame_down(const struct net_device *dev)
 {
-	return netif_is_lag_master(dev) || is_vlan_dev(dev) ||
-	       netif_is_macvlan(dev) || netif_is_bridge_master(dev);
+	/* af_packet calls this without RTNL.  What makes a device one of
+	 * these is set when the device is set up and stays set, except that
+	 * bond_ether_setup() drops IFF_MASTER for a moment; its callers
+	 * flush the senders afterwards.  IFF_BONDING of a slave comes and
+	 * goes, and does not count without IFF_MASTER.  Other bits of flags
+	 * and priv_flags can change meanwhile.
+	 */
+	return data_race(netif_is_lag_master(dev) || is_vlan_dev(dev) ||
+			 netif_is_macvlan(dev) || netif_is_bridge_master(dev));
 }
 
 /* A bridge can hold BR_MAX_PORTS ports, each of them stacked again, and
