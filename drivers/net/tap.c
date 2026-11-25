@@ -629,10 +629,16 @@ static ssize_t tap_get_user(struct tap_queue *q, void *msg_control,
 	if (!skb)
 		goto err;
 
-	if (zerocopy)
+	if (zerocopy) {
 		err = zerocopy_sg_from_iter(skb, from);
-	else
+		/* As in tun_get_user(): the frags are the sender's pages
+		 * until the frame is sent, and the virtio header may have
+		 * the checksum completed before skb_zcopy_init().
+		 */
+		skb_shinfo(skb)->flags |= SKBFL_SHARED_FRAG;
+	} else {
 		err = skb_copy_datagram_from_iter(skb, 0, from, len);
+	}
 
 	if (err) {
 		drop_reason = SKB_DROP_REASON_SKB_UCOPY_FAULT;
