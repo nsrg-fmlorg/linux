@@ -261,6 +261,17 @@ static void put_mount_options_rcu(struct rcu_head *head)
 	put_mount_options(container_of(head, struct ntfs_mount_options, rcu));
 }
 
+enum {
+	NATIVE_SYMLINK_RAW,
+	NATIVE_SYMLINK_REL,
+};
+
+static const struct constant_table ntfs_native_symlink_enums[] = {
+	{ "raw",	NATIVE_SYMLINK_RAW },
+	{ "rel",	NATIVE_SYMLINK_REL },
+	{}
+};
+
 enum Opt {
 	Opt_uid,
 	Opt_gid,
@@ -286,6 +297,7 @@ enum Opt {
 	Opt_ugm,
 	Opt_ugm_bool,
 	Opt_permissions,
+	Opt_native_symlink,
 	Opt_err,
 };
 
@@ -315,6 +327,8 @@ static const struct fs_parameter_spec ntfs_fs_parameters[] = {
 	fsparam_flag("ugm",		Opt_ugm),
 	fsparam_bool("ugm",		Opt_ugm_bool),
 	fsparam_flag("permissions",	Opt_permissions),
+	fsparam_enum("native_symlink",	Opt_native_symlink,
+		     ntfs_native_symlink_enums),
 	{}
 };
 // clang-format on
@@ -357,7 +371,7 @@ static int ntfs_fs_parse_param(struct fs_context *fc,
 		pr_err("ntfs3: unknown option \"%s\". Use uid,gid,umask,"
 		       "dmask,fmask,sys_immutable,discard,force,sparse,"
 		       "nohidden,hide_dot_files,windows_names,showmeta,acl,"
-		       "iocharset,nocase,delalloc,ads,ugm",
+		       "iocharset,nocase,delalloc,ads,ugm,native_symlink",
 		       param->key);
 		return -ENOPARAM;
 	}
@@ -457,6 +471,9 @@ static int ntfs_fs_parse_param(struct fs_context *fc,
 		break;
 	case Opt_permissions:
 		opts->permissions = 1;
+		break;
+	case Opt_native_symlink:
+		opts->native_symlink_rel = result.uint_32 == NATIVE_SYMLINK_REL;
 		break;
 	default:
 		/* Should not be here unless we forget add case. */
@@ -848,6 +865,8 @@ static int ntfs_show_options(struct seq_file *m, struct dentry *root)
 		seq_puts(m, ",ads");
 	if (opts->permissions)
 		seq_puts(m, ",permissions");
+	if (opts->native_symlink_rel)
+		seq_puts(m, ",native_symlink=rel");
 
 	return 0;
 }
