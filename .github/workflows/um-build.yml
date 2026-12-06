@@ -1,0 +1,38 @@
+name: um vector build
+on:
+  push:
+    branches: [umbuild-v12]
+concurrency:
+  group: um-build-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 12
+      - name: packages
+        run: sudo apt-get update -q && sudo apt-get install -y -q build-essential flex bison bc libelf-dev
+      - name: each commit of the series builds the vector driver
+        run: |
+          set -e
+          O=$RUNNER_TEMP/o
+          tip=$(git rev-parse HEAD~1)
+          commits=$(git rev-list --reverse $tip~7..$tip)
+          test "$(echo "$commits" | wc -l)" -eq 7
+          for c in $commits; do
+            git checkout -q -f $c
+            echo "== $(git log -1 --format='%h %s')"
+            make -s ARCH=um O=$O defconfig
+            scripts/config --file $O/.config -e UML_NET_VECTOR
+            make -s ARCH=um O=$O olddefconfig
+            grep UML_NET_VECTOR= $O/.config
+            make -s ARCH=um O=$O -j"$(nproc)" W=1 arch/um/drivers/vector_kern.o arch/um/drivers/vector_transports.o 2>&1 | tee $RUNNER_TEMP/w.log
+            ! grep -E 'error|warning' $RUNNER_TEMP/w.log
+          done
+      - name: the tip links
+        run: |
+          make -s ARCH=um O=$RUNNER_TEMP/o -j"$(nproc)" linux
+          ls -l $RUNNER_TEMP/o/linux
