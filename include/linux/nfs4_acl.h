@@ -6,6 +6,8 @@
 #ifndef _LINUX_NFS4_ACL_H
 #define _LINUX_NFS4_ACL_H
 
+#include <linux/kconfig.h>
+#include <linux/string.h>
 #include <linux/types.h>
 #include <linux/uidgid.h>
 
@@ -15,7 +17,23 @@ enum nfs4_acl_whotype {
 	NFS4_ACL_WHO_GROUP,
 	NFS4_ACL_WHO_EVERYONE,
 	NFS4_ACL_WHO_STRING,	/* a principal with no local id */
+	NFS4_ACL_WHO_OWNER_RIGHTS,
 };
+
+/*
+ * draft-ietf-nfsv4-acls-update-06 8.4.3: OWNER_RIGHTS@ matches as OWNER@
+ * does, and its presence cancels the rights the owner holds without any
+ * ACE, leaving those an ACE grants.  Where the server has no ACL_Choice
+ * attribute these are ACE4_READ_ACL and ACE4_WRITE_ACL.
+ */
+#define NFS4_ACL_OWNER_RIGHTS_NAME	"OWNER_RIGHTS@"
+
+static inline bool nfs4_acl_who_is_owner_rights(const char *who, u32 len)
+{
+	return IS_ENABLED(CONFIG_FS_NFS4_ACL_OWNER_RIGHTS) &&
+	       len == sizeof(NFS4_ACL_OWNER_RIGHTS_NAME) - 1 &&
+	       !memcmp(who, NFS4_ACL_OWNER_RIGHTS_NAME, len);
+}
 
 enum nfs4_acl_type {
 	NFS4ACL_NONE = 0,

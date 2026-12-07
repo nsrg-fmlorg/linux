@@ -7890,6 +7890,8 @@ static int nfs4_acl_decode_ace(const struct nfs_server *server,
 		ace->whotype = NFS4_ACL_WHO_GROUP;
 	else if (len == 9 && !memcmp(who, "EVERYONE@", 9))
 		ace->whotype = NFS4_ACL_WHO_EVERYONE;
+	else if (nfs4_acl_who_is_owner_rights(who, len))
+		ace->whotype = NFS4_ACL_WHO_OWNER_RIGHTS;
 	else {
 		ace->whotype = NFS4_ACL_WHO_NAMED;
 		if (ace->flag & NFS4_ACE_IDENTIFIER_GROUP)
@@ -8029,6 +8031,10 @@ static int nfs4_set_nfs4_acl(struct dentry *dentry, enum nfs4_acl_type type,
 			continue;
 		case NFS4_ACL_WHO_STRING:
 			p = xdr_encode_opaque(p, ace->who_str, ace->who_strlen);
+			continue;
+		case NFS4_ACL_WHO_OWNER_RIGHTS:
+			p = xdr_encode_opaque(p, NFS4_ACL_OWNER_RIGHTS_NAME,
+					      sizeof(NFS4_ACL_OWNER_RIGHTS_NAME) - 1);
 			continue;
 		}
 		if (ace->flag & NFS4_ACE_IDENTIFIER_GROUP)

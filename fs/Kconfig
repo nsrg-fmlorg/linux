@@ -102,6 +102,23 @@ config FS_DAX_PMD
 config FS_POSIX_ACL
 	def_bool n
 
+config FS_NFS4_ACL_OWNER_RIGHTS
+	bool "OWNER_RIGHTS@ in NFSv4 ACLs"
+	default n
+	help
+	  Accept the principal OWNER_RIGHTS@ in the NFSv4 ACLs of
+	  filesystems that have them, from user space and, as an NFS
+	  server, from clients.  An entry for it applies to the owner of
+	  the file and takes away the owner's standing right to read and
+	  change the ACL and to change the mode, as specified in the IETF
+	  draft draft-ietf-nfsv4-acls-update.
+
+	  This feature is based on an unratified IETF draft specification
+	  that may change.  Without it the name is one more special
+	  identifier the kernel does not know.
+
+	  If unsure, say N.
+
 config EXPORTFS
 	tristate
 

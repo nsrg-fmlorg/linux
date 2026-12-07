@@ -647,6 +647,12 @@ otherwise noted.
 	do so is the filesystem's decision.  The filesystem keeps the mode and
 	the ACL consistent: RFC 8881 6.4.1.1 and 6.4.1.2 say how.
 
+	Under CONFIG_FS_NFS4_ACL_OWNER_RIGHTS an ACE can have the principal
+	NFS4_ACL_WHO_OWNER_RIGHTS.  A filesystem that takes such an ACE
+	matches it as it does the owner's, and while the ACL has one it
+	refuses the owner what no ACE grants of reading and writing the
+	ACL.  A filesystem that does not do this refuses the ACE.
+
 
 The Address Space Object
 ========================

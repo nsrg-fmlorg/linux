@@ -819,8 +819,10 @@ __be32 nfsd4_acl_to_attr(struct inode *inode, enum nfs_ftype4 type,
 		return nfs_ok;
 	}
 
+	/* Neither has a place in a POSIX ACL. */
 	for (i = 0; i < acl->naces; i++)
-		if (acl->aces[i].whotype == NFS4_ACL_WHO_STRING)
+		if (acl->aces[i].whotype == NFS4_ACL_WHO_STRING ||
+		    acl->aces[i].whotype == NFS4_ACL_WHO_OWNER_RIGHTS)
 			return nfserr_badowner;
 
 	if (type == NF4DIR)
@@ -913,6 +915,11 @@ static struct {
 		.stringlen = sizeof("EVERYONE@") - 1,
 		.type      = NFS4_ACL_WHO_EVERYONE,
 	},
+	{
+		.string    = NFS4_ACL_OWNER_RIGHTS_NAME,
+		.stringlen = sizeof(NFS4_ACL_OWNER_RIGHTS_NAME) - 1,
+		.type      = NFS4_ACL_WHO_OWNER_RIGHTS,
+	},
 };
 
 int
@@ -921,6 +928,10 @@ nfs4_acl_get_whotype(char *p, u32 len)
 	int i;
 
 	for (i = 0; i < ARRAY_SIZE(s2t_map); i++) {
+		/* A name like any other unless the kernel accepts it. */
+		if (s2t_map[i].type == NFS4_ACL_WHO_OWNER_RIGHTS &&
+		    !nfs4_acl_who_is_owner_rights(p, len))
+			continue;
 		if (s2t_map[i].stringlen == len &&
 				0 == memcmp(s2t_map[i].string, p, len))
 			return s2t_map[i].type;
