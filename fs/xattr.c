@@ -2113,7 +2113,7 @@ bool nfs4_acl_type_hides_extended(enum nfs4_acl_type type)
 	return (type == NFS4ACL_ACL || type == NFS4ACL_DACL) &&
 	       !READ_ONCE(sysctl_nfs4_acl_legacy_extended);
 }
-EXPORT_SYMBOL_GPL(nfs4_acl_type_hides_extended);
+EXPORT_SYMBOL(nfs4_acl_type_hides_extended);
 
 bool nfs4_acl_has_extended(const struct nfs4_acl *acl)
 {
@@ -2122,7 +2122,7 @@ bool nfs4_acl_has_extended(const struct nfs4_acl *acl)
 			return true;
 	return false;
 }
-EXPORT_SYMBOL_GPL(nfs4_acl_has_extended);
+EXPORT_SYMBOL(nfs4_acl_has_extended);
 
 /**
  * nfs4_acl_hide_extended - drop the entries of extended principals
@@ -2139,7 +2139,7 @@ void nfs4_acl_hide_extended(struct nfs4_acl *acl)
 			acl->aces[n++] = acl->aces[i];
 	acl->naces = n;
 }
-EXPORT_SYMBOL_GPL(nfs4_acl_hide_extended);
+EXPORT_SYMBOL(nfs4_acl_hide_extended);
 
 /**
  * nfs4_acl_keep_extended - put back what the writer was not shown
@@ -2182,7 +2182,7 @@ struct nfs4_acl *nfs4_acl_keep_extended(const struct nfs4_acl *stored,
 	new->naces = n;
 	return new;
 }
-EXPORT_SYMBOL_GPL(nfs4_acl_keep_extended);
+EXPORT_SYMBOL(nfs4_acl_keep_extended);
 
 #ifdef CONFIG_SYSCTL
 static const struct ctl_table nfs4_acl_sysctls[] = {
