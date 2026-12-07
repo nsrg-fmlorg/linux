@@ -651,7 +651,9 @@ otherwise noted.
 	NFS4_ACL_WHO_OWNER_RIGHTS.  A filesystem that takes such an ACE
 	matches it as it does the owner's, and while the ACL has one it
 	refuses the owner what no ACE grants of reading and writing the
-	ACL.  A filesystem that does not do this refuses the ACE.
+	ACL.  The VFS asks ->permission with MAY_WRITE_ACL before the owner
+	changes the mode.  A filesystem that does not do this refuses the
+	ACE.
 
 
 The Address Space Object

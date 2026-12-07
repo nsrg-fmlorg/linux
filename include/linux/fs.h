@@ -100,7 +100,10 @@ typedef int (dio_iodone_t)(struct kiocb *iocb, loff_t offset,
 #define MAY_CHDIR		0x00000040
 /* called from RCU mode, don't block */
 #define MAY_NOT_BLOCK		0x00000080
-/* Asked of ->permission only, and only where IS_NFS4ACL(). */
+/*
+ * Asked of ->permission only, and only where IS_NFS4ACL().  The answer counts
+ * what the owner holds without an ACE, unless the ACL cancels it.
+ */
 #define MAY_WRITE_ACL		0x00000100
 #define MAY_WRITE_OWNER		0x00000200
 #define MAY_WRITE_TIMES		0x00000400

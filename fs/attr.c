@@ -81,13 +81,26 @@ EXPORT_SYMBOL(setattr_should_drop_suidgid);
 
 /*
  * An NFSv4 ACL can give a right to someone other than the owner.  Ask the
- * filesystem, on top of the checks below: this only ever grants.
+ * filesystem, on top of the checks below.
  */
 static bool nfs4_acl_grants(struct mnt_idmap *idmap, struct inode *inode,
 			    int mask)
 {
 	return IS_NFS4ACL(inode) && inode->i_op->permission &&
 	       inode->i_op->permission(idmap, inode, mask) == 0;
+}
+
+/*
+ * An NFSv4 ACL can also take from the owner a right held without any ACE:
+ * OWNER_RIGHTS@ in draft-ietf-nfsv4-acls-update-06 8.4.3 cancels those, and
+ * what an ACE grants stays.  Capabilities are not among them.
+ */
+static bool nfs4_acl_cancels(const struct mnt_idmap *idmap, struct inode *inode,
+			     int mask)
+{
+	return IS_NFS4ACL(inode) && inode->i_op->permission &&
+	       !capable_wrt_inode_uidgid(idmap, inode, CAP_FOWNER) &&
+	       inode->i_op->permission(idmap, inode, mask) != 0;
 }
 
 /**
@@ -225,6 +238,9 @@ int setattr_prepare(struct mnt_idmap *idmap, struct dentry *dentry,
 				return -EPERM;
 			/* The ACL gives the mode, not what runs as the owner. */
 			attr->ia_mode &= ~(S_ISUID | S_ISGID);
+		} else if (nfs4_acl_cancels(idmap, inode, MAY_WRITE_ACL)) {
+			/* 8.3.9 of the draft: the mode is set under ACE4_WRITE_ACL. */
+			return -EPERM;
 		}
 
 		if (ia_valid & ATTR_GID)
