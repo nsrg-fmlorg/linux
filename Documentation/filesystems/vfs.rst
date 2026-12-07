@@ -655,6 +655,14 @@ otherwise noted.
 	changes the mode.  A filesystem that does not do this refuses the
 	ACE.
 
+	Such a filesystem sets SB_I_NFS4XDACL and takes the type
+	NFS4ACL_XDACL as well: the dacl with every ACE in it, set as given.
+	A caller that uses NFS4ACL_ACL or NFS4ACL_DACL may not know the
+	principal, so where nfs4_acl_type_hides_extended() says so
+	get_nfs4_acl leaves those ACEs out with nfs4_acl_hide_extended(),
+	and set_nfs4_acl stores what nfs4_acl_keep_extended() makes of the
+	ACL the inode has and the one it was given.
+
 
 The Address Space Object
 ========================

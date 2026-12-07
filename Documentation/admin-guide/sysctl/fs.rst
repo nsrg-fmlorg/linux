@@ -130,6 +130,24 @@ This denotes the maximum number of mounts that may exist
 in a mount namespace.
 
 
+nfs4_acl_legacy_extended
+------------------------
+
+Filesystems with NFSv4 ACLs can hold entries for principals that RFC 8881
+does not define, such as ``OWNER_RIGHTS@``.  A program or an NFS client that
+does not know such a principal can lose the entry, or the whole ACL, when it
+writes back what it read.
+
+When set to "0" (the default), these entries are neither shown nor accepted
+in ``system.nfs4_acl`` and ``system.nfs4_dacl`` or in the NFSv4 attributes
+of the same names, and an ACL set through those keeps the entries the file
+already has, in their places.  They are read and set through
+``system.nfs4_xdacl``.  This departs from RFC 8881, which has the server
+return every entry and set an ACL as given.
+
+When set to "1" the entries appear and are set there like any other.
+
+
 nr_open
 -------
 
