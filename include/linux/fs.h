@@ -2178,6 +2178,11 @@ extern loff_t vfs_dedupe_file_range_one(struct file *src_file, loff_t src_pos,
 #define IS_NFS41ACL(inode)	(IS_NFS4ACL(inode) && \
 				 ((inode)->i_sb->s_iflags & SB_I_NFS41ACL))
 
+static inline bool IS_NFS4XDACL(const struct inode *inode)
+{
+	return IS_NFS4ACL(inode) && (inode->i_sb->s_iflags & SB_I_NFS4XDACL);
+}
+
 #define IS_DEADDIR(inode)	((inode)->i_flags & S_DEAD)
 #define IS_NOCMTIME(inode)	((inode)->i_flags & S_NOCMTIME)
 

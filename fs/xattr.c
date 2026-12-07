@@ -25,6 +25,8 @@
 #include <linux/vmalloc.h>
 #include <linux/posix_acl_xattr.h>
 #include <linux/rhashtable.h>
+#include <linux/overflow.h>
+#include <linux/sysctl.h>
 
 #include <linux/uaccess.h>
 
@@ -371,6 +373,8 @@ static const char *nfs4_acl_xattr_name(struct inode *inode,
 		return IS_NFS41ACL(inode) ? XATTR_NAME_NFSV4_DACL : NULL;
 	case NFS4ACL_SACL:
 		return IS_NFS41ACL(inode) ? XATTR_NAME_NFSV4_SACL : NULL;
+	case NFS4ACL_XDACL:
+		return IS_NFS4XDACL(inode) ? XATTR_NAME_NFSV4_XDACL : NULL;
 	default:
 		return NULL;
 	}
@@ -380,7 +384,7 @@ static const char *nfs4_acl_xattr_name(struct inode *inode,
  * vfs_get_nfs4_acl - get an NFSv4 ACL of an inode
  * @idmap: idmap of the mount
  * @dentry: the dentry of the inode
- * @type: acl, dacl or sacl
+ * @type: acl, dacl, sacl or xdacl
  *
  * The ACL is the one system.nfs4_acl presents, so LSMs are asked about that
  * attribute.  As with vfs_get_acl(), the ids are the filesystem's, and a
@@ -432,13 +436,14 @@ static void vfs_set_nfs4_acl_idmapped_mnt(const struct mnt_idmap *idmap,
  * vfs_set_nfs4_acl_locked - set an NFSv4 ACL of an inode
  * @idmap: idmap of the mount
  * @dentry: the dentry of the inode
- * @type: acl, dacl or sacl
+ * @type: acl, dacl, sacl or xdacl
  * @acl: the ACL to set, with ids as seen through @idmap
  *
  * The ids of @acl are translated in place into the filesystem's, as
  * vfs_set_acl() does.  The caller holds the inode lock.  Who may set the ACL
  * is the filesystem's decision: the ACL itself can grant it to someone other
- * than the owner.
+ * than the owner.  An extended principal comes in an xdacl only, unless
+ * fs.nfs4_acl_legacy_extended says otherwise.
  *
  * Return: 0 or a negative errno.
  */
@@ -452,6 +457,8 @@ int vfs_set_nfs4_acl_locked(const struct mnt_idmap *idmap,
 
 	if (!name)
 		return -EOPNOTSUPP;
+	if (nfs4_acl_type_hides_extended(type) && nfs4_acl_has_extended(acl))
+		return -EINVAL;
 	error = may_write_xattr(idmap, inode);
 	if (error)
 		return error;
@@ -782,6 +789,8 @@ static enum nfs4_acl_type nfs4_acl_xattr_type(struct inode *inode,
 		type = NFS4ACL_DACL;
 	else if (!strcmp(name, XATTR_NAME_NFSV4_SACL))
 		type = NFS4ACL_SACL;
+	else if (!strcmp(name, XATTR_NAME_NFSV4_XDACL))
+		type = NFS4ACL_XDACL;
 	else
 		return NFS4ACL_NONE;
 	if (!IS_ERR(xattr_resolve_name(inode, &name)))
@@ -2111,3 +2120,129 @@ void simple_xattr_cache_cleanup(struct simple_xattr_cache *cache)
 		cache->ht = NULL;
 	}
 }
+
+#ifdef CONFIG_FS_NFS4_ACL_OWNER_RIGHTS
+/*
+ * What a filesystem with NFSv4 ACLs does about the principals that RFC 8881
+ * does not have, for a caller that may not know them.
+ *
+ * Such a caller reads an ACL, cannot make sense of an entry, and writes back
+ * what it understood: the entry is gone, or the whole ACL is.  So the ACL
+ * types that RFC 8881 defines do not show these entries, and a write through
+ * one of them leaves the entries where they were.  NFS4ACL_XDACL shows all
+ * and sets what it is given.  RFC 8881 6.4.3.2 does the same with automatic
+ * inheritance: the acl attribute does not carry ACE4_INHERITED_ACE, and a
+ * client that sets it is taken not to understand the flags of the dacl.
+ */
+
+/*
+ * 0 is not what RFC 8881 says: there the acl and dacl attributes return every
+ * ACE (6.2.1, 6.4.3.2) and a SETATTR sets the ACL as given (6.4.1.2).  It is
+ * deliberate, for the reason above.  1 puts the extended principals back
+ * into the acl and the dacl, read and written as any other.
+ */
+static int sysctl_nfs4_acl_legacy_extended __read_mostly;
+
+/**
+ * nfs4_acl_type_hides_extended - whether an ACL of @type leaves them out
+ * @type: the type the caller asked by
+ *
+ * A sacl has no ALLOW or DENY entry and so none of these to hide.
+ */
+bool nfs4_acl_type_hides_extended(enum nfs4_acl_type type)
+{
+	return (type == NFS4ACL_ACL || type == NFS4ACL_DACL) &&
+	       !READ_ONCE(sysctl_nfs4_acl_legacy_extended);
+}
+EXPORT_SYMBOL(nfs4_acl_type_hides_extended);
+
+bool nfs4_acl_has_extended(const struct nfs4_acl *acl)
+{
+	for (u32 i = 0; i < acl->naces; i++)
+		if (nfs4_acl_who_is_extended(acl->aces[i].whotype))
+			return true;
+	return false;
+}
+EXPORT_SYMBOL(nfs4_acl_has_extended);
+
+/**
+ * nfs4_acl_hide_extended - drop the entries of extended principals
+ * @acl: the whole ACL, about to be returned by a type that hides them
+ *
+ * The other entries keep their order.
+ */
+void nfs4_acl_hide_extended(struct nfs4_acl *acl)
+{
+	u32 i, n = 0;
+
+	for (i = 0; i < acl->naces; i++)
+		if (!nfs4_acl_who_is_extended(acl->aces[i].whotype))
+			acl->aces[n++] = acl->aces[i];
+	acl->naces = n;
+}
+EXPORT_SYMBOL(nfs4_acl_hide_extended);
+
+/**
+ * nfs4_acl_keep_extended - put back what the writer was not shown
+ * @stored: the whole ACL the inode has now
+ * @acl: the ACL to set, which came by a type that hides them
+ *
+ * An entry of an extended principal stays behind as many of the other
+ * entries as it was behind in @stored, or at the end if @acl has fewer.
+ * That is by count and not by content, so writing back what was read gives
+ * @stored again, and nothing is inferred from what the caller changed.
+ *
+ * Return: the ACL to store, from kmalloc(), or NULL.  A who_str in it is the
+ * one in @acl.
+ */
+struct nfs4_acl *nfs4_acl_keep_extended(const struct nfs4_acl *stored,
+					const struct nfs4_acl *acl)
+{
+	struct nfs4_acl *new;
+	u32 i, j = 0, n = 0;
+
+	for (i = 0; i < stored->naces; i++)
+		if (nfs4_acl_who_is_extended(stored->aces[i].whotype))
+			n++;
+	new = kmalloc(struct_size(new, aces, size_add(acl->naces, n)),
+		      GFP_KERNEL);
+	if (!new)
+		return NULL;
+	new->flag = acl->flag;
+	n = 0;
+	for (i = 0; i < stored->naces; i++) {
+		if (nfs4_acl_who_is_extended(stored->aces[i].whotype)) {
+			new->aces[n++] = stored->aces[i];
+			continue;
+		}
+		if (j < acl->naces)
+			new->aces[n++] = acl->aces[j++];
+	}
+	while (j < acl->naces)
+		new->aces[n++] = acl->aces[j++];
+	new->naces = n;
+	return new;
+}
+EXPORT_SYMBOL(nfs4_acl_keep_extended);
+
+#ifdef CONFIG_SYSCTL
+static const struct ctl_table nfs4_acl_sysctls[] = {
+	{
+		.procname	= "nfs4_acl_legacy_extended",
+		.data		= &sysctl_nfs4_acl_legacy_extended,
+		.maxlen		= sizeof(int),
+		.mode		= 0644,
+		.proc_handler	= proc_dointvec_minmax,
+		.extra1		= SYSCTL_ZERO,
+		.extra2		= SYSCTL_ONE,
+	},
+};
+
+static int __init init_fs_nfs4_acl_sysctls(void)
+{
+	register_sysctl_init("fs", nfs4_acl_sysctls);
+	return 0;
+}
+fs_initcall(init_fs_nfs4_acl_sysctls);
+#endif /* CONFIG_SYSCTL */
+#endif /* CONFIG_FS_NFS4_ACL_OWNER_RIGHTS */

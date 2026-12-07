@@ -113,6 +113,12 @@ config FS_NFS4_ACL_OWNER_RIGHTS
 	  change the ACL and to change the mode, as specified in the IETF
 	  draft draft-ietf-nfsv4-acls-update.
 
+	  A program that does not know the principal cannot be trusted to
+	  write back an ACL it has read, so such entries are read and set
+	  through the xattr system.nfs4_xdacl and stay out of system.nfs4_acl
+	  and system.nfs4_dacl; see fs.nfs4_acl_legacy_extended in
+	  Documentation/admin-guide/sysctl/fs.rst.
+
 	  This feature is based on an unratified IETF draft specification
 	  that may change.  Without it the name is one more special
 	  identifier the kernel does not know.

@@ -35,11 +35,27 @@ static inline bool nfs4_acl_who_is_owner_rights(const char *who, u32 len)
 	       !memcmp(who, NFS4_ACL_OWNER_RIGHTS_NAME, len);
 }
 
+/*
+ * The special identifiers of RFC 8881 6.2.1.5 are all a client of that
+ * protocol knows.  Any other, of which draft-ietf-nfsv4-acls-update-06 8.4.3
+ * has OWNER_RIGHTS@, is an extended principal here.
+ */
+static inline bool nfs4_acl_who_is_extended(int whotype)
+{
+	return whotype == NFS4_ACL_WHO_OWNER_RIGHTS;
+}
+
+/*
+ * NFS4ACL_XDACL is the dacl with the ACEs of extended principals in it.  It
+ * is no attribute of RFC 8881: whoever asks for it by this type knows those
+ * principals, and whoever uses the others may not.
+ */
 enum nfs4_acl_type {
 	NFS4ACL_NONE = 0,
 	NFS4ACL_ACL,
 	NFS4ACL_DACL,
 	NFS4ACL_SACL,
+	NFS4ACL_XDACL,
 };
 
 /* RFC 8881 6.4.3.2: the flag of a dacl or sacl */
@@ -69,5 +85,23 @@ struct nfs4_acl {
 	uint32_t	naces;
 	struct nfs4_ace	aces[];
 };
+
+#ifdef CONFIG_FS_NFS4_ACL_OWNER_RIGHTS
+bool nfs4_acl_type_hides_extended(enum nfs4_acl_type type);
+bool nfs4_acl_has_extended(const struct nfs4_acl *acl);
+void nfs4_acl_hide_extended(struct nfs4_acl *acl);
+struct nfs4_acl *nfs4_acl_keep_extended(const struct nfs4_acl *stored,
+					const struct nfs4_acl *acl);
+#else
+static inline bool nfs4_acl_type_hides_extended(enum nfs4_acl_type type)
+{
+	return false;
+}
+
+static inline bool nfs4_acl_has_extended(const struct nfs4_acl *acl)
+{
+	return false;
+}
+#endif
 
 #endif /* _LINUX_NFS4_ACL_H */
