@@ -84,6 +84,42 @@ u32 nfsd4_xdacl_word2(u32 minorversion)
 }
 #endif
 
+/*
+ * RFC 8881 6.4.3 has an ACL that is given at a create set without
+ * modification, with nothing inherited (items 2 and 3).  The default here
+ * departs from that on purpose: the ACL is set after the object has taken
+ * what its directory hands down, by the creator and with the creator's
+ * rights, as a SETATTR straight after the create would be.  Where the
+ * inherited ACL has OWNER_RIGHTS@ and so leaves the creator no right to
+ * write the ACL, the create is refused with NFS4ERR_PERM, the error of RFC
+ * 8881 18.4.3 and 18.16.3 for an ACL the principal may not create files
+ * with, and no object is left.  Otherwise a member of a group area could
+ * shed the entry by creating the file with an ACL.  NTFS refuses the same
+ * create under an inherited OWNER RIGHTS entry.
+ *
+ * Set this to get RFC 8881 6.4.3 back: the ACL is then set as part of the
+ * create, whatever was inherited.
+ */
+static bool nfsd4_create_acl_as_given;
+module_param_named(create_acl_as_given, nfsd4_create_acl_as_given, bool, 0644);
+MODULE_PARM_DESC(create_acl_as_given,
+		 "Set an ACL given at a create whatever is inherited. Default: false");
+
+static bool nfsd4_acl_err_is_denial(int err)
+{
+	return err == -EPERM || err == -EACCES;
+}
+
+/* Whether the creator was not allowed the NFSv4 ACL sent with the create. */
+static bool nfsd4_create_acl_refused(const struct nfsd_attrs *attrs)
+{
+	if (!IS_ENABLED(CONFIG_FS_NFS4_ACL_OWNER_RIGHTS))
+		return false;
+	return (attrs->na_acl && nfsd4_acl_err_is_denial(attrs->na_paclerr)) ||
+	       (attrs->na_dacl && nfsd4_acl_err_is_denial(attrs->na_daclerr)) ||
+	       (attrs->na_xdacl && nfsd4_acl_err_is_denial(attrs->na_xdaclerr));
+}
+
 static void cleanup_async_copy(struct nfsd4_async_copy *copy);
 
 #ifdef CONFIG_NFSD_V4_2_INTER_SSC
@@ -301,6 +337,7 @@ nfsd4_create_file(struct svc_rqst *rqstp, struct svc_fh *fhp,
 	struct nfsd_attrs attrs = {
 		.na_iattr	= iap,
 		.na_seclabel	= &open->op_label,
+		.na_acl_at_create = READ_ONCE(nfsd4_create_acl_as_given),
 	};
 	struct dentry *parent, *child = ERR_PTR(-EINVAL);
 	__u32 v_mtime, v_atime;
@@ -470,6 +507,12 @@ set_attr:
 		open->op_bmval[1] &= ~FATTR4_WORD1_SACL;
 	if (attrs.na_xdaclerr)
 		open->op_bmval[2] &= ~nfsd4_xdacl_word2(1);
+	if (!status && nfsd4_create_acl_refused(&attrs)) {
+		/* v7.3 still holds the directory here and has not opened. */
+		vfs_unlink(&nop_mnt_idmap, d_inode(fhp->fh_dentry), child,
+			   NULL);
+		status = nfserr_perm;
+	}
 out:
 	end_creating(child);
 	nfsd_attrs_free(&attrs);
@@ -888,6 +931,7 @@ nfsd4_create(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
 		.na_seclabel	= &create->cr_label,
 		.na_dpacl	= create->cr_dpacl,
 		.na_pacl	= create->cr_pacl,
+		.na_acl_at_create = READ_ONCE(nfsd4_create_acl_as_given),
 	};
 	struct svc_fh resfh;
 	__be32 status;
@@ -991,6 +1035,11 @@ nfsd4_create(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
 	if (status)
 		goto out;
 
+	if (nfsd4_create_acl_refused(&attrs)) {
+		nfsd_remove_created(&cstate->current_fh, &resfh);
+		status = nfserr_perm;
+		goto out;
+	}
 	if (attrs.na_labelerr)
 		create->cr_bmval[2] &= ~FATTR4_WORD2_SECURITY_LABEL;
 	if (attrs.na_paclerr || attrs.na_dpaclerr)
