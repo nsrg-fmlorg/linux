@@ -288,7 +288,7 @@ static bool shmem_nfs4acl_enforced(const struct inode *inode)
 
 /*
  * Whether the ACL lets current do all of @want.  The owner reads and writes
- * the ACL without an ACE (RFC 8881 6.2.1.3.2), unless OWNER_RIGHTS@ is there
+ * the ACL without an ACE (RFC 8881 6.3.1.1), unless OWNER_RIGHTS@ is there
  * (draft-ietf-nfsv4-acls-update-06 8.4.3); CAP_FOWNER does so regardless.
  */
 static int shmem_nfs4acl_check(struct inode *inode, u32 want)
