@@ -8129,7 +8129,7 @@ static bool nfs4_xattr_list_nfs4_sacl(struct dentry *dentry)
 }
 
 static int nfs4_xattr_set_nfs4_xdacl(const struct xattr_handler *handler,
-				     const struct mnt_idmap *idmap,
+				     struct mnt_idmap *idmap,
 				     struct dentry *unused, struct inode *inode,
 				     const char *key, const void *buf,
 				     size_t buflen, int flags)
