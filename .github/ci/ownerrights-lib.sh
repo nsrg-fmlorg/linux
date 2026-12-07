@@ -31,6 +31,13 @@ as() {
 	[ -z "$out" ] || echo "$out" | head -3 | sed 's/^/    out: /' | cut -c1-150
 }
 
+# reads <user> <file>: nfs4_getfacl exits 0 even when it could not read, so
+# R is whether it printed an entry.
+reads() {
+	as "$1" "nfs4_getfacl $2"
+	if echo "$out" | grep -q '^[AD]:'; then R=0; else R=1; fi
+}
+
 nproj() { nfs4_getfacl "$1" 2>/dev/null | grep -c ':3000:'; }
 nori() { nfs4_getfacl "$1" 2>/dev/null | grep -c 'OWNER_RIGHTS@'; }
 
@@ -39,10 +46,10 @@ state() {
 	if ! [ -e "$1" ]; then echo "  gone"; ST=gone; return; fi
 	ST=$(stat -c '%a %u:%g' "$1")
 	rw=
-	for v in m1 m2 out; do
-		$(who $v) cat "$1" >/dev/null 2>&1 && r=r || r=-
-		$(who $v) sh -c ": >> '$1'" >/dev/null 2>&1 && w=w || w=-
-		rw="$rw $v:$r$w"
+	for mem in m1 m2 out; do
+		$(who $mem) cat "$1" >/dev/null 2>&1 && r=r || r=-
+		$(who $mem) sh -c ": >> '$1'" >/dev/null 2>&1 && w=w || w=-
+		rw="$rw $mem:$r$w"
 	done
 	NP=$(nproj "$1"); NO=$(nori "$1")
 	echo "  mode $ST$rw named=$NP owner_rights=$NO content=$(tr '\n' '|' < "$1" | cut -c1-30)"
@@ -86,13 +93,16 @@ area() {
 	[ $kind != or ] || want "the mode is unchanged" "${ST%% *}" "$M0"
 	try m1 "chmod 666 $f"; want "owner chmod 666" "$(nz $R)" $o
 	try m1 "chmod 777 $f"; want "owner chmod 777" "$(nz $R)" $o
-	a=refused; [ $kind != full ] || a=0
+	# A chmod by someone other than the owner, on the strength of an ACE,
+	# takes a kernel that asks the filesystem (NONOWNER_CHMOD=refused if not).
+	a=refused; [ $kind != full ] || a=${NONOWNER_CHMOD:-0}
 	try m2 "chmod 666 $f"; want "member, not the owner, chmod" "$(nz $R)" $a
 	try m1 "nfs4_setfacl -a A::2003:rw $f"; want "owner adds an ACE" "$(nz $R)" $o
 	try m1 "nfs4_setfacl -s A::OWNER@:rwatTnNcCy,A::GROUP@:rtncy,A::EVERYONE@:rtncy $f"
 	want "owner replaces the ACL" "$(nz $R)" $o
 	[ $kind != or ] || want "the group entry is still there" "$NP" 1
-	try m1 "nfs4_getfacl $f"; want "owner reads the ACL" "$(nz $R)" 0
+	fresh $f; reads m1 $f; want "owner reads the ACL" "$(nz $R)" 0
+	reads m2 $f; want "the other member reads the ACL" "$(nz $R)" 0
 	try m1 "chgrp 3001 $f"; want "owner chgrp to a group of theirs" "$(nz $R)" 0
 	try m1 "echo 1 >> $f"
 	try m1 "cp $W/src $f"
@@ -128,10 +138,10 @@ area() {
 	[ $kind = stock ] || want "OWNER_RIGHTS@ after the text copy back" "$NO" 1
 	echo "--- root writes the raw xattr back"
 	fresh $f
-	v=$(getfattr -e hex -n system.nfs4_acl $f 2>/dev/null |
+	raw=$(getfattr -e hex -n system.nfs4_acl $f 2>/dev/null |
 	    sed -n 's/^system.nfs4_acl=//p')
-	echo "  $(echo "$v" | cut -c1-70)..."
-	setfattr -n system.nfs4_acl -v "$v" $f; R=$?; echo "  rc=$R"
+	echo "  $(echo "$raw" | cut -c1-70)..."
+	setfattr -n system.nfs4_acl -v "$raw" $f; R=$?; echo "  rc=$R"
 	nfs4_getfacl $S/f | sed 's/^/    /'; state $S/f
 	want "raw copy back" $R 0
 	[ $kind = stock ] || want "OWNER_RIGHTS@ after the raw copy back" "$NO" 1
@@ -141,6 +151,27 @@ area() {
 	[ $kind = stock ] || want "OWNER_RIGHTS@ after root's chmod" "$NO" 1
 	as root "nfs4_setfacl -a A::2003:r $f"; state $S/f
 	want "root adds an ACE" $R 0
+}
+
+# The members exist by number only.  rpc.mountd looks the groups of a uid up
+# on the server where it is told to manage them, so give it entries to find.
+members() {
+	grep -q '^m1:' /etc/passwd && return
+	cp /etc/passwd /run/or.passwd; cp /etc/group /run/or.group
+	cat >> /run/or.passwd <<'P'
+m1:x:2001:2001::/run:/bin/sh
+m2:x:2002:2002::/run:/bin/sh
+out:x:2003:2003::/run:/bin/sh
+P
+	cat >> /run/or.group <<'G'
+m1:x:2001:
+m2:x:2002:
+out:x:2003:
+proj:x:3000:m1,m2
+solo:x:3001:m1
+G
+	mount --bind /run/or.passwd /etc/passwd
+	mount --bind /run/or.group /etc/group
 }
 
 prep() {
@@ -153,6 +184,7 @@ prep() {
 }
 
 nfsd_up() { # export root, then "path fsid" pairs
+	members
 	mount -t tmpfs tmpfs /var/lib/nfs
 	mkdir -p /var/lib/nfs/rpc_pipefs /var/lib/nfs/v4recovery
 	touch /var/lib/nfs/etab /var/lib/nfs/rmtab

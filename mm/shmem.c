@@ -274,6 +274,13 @@ static int shmem_nfs4acl;
 core_param(shmem_nfs4acl, shmem_nfs4acl, int, 0644);
 static DEFINE_XARRAY(shmem_nfs4acls);
 
+/* Inode numbers repeat from one tmpfs to the next. */
+static unsigned long shmem_nfs4acl_key(const struct inode *inode, int type)
+{
+	return ((unsigned long)inode->i_sb->s_dev << 40) + inode->i_ino * 4 +
+	       type;
+}
+
 /*
  * shmem_nfs4acl=1 stores ACLs and nothing else.  With 2 the ACL also says who
  * may read and write it and who may chmod, adds to what the mode allows of
@@ -294,7 +301,7 @@ static bool shmem_nfs4acl_enforced(const struct inode *inode)
 static int shmem_nfs4acl_check(struct inode *inode, u32 want)
 {
 	const struct nfs4_acl *acl = xa_load(&shmem_nfs4acls,
-					     inode->i_ino * 4 + NFS4ACL_ACL);
+					     shmem_nfs4acl_key(inode, NFS4ACL_ACL));
 	const u32 dflt = NFS4_ACE_READ_ACL | NFS4_ACE_WRITE_ACL;
 	bool owner = uid_eq(inode->i_uid, current_fsuid());
 	bool cancelled = false;
@@ -404,7 +411,7 @@ static struct nfs4_acl *shmem_get_nfs4_acl(const struct mnt_idmap *idmap,
 					   struct dentry *dentry,
 					   enum nfs4_acl_type type)
 {
-	unsigned long key = d_inode(dentry)->i_ino * 4 + type;
+	unsigned long key = shmem_nfs4acl_key(d_inode(dentry), type);
 	struct nfs4_acl *acl = xa_load(&shmem_nfs4acls, key);
 
 	if (shmem_nfs4acl_enforced(d_inode(dentry)) &&
@@ -418,7 +425,7 @@ static int shmem_set_nfs4_acl(const struct mnt_idmap *idmap,
 			      struct dentry *dentry, enum nfs4_acl_type type,
 			      const struct nfs4_acl *acl)
 {
-	unsigned long key = d_inode(dentry)->i_ino * 4 + type;
+	unsigned long key = shmem_nfs4acl_key(d_inode(dentry), type);
 	struct nfs4_acl *new;
 
 	if (shmem_nfs4acl_enforced(d_inode(dentry))) {
@@ -452,7 +459,7 @@ static void shmem_nfs4acl_inherit(struct inode *dir, struct inode *inode)
 
 	if (!shmem_nfs4acl_enforced(dir) || S_ISLNK(inode->i_mode))
 		return;
-	pacl = xa_load(&shmem_nfs4acls, dir->i_ino * 4 + NFS4ACL_ACL);
+	pacl = xa_load(&shmem_nfs4acls, shmem_nfs4acl_key(dir, NFS4ACL_ACL));
 	if (!pacl)
 		return;
 	acl = kmalloc(struct_size(acl, aces, pacl->naces), GFP_KERNEL);
@@ -482,7 +489,8 @@ static void shmem_nfs4acl_inherit(struct inode *dir, struct inode *inode)
 	acl->flag = 0;
 	acl->naces = n;
 	if (n)
-		kfree(xa_store(&shmem_nfs4acls, inode->i_ino * 4 + NFS4ACL_ACL,
+		kfree(xa_store(&shmem_nfs4acls,
+			       shmem_nfs4acl_key(inode, NFS4ACL_ACL),
 			       shmem_acl_dup(acl), GFP_KERNEL));
 	kfree(acl);
 }
