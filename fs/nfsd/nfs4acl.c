@@ -142,6 +142,13 @@ nfsd4_get_nfs4_acl(struct svc_rqst *rqstp, struct dentry *dentry,
 
 		if (IS_ERR(nacl))
 			return PTR_ERR(nacl);
+		/*
+		 * RFC 8881 6.2.1.4.1: clear in the acl attribute.  A
+		 * filesystem that marks what it hands down reports it here
+		 * too, and the client would send it back.
+		 */
+		for (u32 i = 0; i < nacl->naces; i++)
+			nacl->aces[i].flag &= ~NFS4_ACE_INHERITED_ACE;
 		*acl = nacl;
 		return 0;
 	}
