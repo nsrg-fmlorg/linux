@@ -57,6 +57,7 @@ struct nfsd_attrs {
 	struct nfs4_acl		*na_acl;	/* input, not owned */
 	struct nfs4_acl		*na_dacl;	/* input, not owned */
 	struct nfs4_acl		*na_sacl;	/* input, not owned */
+	struct nfs4_acl		*na_xdacl;	/* input, not owned */
 	bool			na_excl_create;	/* input */
 
 	int			na_labelerr;	/* output */
@@ -64,6 +65,7 @@ struct nfsd_attrs {
 	int			na_paclerr;	/* output */
 	int			na_daclerr;	/* output */
 	int			na_saclerr;	/* output */
+	int			na_xdaclerr;	/* output */
 };
 
 static inline void nfsd_attrs_free(struct nfsd_attrs *attrs)
@@ -79,7 +81,7 @@ static inline bool nfsd_attrs_valid(struct nfsd_attrs *attrs)
 	return (iap->ia_valid || (attrs->na_seclabel &&
 		attrs->na_seclabel->len) ||
 		attrs->na_pacl || attrs->na_dpacl || attrs->na_acl ||
-		attrs->na_dacl || attrs->na_sacl);
+		attrs->na_dacl || attrs->na_sacl || attrs->na_xdacl);
 }
 
 __be32		nfserrno (int errno);

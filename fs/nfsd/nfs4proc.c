@@ -58,6 +58,32 @@ module_param(inter_copy_offload_enable, bool, 0644);
 MODULE_PARM_DESC(inter_copy_offload_enable,
 		 "Enable inter server to server copy offload. Default: false");
 
+#ifdef CONFIG_FS_NFS4_ACL_OWNER_RIGHTS
+/*
+ * The attribute xdacl carries the ACEs of the principals RFC 8881 does not
+ * have, to the clients that ask for it.  It has no assigned number, so it is
+ * not offered unless the administrator says so, and under which number.
+ * Neither is to change while the server runs.
+ */
+static bool nfsd4_xdacl;
+module_param_named(xdacl, nfsd4_xdacl, bool, 0644);
+MODULE_PARM_DESC(xdacl,
+		 "Offer the provisional NFSv4 attribute xdacl. Default: false");
+
+static unsigned int nfsd4_xdacl_attr = CONFIG_FS_NFS4_XDACL_ATTR;
+module_param_named(xdacl_attr, nfsd4_xdacl_attr, uint, 0644);
+MODULE_PARM_DESC(xdacl_attr,
+		 "Provisional number of the NFSv4 attribute xdacl (93-95)");
+
+/* The bit of xdacl in the third bitmap word; it is not in NFSv4.0. */
+u32 nfsd4_xdacl_word2(u32 minorversion)
+{
+	if (!minorversion || !READ_ONCE(nfsd4_xdacl))
+		return 0;
+	return nfs4_xdacl_attr_word2(READ_ONCE(nfsd4_xdacl_attr));
+}
+#endif
+
 static void cleanup_async_copy(struct nfsd4_async_copy *copy);
 
 #ifdef CONFIG_NFSD_V4_2_INTER_SSC
@@ -87,6 +113,7 @@ check_attr_support(struct nfsd4_compound_state *cstate, u32 *bmval,
 {
 	struct dentry *dentry = cstate->current_fh.fh_dentry;
 	struct svc_export *exp = cstate->current_fh.fh_export;
+	u32 xdacl = nfsd4_xdacl_word2(cstate->minorversion);
 
 	if (!nfsd_attrs_supported(cstate->minorversion, bmval))
 		return nfserr_attrnotsupp;
@@ -100,6 +127,14 @@ check_attr_support(struct nfsd4_compound_state *cstate, u32 *bmval,
 		if (bmval[0] & FATTR4_WORD0_ACL)
 			return nfserr_attrnotsupp;
 	}
+	if (bmval[2] & xdacl) {
+		if (!IS_NFS4XDACL(d_inode(dentry)))
+			return nfserr_attrnotsupp;
+		/* As RFC 8881 6.4.1 has it for the acl and the dacl. */
+		if ((bmval[0] & FATTR4_WORD0_ACL) ||
+		    (bmval[1] & FATTR4_WORD1_DACL))
+			return nfserr_attrnotsupp;
+	}
 	if ((bmval[2] & (FATTR4_WORD2_POSIX_DEFAULT_ACL |
 					FATTR4_WORD2_POSIX_ACCESS_ACL)) &&
 					!IS_POSIXACL(d_inode(dentry)))
@@ -107,8 +142,13 @@ check_attr_support(struct nfsd4_compound_state *cstate, u32 *bmval,
 	if ((bmval[2] & FATTR4_WORD2_SECURITY_LABEL) &&
 			!(exp->ex_flags & NFSEXP_SECURITY_LABEL))
 		return nfserr_attrnotsupp;
-	if (writable && !bmval_is_subset(bmval, writable))
-		return nfserr_inval;
+	if (writable) {
+		const u32 w[3] = { writable[0], writable[1],
+				   writable[2] | xdacl };
+
+		if (!bmval_is_subset(bmval, w))
+			return nfserr_inval;
+	}
 	if (writable && (bmval[2] & FATTR4_WORD2_MODE_UMASK) &&
 			(bmval[1] & FATTR4_WORD1_MODE))
 		return nfserr_inval;
@@ -314,7 +354,8 @@ nfsd4_create_file(struct svc_rqst *rqstp, struct svc_fh *fhp,
 		if (status != nfs_ok)
 			goto out;
 	}
-	status = nfsd4_acl41_to_attr(open->op_dacl, open->op_sacl, &attrs);
+	status = nfsd4_acl41_to_attr(open->op_dacl, open->op_sacl,
+				     open->op_xdacl, &attrs);
 	if (status)
 		goto out;
 
@@ -427,6 +468,8 @@ set_attr:
 		open->op_bmval[1] &= ~FATTR4_WORD1_DACL;
 	if (attrs.na_saclerr)
 		open->op_bmval[1] &= ~FATTR4_WORD1_SACL;
+	if (attrs.na_xdaclerr)
+		open->op_bmval[2] &= ~nfsd4_xdacl_word2(1);
 out:
 	end_creating(child);
 	nfsd_attrs_free(&attrs);
@@ -888,7 +931,8 @@ nfsd4_create(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
 		if (status != nfs_ok)
 			goto out_aftermask;
 	}
-	status = nfsd4_acl41_to_attr(create->cr_dacl, create->cr_sacl, &attrs);
+	status = nfsd4_acl41_to_attr(create->cr_dacl, create->cr_sacl,
+				     create->cr_xdacl, &attrs);
 	if (status != nfs_ok)
 		goto out_aftermask;
 	current->fs->umask = create->cr_umask;
@@ -959,6 +1003,8 @@ nfsd4_create(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
 		create->cr_bmval[1] &= ~FATTR4_WORD1_DACL;
 	if (attrs.na_saclerr)
 		create->cr_bmval[1] &= ~FATTR4_WORD1_SACL;
+	if (attrs.na_xdaclerr)
+		create->cr_bmval[2] &= ~nfsd4_xdacl_word2(1);
 	set_change_info(&create->cr_cinfo, &cstate->current_fh);
 	fh_dup2(&cstate->current_fh, &resfh);
 out:
@@ -988,7 +1034,8 @@ nfsd4_getattr(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
 
 	getattr->ga_bmval[0] &= nfsd_suppattrs[cstate->minorversion][0];
 	getattr->ga_bmval[1] &= nfsd_suppattrs[cstate->minorversion][1];
-	getattr->ga_bmval[2] &= nfsd_suppattrs[cstate->minorversion][2];
+	getattr->ga_bmval[2] &= nfsd_suppattrs[cstate->minorversion][2] |
+			      nfsd4_xdacl_word2(cstate->minorversion);
 
 	getattr->ga_fhp = &cstate->current_fh;
 	return nfs_ok;
@@ -1112,7 +1159,8 @@ nfsd4_readdir(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
 
 	readdir->rd_bmval[0] &= nfsd_suppattrs[cstate->minorversion][0];
 	readdir->rd_bmval[1] &= nfsd_suppattrs[cstate->minorversion][1];
-	readdir->rd_bmval[2] &= nfsd_suppattrs[cstate->minorversion][2];
+	readdir->rd_bmval[2] &= nfsd_suppattrs[cstate->minorversion][2] |
+			      nfsd4_xdacl_word2(cstate->minorversion);
 
 	if ((cookie == 1) || (cookie == 2) ||
 	    (cookie == 0 && memcmp(readdir->rd_verf.data, zeroverf.data, NFS4_VERIFIER_SIZE)))
@@ -1338,7 +1386,8 @@ nfsd4_setattr(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
 
 	if (status)
 		goto out;
-	status = nfsd4_acl41_to_attr(setattr->sa_dacl, setattr->sa_sacl, &attrs);
+	status = nfsd4_acl41_to_attr(setattr->sa_dacl, setattr->sa_sacl,
+				     setattr->sa_xdacl, &attrs);
 	if (status)
 		goto out;
 	/*
@@ -1364,6 +1413,8 @@ nfsd4_setattr(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
 		status = nfserrno(attrs.na_daclerr);
 	if (!status)
 		status = nfserrno(attrs.na_saclerr);
+	if (!status)
+		status = nfserrno(attrs.na_xdaclerr);
 out:
 	fh_drop_write(&cstate->current_fh);
 out_err:

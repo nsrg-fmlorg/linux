@@ -851,12 +851,17 @@ static __be32 nfsd4_check_acl41(const struct nfs4_acl *acl, u32 type0, u32 type1
 }
 
 __be32 nfsd4_acl41_to_attr(struct nfs4_acl *dacl, struct nfs4_acl *sacl,
-			   struct nfsd_attrs *attr)
+			   struct nfs4_acl *xdacl, struct nfsd_attrs *attr)
 {
 	__be32 status = nfs_ok;
 
 	if (dacl)
 		status = nfsd4_check_acl41(dacl, NFS4_ACE_ACCESS_ALLOWED_ACE_TYPE,
+					   NFS4_ACE_ACCESS_DENIED_ACE_TYPE);
+	/* The xdacl is a dacl in everything but the principals it takes. */
+	if (xdacl && status == nfs_ok)
+		status = nfsd4_check_acl41(xdacl,
+					   NFS4_ACE_ACCESS_ALLOWED_ACE_TYPE,
 					   NFS4_ACE_ACCESS_DENIED_ACE_TYPE);
 	if (sacl && status == nfs_ok)
 		status = nfsd4_check_acl41(sacl, NFS4_ACE_SYSTEM_AUDIT_ACE_TYPE,
@@ -864,6 +869,7 @@ __be32 nfsd4_acl41_to_attr(struct nfs4_acl *dacl, struct nfs4_acl *sacl,
 	if (status == nfs_ok) {
 		attr->na_dacl = dacl;
 		attr->na_sacl = sacl;
+		attr->na_xdacl = xdacl;
 	}
 	return status;
 }

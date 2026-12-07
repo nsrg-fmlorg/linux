@@ -658,6 +658,11 @@ nfsd_setattr(struct svc_rqst *rqstp, struct svc_fh *fhp,
 		attr->na_saclerr = vfs_set_nfs4_acl_locked(&nop_mnt_idmap,
 							   dentry, NFS4ACL_SACL,
 							   attr->na_sacl);
+	if (attr->na_xdacl)
+		attr->na_xdaclerr = vfs_set_nfs4_acl_locked(&nop_mnt_idmap,
+							    dentry,
+							    NFS4ACL_XDACL,
+							    attr->na_xdacl);
 out_fill_attrs:
 	/*
 	 * RFC 1813 Section 3.3.2 does not mandate that an NFS server
