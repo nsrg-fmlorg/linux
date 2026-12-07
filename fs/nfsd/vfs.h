@@ -57,6 +57,7 @@ struct nfsd_attrs {
 	struct nfs4_acl		*na_acl;	/* input, not owned */
 	struct nfs4_acl		*na_dacl;	/* input, not owned */
 	struct nfs4_acl		*na_sacl;	/* input, not owned */
+	bool			na_excl_create;	/* input */
 
 	int			na_labelerr;	/* output */
 	int			na_dpaclerr;	/* output */

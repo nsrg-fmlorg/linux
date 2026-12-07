@@ -5455,6 +5455,7 @@ static void nfsd4_file_init(const struct svc_fh *fh, struct nfs4_file *fp)
 	RCU_INIT_POINTER(fp->fi_deleg_file, NULL);
 	fp->fi_rdeleg_file = NULL;
 	fp->fi_had_conflict = false;
+	fp->fi_excl_create = false;
 	fp->fi_share_deny = 0;
 	memset(fp->fi_fds, 0, sizeof(fp->fi_fds));
 	memset(fp->fi_access, 0, sizeof(fp->fi_access));
@@ -5955,6 +5956,33 @@ nfsd4_file_hash_lookup(const struct svc_fh *fhp)
 	}
 	rcu_read_unlock();
 	return NULL;
+}
+
+/**
+ * nfsd4_excl_create_setattr - is this the SETATTR that ends an exclusive create?
+ * @fhp: the file
+ *
+ * EXCLUSIVE4 cannot carry attributes, so the client sets them with a SETATTR
+ * once the OPEN has returned.  RFC 8881 6.4.3 has the server let that
+ * SETATTR succeed whatever permissions the file was created with.  The file
+ * is marked when it is created, for a lease period at most, and the mark is
+ * taken by the first SETATTR from its owner.
+ *
+ * Return: true if @fhp carried the mark.
+ */
+bool nfsd4_excl_create_setattr(const struct svc_fh *fhp)
+{
+	struct nfs4_file *fp = nfsd4_file_hash_lookup(fhp);
+	bool ret;
+
+	if (!fp)
+		return false;
+	spin_lock(&fp->fi_lock);
+	ret = fp->fi_excl_create && time_before(jiffies, fp->fi_excl_expiry);
+	fp->fi_excl_create = false;
+	spin_unlock(&fp->fi_lock);
+	put_nfs4_file(fp);
+	return ret;
 }
 
 /*
@@ -7201,6 +7229,14 @@ nfsd4_process_open2(struct svc_rqst *rqstp, struct svc_fh *current_fh, struct nf
 	}
 nodeleg:
 	status = nfs_ok;
+	if (open->op_created && open->op_createmode == NFS4_CREATE_EXCLUSIVE) {
+		struct nfsd_net *nn = net_generic(SVC_NET(rqstp), nfsd_net_id);
+
+		spin_lock(&fp->fi_lock);
+		fp->fi_excl_create = true;
+		fp->fi_excl_expiry = jiffies + nn->nfsd4_lease * HZ;
+		spin_unlock(&fp->fi_lock);
+	}
 	trace_nfsd_open(&stp->st_stid.sc_stateid);
 out:
 	/* 4.1 client trying to upgrade/downgrade delegation? */

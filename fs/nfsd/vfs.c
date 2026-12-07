@@ -586,6 +586,19 @@ nfsd_setattr(struct svc_rqst *rqstp, struct svc_fh *fhp,
 		}
 	}
 
+	if (attr->na_excl_create) {
+		/*
+		 * The creator chooses the mode of a new file whatever its
+		 * permissions turned out to be.  setattr_prepare() will not
+		 * look, so keep its rule for S_ISGID here.
+		 */
+		if (!in_group_or_capable(&nop_mnt_idmap, inode,
+					 i_gid_into_vfsgid(&nop_mnt_idmap,
+							   inode)))
+			iap->ia_mode &= ~S_ISGID;
+		iap->ia_valid |= ATTR_FORCE;
+	}
+
 	for (retries = 1;;) {
 		struct iattr attrs;
 

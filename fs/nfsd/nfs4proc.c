@@ -1341,6 +1341,15 @@ nfsd4_setattr(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
 	status = nfsd4_acl41_to_attr(setattr->sa_dacl, setattr->sa_sacl, &attrs);
 	if (status)
 		goto out;
+	/*
+	 * The mode an exclusive create could not carry.  An ACL in the same
+	 * request is still the filesystem's to allow, as at any create.
+	 */
+	if (uid_eq(inode->i_uid, current_fsuid()) &&
+	    nfsd4_excl_create_setattr(&cstate->current_fh))
+		attrs.na_excl_create =
+			(setattr->sa_iattr.ia_valid & ATTR_MODE) &&
+			!(setattr->sa_iattr.ia_valid & (ATTR_UID | ATTR_GID));
 	save_no_wcc = cstate->current_fh.fh_no_wcc;
 	cstate->current_fh.fh_no_wcc = true;
 	status = nfsd_setattr(rqstp, &cstate->current_fh, &attrs, NULL);
