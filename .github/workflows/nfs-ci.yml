@@ -84,8 +84,12 @@ jobs:
           git log -1 --format='%H %s'
           autoreconf -fi >/dev/null 2>&1
           ./configure -q --prefix=$GITHUB_WORKSPACE/.xdtools --disable-shared >/dev/null
-          make -s -j$(nproc) >/dev/null
-          make -s install >/dev/null
+          make -s >/dev/null
+          # make install wants to chown to root.
+          mkdir -p $GITHUB_WORKSPACE/.xdtools/bin
+          for t in nfs4_getfacl nfs4_setfacl; do
+            ./libtool --quiet --mode=install install -m 755 $t/$t $GITHUB_WORKSPACE/.xdtools/bin/
+          done
           $GITHUB_WORKSPACE/.xdtools/bin/nfs4_getfacl --help 2>&1 | grep -i xdacl
 
       - name: Test
