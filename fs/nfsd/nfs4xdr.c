@@ -321,9 +321,13 @@ nfsd4_decode_nfsace4(struct nfsd4_compoundargs *argp, struct nfs4_ace *ace)
 
 	/*
 	 * Only a filesystem with NFSv4 ACLs can use a name with no local id.
-	 * Which one that is shows at nfsd4_acl_to_attr().
+	 * Which one that is shows at nfsd4_acl_to_attr().  A name that ends in
+	 * '@' has no domain: RFC 8881 6.2.1.5 gives that form to the special
+	 * identifiers, and this is one nfsd does not know.  Stored, it would
+	 * match nobody, and a deny ACE for it would silently do nothing.
 	 */
-	if (status == nfserr_badowner && length) {
+	if (status == nfserr_badowner && length &&
+	    ((char *)p)[length - 1] != '@') {
 		char *str = svcxdr_tmpalloc(argp, length);
 
 		if (!str)
