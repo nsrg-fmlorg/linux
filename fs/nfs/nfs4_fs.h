@@ -558,6 +558,11 @@ extern unsigned short max_session_slots;
 extern unsigned short max_session_cb_slots;
 extern unsigned short send_implementation_id;
 extern bool recover_lost_locks;
+#ifdef CONFIG_FS_NFS4_ACL_OWNER_RIGHTS
+extern unsigned int nfs4_xdacl_attr;
+#else
+#define nfs4_xdacl_attr	0U
+#endif
 extern short nfs_delay_retrans;
 
 #define NFS4_CLIENT_ID_UNIQ_LEN		(64)

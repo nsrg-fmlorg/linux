@@ -125,6 +125,19 @@ config FS_NFS4_ACL_OWNER_RIGHTS
 
 	  If unsure, say N.
 
+config FS_NFS4_XDACL_ATTR
+	int "Provisional number of the NFSv4 attribute xdacl"
+	depends on FS_NFS4_ACL_OWNER_RIGHTS
+	range 93 95
+	default 95
+	help
+	  The entries for OWNER_RIGHTS@ cross NFSv4.1 and NFSv4.2 in an
+	  attribute of their own, xdacl, which no document has given a
+	  number.  This is the number the NFS client and server start with;
+	  both can be told another at run time, and the server does not
+	  offer the attribute unless told to.  When the number is assigned
+	  to something else, change it on both sides.
+
 config EXPORTFS
 	tristate
 
