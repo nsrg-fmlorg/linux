@@ -2,7 +2,7 @@ name: nfs-ci
 
 on:
   push:
-    branches: [acl-ownerrights-ci]
+    branches: [acl-ownerrights-ci3]
   workflow_dispatch:
 
 concurrency:
@@ -20,13 +20,13 @@ jobs:
           # The series with OWNER_RIGHTS@, the same with the option off, and
           # the series without it: the last two are the controls.
           - name: ownerrights
-            ref: acl-ownerrights-ci
+            ref: acl-ownerrights-ci3
             opt: y
           - name: option-off
-            ref: acl-ownerrights-ci
+            ref: acl-ownerrights-ci3
             opt: n
           - name: before
-            ref: acl-ownerrights-ctl
+            ref: acl-ownerrights-ctl3
             opt: n
     name: ${{ matrix.name }}
     steps:
