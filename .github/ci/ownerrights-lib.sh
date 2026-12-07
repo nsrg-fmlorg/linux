@@ -26,9 +26,9 @@ who() {
 
 # as <user> <command>: R is the exit status.
 as() {
-	o=$(HOME=/run timeout 60 $(who $1) sh -c "$2" 2>&1 </dev/null); R=$?
+	out=$(HOME=/run timeout 60 $(who $1) sh -c "$2" 2>&1 </dev/null); R=$?
 	echo "  rc=$R $1: $2" | cut -c1-140
-	[ -z "$o" ] || echo "$o" | head -3 | sed 's/^/    out: /' | cut -c1-150
+	[ -z "$out" ] || echo "$out" | head -3 | sed 's/^/    out: /' | cut -c1-150
 }
 
 nproj() { nfs4_getfacl "$1" 2>/dev/null | grep -c ':3000:'; }
@@ -160,9 +160,10 @@ nfsd_up() { # export root, then "path fsid" pairs
 	mount -t nfsd nfsd /proc/fs/nfsd
 	rpcbind -w 2>/dev/null || true
 	opts=rw,sync,no_root_squash,insecure,no_subtree_check
-	exportfs -o $opts,fsid=0,crossmnt 127.0.0.1:$1
+	c=${NFSCLIENT:-127.0.0.1}
+	exportfs -o $opts,fsid=0,crossmnt "$c:$1"
 	shift
-	while [ $# -gt 1 ]; do exportfs -o $opts,fsid=$2 127.0.0.1:$1; shift 2; done
+	while [ $# -gt 1 ]; do exportfs -o $opts,fsid=$2 "$c:$1"; shift 2; done
 	rpc.mountd
 	echo 10 > /proc/fs/nfsd/nfsv4leasetime
 	echo 10 > /proc/fs/nfsd/nfsv4gracetime
