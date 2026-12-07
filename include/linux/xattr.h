@@ -79,6 +79,8 @@ struct xattr {
 #define XATTR_NAME_NFSV4_ACL "system.nfs4_acl"
 #define XATTR_NAME_NFSV4_DACL "system.nfs4_dacl"
 #define XATTR_NAME_NFSV4_SACL "system.nfs4_sacl"
+/* Provisional, as the attribute it presents is. */
+#define XATTR_NAME_NFSV4_XDACL "system.nfs4_xdacl"
 
 enum nfs4_acl_type;
 struct nfs4_acl;
