@@ -44,6 +44,21 @@ else
 	echo "FAIL: mount of the re-export"
 fi
 
+# RFC 8881 6.2.1.5: "xxxx@" is the form of a special identifier.  One that
+# nfsd does not know is refused; a name of another domain is kept.
+LABEL="unknown who"
+u=$B/m4.2/who; : > $B/srv/who
+as root "nfs4_setfacl -a A::INTERACTIVE@:r $u"
+want "a special identifier nfsd does not know" "$(nz $R)" refused
+as root "nfs4_setfacl -a D::NOSUCH@:r $u"
+want "and in a deny entry" "$(nz $R)" refused
+want "nothing of it was stored" "$(nfs4_getfacl $B/srv/who | grep -c '@:')" 0
+as root "nfs4_setfacl -a A::alice@nowhere.example:r $u"
+want "a name of another domain" "$(nz $R)" 0
+want "is stored as it came" "$(nfs4_getfacl $B/srv/who | grep -c 'alice@nowhere.example')" 1
+as root "nfs4_setfacl -a A::EVERYONE@:r $u"
+want "a special identifier nfsd knows" "$(nz $R)" 0
+
 # A filesystem that does not honour the entry refuses it.
 mkdir $B/plain $B/store
 mount -t tmpfs -o mode=0777 tmpfs $B/plain
