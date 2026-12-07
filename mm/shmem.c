@@ -274,6 +274,107 @@ static int shmem_nfs4acl;
 core_param(shmem_nfs4acl, shmem_nfs4acl, int, 0644);
 static DEFINE_XARRAY(shmem_nfs4acls);
 
+/*
+ * shmem_nfs4acl=1 stores ACLs and nothing else.  With 2 the ACL also says who
+ * may read and write it and who may chmod, adds to what the mode allows of
+ * read, write and execute, and is inherited.  The mode is not made from it.
+ */
+#define SB_I_SHMEM_NFS4ACL_ENFORCE	0x40000000
+
+static bool shmem_nfs4acl_enforced(const struct inode *inode)
+{
+	return inode->i_sb->s_iflags & SB_I_SHMEM_NFS4ACL_ENFORCE;
+}
+
+/*
+ * Whether the ACL lets current do all of @want.  The owner reads and writes
+ * the ACL without an ACE (RFC 8881 6.2.1.3.2), unless OWNER_RIGHTS@ is there
+ * (draft-ietf-nfsv4-acls-update-06 8.4.3); CAP_FOWNER does so regardless.
+ */
+static int shmem_nfs4acl_check(struct inode *inode, u32 want)
+{
+	const struct nfs4_acl *acl = xa_load(&shmem_nfs4acls,
+					     inode->i_ino * 4 + NFS4ACL_ACL);
+	const u32 dflt = NFS4_ACE_READ_ACL | NFS4_ACE_WRITE_ACL;
+	bool owner = uid_eq(inode->i_uid, current_fsuid());
+	bool cancelled = false;
+	u32 allowed = 0, denied = 0, i;
+
+	for (i = 0; acl && i < acl->naces; i++) {
+		const struct nfs4_ace *ace = &acl->aces[i];
+		bool match = false;
+
+		if (ace->type > NFS4_ACE_ACCESS_DENIED_ACE_TYPE ||
+		    (ace->flag & NFS4_ACE_INHERIT_ONLY_ACE))
+			continue;
+		switch (ace->whotype) {
+#ifdef CONFIG_FS_NFS4_ACL_OWNER_RIGHTS
+		case NFS4_ACL_WHO_OWNER_RIGHTS:
+			/* It cancels by being there, whatever it says. */
+			cancelled = true;
+			fallthrough;
+#endif
+		case NFS4_ACL_WHO_OWNER:
+			match = owner;
+			break;
+		case NFS4_ACL_WHO_GROUP:
+			match = in_group_p(inode->i_gid);
+			break;
+		case NFS4_ACL_WHO_EVERYONE:
+			match = true;
+			break;
+		case NFS4_ACL_WHO_NAMED:
+			if (ace->flag & NFS4_ACE_IDENTIFIER_GROUP)
+				match = in_group_p(ace->who_gid);
+			else
+				match = uid_eq(ace->who_uid, current_fsuid());
+			break;
+		}
+		if (!match)
+			continue;
+		if (ace->type == NFS4_ACE_ACCESS_ALLOWED_ACE_TYPE)
+			allowed |= ace->access_mask & ~denied;
+		else
+			denied |= ace->access_mask & ~allowed;
+	}
+	if (owner && !cancelled)
+		allowed |= dflt;
+	if (!(want & ~allowed))
+		return 0;
+	if (!(want & ~(allowed | dflt)) &&
+	    capable_wrt_inode_uidgid(&nop_mnt_idmap, inode, CAP_FOWNER))
+		return 0;
+	return -EACCES;
+}
+
+static int shmem_permission(struct mnt_idmap *idmap, struct inode *inode,
+			    int mask)
+{
+	u32 want = 0;
+	int error;
+
+	if (mask & (MAY_WRITE_ACL | MAY_WRITE_OWNER)) {
+		if (shmem_nfs4acl_enforced(inode))
+			return shmem_nfs4acl_check(inode, mask & MAY_WRITE_ACL ?
+						   NFS4_ACE_WRITE_ACL :
+						   NFS4_ACE_WRITE_OWNER);
+		return (mask & MAY_WRITE_ACL) &&
+		       inode_owner_or_capable(idmap, inode) ? 0 : -EACCES;
+	}
+	error = generic_permission(idmap, inode, mask);
+	if (!error || !shmem_nfs4acl_enforced(inode))
+		return error;
+	if (mask & MAY_NOT_BLOCK)
+		return -ECHILD;
+	if (mask & MAY_READ)
+		want |= NFS4_ACE_READ_DATA;
+	if (mask & MAY_WRITE)
+		want |= NFS4_ACE_WRITE_DATA;
+	if (mask & MAY_EXEC)
+		want |= NFS4_ACE_EXECUTE;
+	return want && !shmem_nfs4acl_check(inode, want) ? 0 : error;
+}
+
 static struct nfs4_acl *shmem_acl_dup(const struct nfs4_acl *acl)
 {
 	size_t size = struct_size(acl, aces, acl->naces);
@@ -306,6 +407,9 @@ static struct nfs4_acl *shmem_get_nfs4_acl(const struct mnt_idmap *idmap,
 	unsigned long key = d_inode(dentry)->i_ino * 4 + type;
 	struct nfs4_acl *acl = xa_load(&shmem_nfs4acls, key);
 
+	if (shmem_nfs4acl_enforced(d_inode(dentry)) &&
+	    shmem_nfs4acl_check(d_inode(dentry), NFS4_ACE_READ_ACL))
+		return ERR_PTR(-EACCES);
 	acl = acl ? shmem_acl_dup(acl) : kzalloc(sizeof(*acl), GFP_KERNEL);
 	return acl ?: ERR_PTR(-ENOMEM);
 }
@@ -315,12 +419,72 @@ static int shmem_set_nfs4_acl(const struct mnt_idmap *idmap,
 			      const struct nfs4_acl *acl)
 {
 	unsigned long key = d_inode(dentry)->i_ino * 4 + type;
-	struct nfs4_acl *new = shmem_acl_dup(acl);
+	struct nfs4_acl *new;
 
+	if (shmem_nfs4acl_enforced(d_inode(dentry))) {
+		if (shmem_nfs4acl_check(d_inode(dentry), NFS4_ACE_WRITE_ACL))
+			return -EPERM;
+	} else {
+#ifdef CONFIG_FS_NFS4_ACL_OWNER_RIGHTS
+		/* Nothing here would honour it. */
+		for (u32 i = 0; i < acl->naces; i++)
+			if (acl->aces[i].whotype == NFS4_ACL_WHO_OWNER_RIGHTS)
+				return -EINVAL;
+#endif
+	}
+	new = shmem_acl_dup(acl);
 	if (!new)
 		return -ENOMEM;
 	kfree(xa_store(&shmem_nfs4acls, key, new, GFP_KERNEL));
 	return 0;
+}
+
+/* RFC 8881 6.2.1.4.1: what a new file or directory takes from @dir. */
+static void shmem_nfs4acl_inherit(struct inode *dir, struct inode *inode)
+{
+	const u32 inh = NFS4_ACE_FILE_INHERIT_ACE |
+			NFS4_ACE_DIRECTORY_INHERIT_ACE |
+			NFS4_ACE_NO_PROPAGATE_INHERIT_ACE |
+			NFS4_ACE_INHERIT_ONLY_ACE;
+	const struct nfs4_acl *pacl;
+	struct nfs4_acl *acl;
+	u32 i, n = 0;
+
+	if (!shmem_nfs4acl_enforced(dir) || S_ISLNK(inode->i_mode))
+		return;
+	pacl = xa_load(&shmem_nfs4acls, dir->i_ino * 4 + NFS4ACL_ACL);
+	if (!pacl)
+		return;
+	acl = kmalloc(struct_size(acl, aces, pacl->naces), GFP_KERNEL);
+	if (!acl)
+		return;
+	for (i = 0; i < pacl->naces; i++) {
+		struct nfs4_ace *ace = &acl->aces[n];
+
+		*ace = pacl->aces[i];
+		if (!S_ISDIR(inode->i_mode)) {
+			if (!(ace->flag & NFS4_ACE_FILE_INHERIT_ACE))
+				continue;
+			ace->flag &= ~inh;
+		} else if (ace->flag & NFS4_ACE_DIRECTORY_INHERIT_ACE) {
+			if (ace->flag & NFS4_ACE_NO_PROPAGATE_INHERIT_ACE)
+				ace->flag &= ~inh;
+			else
+				ace->flag &= ~NFS4_ACE_INHERIT_ONLY_ACE;
+		} else if ((ace->flag & NFS4_ACE_FILE_INHERIT_ACE) &&
+			   !(ace->flag & NFS4_ACE_NO_PROPAGATE_INHERIT_ACE)) {
+			ace->flag |= NFS4_ACE_INHERIT_ONLY_ACE;
+		} else {
+			continue;
+		}
+		n++;
+	}
+	acl->flag = 0;
+	acl->naces = n;
+	if (n)
+		kfree(xa_store(&shmem_nfs4acls, inode->i_ino * 4 + NFS4ACL_ACL,
+			       shmem_acl_dup(acl), GFP_KERNEL));
+	kfree(acl);
 }
 static const struct address_space_operations shmem_aops;
 static const struct file_operations shmem_file_operations;
@@ -4092,6 +4256,7 @@ shmem_mknod(const struct mnt_idmap *idmap, struct inode *dir,
 	error = simple_acl_create(dir, inode);
 	if (error)
 		goto out_iput;
+	shmem_nfs4acl_inherit(dir, inode);
 	error = security_inode_init_security(inode, dir, &dentry->d_name,
 					     shmem_initxattrs, NULL);
 	if (error && error != -EOPNOTSUPP)
@@ -5310,6 +5475,8 @@ static int shmem_fill_super(struct super_block *sb, struct fs_context *fc)
 	sb->s_op = &shmem_ops;
 	if (shmem_nfs4acl)
 		sb->s_iflags |= SB_I_NFS4ACL | SB_I_NFS41ACL;
+	if (shmem_nfs4acl == 2)
+		sb->s_iflags |= SB_I_SHMEM_NFS4ACL_ENFORCE;
 	sb->s_time_gran = 1;
 #ifdef CONFIG_TMPFS_XATTR
 	sb->s_xattr = shmem_xattr_handlers;
@@ -5465,6 +5632,7 @@ static const struct file_operations shmem_file_operations = {
 static const struct inode_operations shmem_inode_operations = {
 	.get_nfs4_acl	= shmem_get_nfs4_acl,
 	.set_nfs4_acl	= shmem_set_nfs4_acl,
+	.permission	= shmem_permission,
 	.getattr	= shmem_getattr,
 	.setattr	= shmem_setattr,
 #ifdef CONFIG_TMPFS_XATTR
@@ -5478,6 +5646,7 @@ static const struct inode_operations shmem_inode_operations = {
 static const struct inode_operations shmem_dir_inode_operations = {
 	.get_nfs4_acl	= shmem_get_nfs4_acl,
 	.set_nfs4_acl	= shmem_set_nfs4_acl,
+	.permission	= shmem_permission,
 #ifdef CONFIG_TMPFS
 	.getattr	= shmem_getattr,
 	.create		= shmem_create,
