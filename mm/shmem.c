@@ -407,25 +407,42 @@ static struct nfs4_acl *shmem_acl_dup(const struct nfs4_acl *acl)
 	return new;
 }
 
+/*
+ * Where the ACL is enforced there is one list of ALLOW and DENY entries: the
+ * acl, the dacl and the xdacl are views of it.
+ */
+static unsigned long shmem_nfs4acl_slot(const struct inode *inode, int type)
+{
+	if (shmem_nfs4acl_enforced(inode) && type != NFS4ACL_SACL)
+		type = NFS4ACL_ACL;
+	return shmem_nfs4acl_key(inode, type);
+}
+
 static struct nfs4_acl *shmem_get_nfs4_acl(const struct mnt_idmap *idmap,
 					   struct dentry *dentry,
 					   enum nfs4_acl_type type)
 {
-	unsigned long key = shmem_nfs4acl_key(d_inode(dentry), type);
+	unsigned long key = shmem_nfs4acl_slot(d_inode(dentry), type);
 	struct nfs4_acl *acl = xa_load(&shmem_nfs4acls, key);
 
 	if (shmem_nfs4acl_enforced(d_inode(dentry)) &&
 	    shmem_nfs4acl_check(d_inode(dentry), NFS4_ACE_READ_ACL))
 		return ERR_PTR(-EACCES);
 	acl = acl ? shmem_acl_dup(acl) : kzalloc(sizeof(*acl), GFP_KERNEL);
-	return acl ?: ERR_PTR(-ENOMEM);
+	if (!acl)
+		return ERR_PTR(-ENOMEM);
+#ifdef CONFIG_FS_NFS4_ACL_OWNER_RIGHTS
+	if (nfs4_acl_type_hides_extended(type))
+		nfs4_acl_hide_extended(acl);
+#endif
+	return acl;
 }
 
 static int shmem_set_nfs4_acl(const struct mnt_idmap *idmap,
 			      struct dentry *dentry, enum nfs4_acl_type type,
 			      const struct nfs4_acl *acl)
 {
-	unsigned long key = shmem_nfs4acl_key(d_inode(dentry), type);
+	unsigned long key = shmem_nfs4acl_slot(d_inode(dentry), type);
 	struct nfs4_acl *new;
 
 	if (shmem_nfs4acl_enforced(d_inode(dentry))) {
@@ -439,7 +456,20 @@ static int shmem_set_nfs4_acl(const struct mnt_idmap *idmap,
 				return -EINVAL;
 #endif
 	}
-	new = shmem_acl_dup(acl);
+#ifdef CONFIG_FS_NFS4_ACL_OWNER_RIGHTS
+	if (nfs4_acl_type_hides_extended(type)) {
+		const struct nfs4_acl *stored = xa_load(&shmem_nfs4acls, key);
+		struct nfs4_acl *kept = NULL;
+
+		if (stored)
+			kept = nfs4_acl_keep_extended(stored, acl);
+		if (stored && !kept)
+			return -ENOMEM;
+		new = shmem_acl_dup(kept ?: acl);
+		kfree(kept);
+	} else
+#endif
+		new = shmem_acl_dup(acl);
 	if (!new)
 		return -ENOMEM;
 	kfree(xa_store(&shmem_nfs4acls, key, new, GFP_KERNEL));
@@ -5486,7 +5516,9 @@ static int shmem_fill_super(struct super_block *sb, struct fs_context *fc)
 	if (shmem_nfs4acl)
 		sb->s_iflags |= SB_I_NFS4ACL | SB_I_NFS41ACL;
 	if (shmem_nfs4acl == 2)
-		sb->s_iflags |= SB_I_SHMEM_NFS4ACL_ENFORCE;
+		sb->s_iflags |= SB_I_SHMEM_NFS4ACL_ENFORCE |
+				(IS_ENABLED(CONFIG_FS_NFS4_ACL_OWNER_RIGHTS) ?
+				 SB_I_NFS4XDACL : 0);
 	sb->s_time_gran = 1;
 #ifdef CONFIG_TMPFS_XATTR
 	sb->s_xattr = shmem_xattr_handlers;
