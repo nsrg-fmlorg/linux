@@ -156,9 +156,36 @@ static inline bool bmval_is_subset(const u32 *bm1, const u32 *bm2)
 		 (bm1[2] & ~bm2[2]));
 }
 
+#ifdef CONFIG_FS_NFS4_ACL_OWNER_RIGHTS
+u32 nfsd4_xdacl_word2(u32 minorversion);
+#else
+static inline u32 nfsd4_xdacl_word2(u32 minorversion)
+{
+	return 0;
+}
+#endif
+
 static inline bool nfsd_attrs_supported(u32 minorversion, const u32 *bmval)
 {
-	return bmval_is_subset(bmval, nfsd_suppattrs[minorversion]);
+	const u32 supp[3] = {
+		nfsd_suppattrs[minorversion][0],
+		nfsd_suppattrs[minorversion][1],
+		nfsd_suppattrs[minorversion][2] |
+			nfsd4_xdacl_word2(minorversion),
+	};
+
+	return bmval_is_subset(bmval, supp);
+}
+
+static inline bool nfsd_attrs_writeable(u32 minorversion, const u32 *bmval)
+{
+	const u32 writeable[3] = {
+		NFSD_WRITEABLE_ATTRS_WORD0,
+		NFSD_WRITEABLE_ATTRS_WORD1,
+		NFSD_WRITEABLE_ATTRS_WORD2 | nfsd4_xdacl_word2(minorversion),
+	};
+
+	return bmval_is_subset(bmval, writeable);
 }
 
 #endif /* _LINUX_NFSD_ATTR4_H */
