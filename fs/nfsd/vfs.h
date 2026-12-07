@@ -107,6 +107,7 @@ struct nfsd_attrs {
 	struct nfs4_acl		*na_sacl;	/* input, not owned */
 	struct nfs4_acl		*na_xdacl;	/* input, not owned */
 	bool			na_excl_create;	/* input */
+	bool			na_acl_at_create; /* input */
 
 	int			na_labelerr;	/* output */
 	int			na_dpaclerr;	/* output */
@@ -196,6 +197,7 @@ __be32		nfsd_create(struct svc_rqst *, struct svc_fh *,
 __be32		nfsd_access(struct svc_rqst *rqstp, struct svc_fh *fhp,
 				const struct nfsd_access_maps *maps,
 				u32 *access, u32 *supported);
+void		nfsd_remove_created(struct svc_fh *fhp, struct svc_fh *resfhp);
 __be32		nfsd_create_setattr(struct svc_rqst *rqstp, struct svc_fh *fhp,
 				struct svc_fh *resfhp, struct nfsd_attrs *iap);
 __be32		nfsd_commit(struct svc_rqst *rqst, struct svc_fh *fhp,
