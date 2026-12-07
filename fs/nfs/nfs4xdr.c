@@ -300,7 +300,7 @@ static int decode_layoutget(struct xdr_stream *xdr, struct rpc_rqst *req,
 #define decode_getacl_maxsz	(op_decode_hdr_maxsz + \
 				 nfs4_fattr_bitmap_maxsz + 1 + pagepad_maxsz)
 #define encode_setacl_maxsz	(op_encode_hdr_maxsz + \
-				 encode_stateid_maxsz + 3)
+				 encode_stateid_maxsz + 4)
 #define decode_setacl_maxsz	(decode_setattr_maxsz)
 #define encode_fs_locations_maxsz \
 				(encode_getattr_maxsz)
@@ -1694,34 +1694,41 @@ encode_restorefh(struct xdr_stream *xdr, struct compound_hdr *hdr)
 	encode_op_hdr(xdr, OP_RESTOREFH, decode_restorefh_maxsz, hdr);
 }
 
-static void nfs4_acltype_to_bitmap(enum nfs4_acl_type type, __u32 bitmap[2])
+/* Returns the number of words to send. */
+static size_t nfs4_acltype_to_bitmap(enum nfs4_acl_type type, u32 xdacl_word2,
+				     __u32 bitmap[3])
 {
+	bitmap[0] = 0;
+	bitmap[1] = 0;
+	bitmap[2] = 0;
 	switch (type) {
 	default:
 		bitmap[0] = FATTR4_WORD0_ACL;
-		bitmap[1] = 0;
 		break;
 	case NFS4ACL_DACL:
-		bitmap[0] = 0;
 		bitmap[1] = FATTR4_WORD1_DACL;
 		break;
 	case NFS4ACL_SACL:
-		bitmap[0] = 0;
 		bitmap[1] = FATTR4_WORD1_SACL;
+		break;
+	case NFS4ACL_XDACL:
+		bitmap[2] = xdacl_word2;
+		return 3;
 	}
+	return 2;
 }
 
 static void encode_setacl(struct xdr_stream *xdr,
 			  const struct nfs_setaclargs *arg,
 			  struct compound_hdr *hdr)
 {
-	__u32 bitmap[2];
-
-	nfs4_acltype_to_bitmap(arg->acl_type, bitmap);
+	__u32 bitmap[3];
+	size_t len = nfs4_acltype_to_bitmap(arg->acl_type, arg->xdacl_word2,
+					    bitmap);
 
 	encode_op_hdr(xdr, OP_SETATTR, decode_setacl_maxsz, hdr);
 	encode_nfs4_stateid(xdr, &zero_stateid);
-	xdr_encode_bitmap4(xdr, bitmap, ARRAY_SIZE(bitmap));
+	xdr_encode_bitmap4(xdr, bitmap, len);
 	encode_uint32(xdr, arg->acl_len);
 	xdr_write_pages(xdr, arg->acl_pages, 0, arg->acl_len);
 }
@@ -2653,17 +2660,16 @@ static void nfs4_xdr_enc_getacl(struct rpc_rqst *req, struct xdr_stream *xdr,
 	struct compound_hdr hdr = {
 		.minorversion = nfs4_xdr_minorversion(&args->seq_args),
 	};
-	__u32 nfs4_acl_bitmap[2];
+	__u32 nfs4_acl_bitmap[3];
 	uint32_t replen;
-
-	nfs4_acltype_to_bitmap(args->acl_type, nfs4_acl_bitmap);
+	size_t len = nfs4_acltype_to_bitmap(args->acl_type, args->xdacl_word2,
+					    nfs4_acl_bitmap);
 
 	encode_compound_hdr(xdr, req, &hdr);
 	encode_sequence(xdr, &args->seq_args, &hdr);
 	encode_putfh(xdr, args->fh, &hdr);
 	replen = hdr.replen + op_decode_hdr_maxsz;
-	encode_getattr(xdr, nfs4_acl_bitmap, NULL,
-			ARRAY_SIZE(nfs4_acl_bitmap), &hdr);
+	encode_getattr(xdr, nfs4_acl_bitmap, NULL, len, &hdr);
 
 	rpc_prepare_reply_pages(req, args->acl_pages, 0,
 				args->acl_len, replen);
@@ -5556,6 +5562,13 @@ static int decode_getacl(struct xdr_stream *xdr, struct rpc_rqst *req,
 		if (unlikely(bitmap[0] || bitmap[1] & (FATTR4_WORD1_SACL - 1U)))
 			return -EIO;
 		if (!(bitmap[1] & FATTR4_WORD1_SACL))
+			return -EOPNOTSUPP;
+		break;
+	case NFS4ACL_XDACL:
+		if (unlikely(bitmap[0] || bitmap[1] ||
+			     bitmap[2] & (res->xdacl_word2 - 1U)))
+			return -EIO;
+		if (!(bitmap[2] & res->xdacl_word2))
 			return -EOPNOTSUPP;
 	}
 

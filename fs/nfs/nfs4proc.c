@@ -3925,6 +3925,9 @@ static int _nfs4_server_capabilities(struct nfs_server *server, struct nfs_fh *f
 		bitmask[2] = FATTR4_WORD2_SUPPATTR_EXCLCREAT;
 	if (minorversion > 1)
 		bitmask[2] |= FATTR4_WORD2_OPEN_ARGUMENTS;
+	/* Not an NFSv4.0 attribute; the number is the one set at mount. */
+	server->xdacl_word2 = minorversion ?
+		nfs4_xdacl_attr_word2(nfs4_xdacl_attr) : 0;
 
 	status = nfs4_call_sync(server->client, server, &msg, &args.seq_args, &res.seq_res, 0);
 	if (status == 0) {
@@ -3943,12 +3946,14 @@ static int _nfs4_server_capabilities(struct nfs_server *server, struct nfs_fh *f
 			res.attr_bitmask[2] = 0;
 			break;
 		case 1:
-			res.attr_bitmask[2] &= FATTR4_WORD2_NFS41_MASK;
+			res.attr_bitmask[2] &= FATTR4_WORD2_NFS41_MASK |
+					       server->xdacl_word2;
 			bitmask[2] = FATTR4_WORD2_SUPPATTR_EXCLCREAT &
 				     res.attr_bitmask[2];
 			break;
 		case 2:
-			res.attr_bitmask[2] &= FATTR4_WORD2_NFS42_MASK;
+			res.attr_bitmask[2] &= FATTR4_WORD2_NFS42_MASK |
+					       server->xdacl_word2;
 			bitmask[2] = (FATTR4_WORD2_SUPPATTR_EXCLCREAT |
 				      FATTR4_WORD2_OPEN_ARGUMENTS) &
 				     res.attr_bitmask[2];
@@ -5991,6 +5996,8 @@ static bool nfs4_server_supports_acls(const struct nfs_server *server,
 		return server->attr_bitmask[1] & FATTR4_WORD1_DACL;
 	case NFS4ACL_SACL:
 		return server->attr_bitmask[1] & FATTR4_WORD1_SACL;
+	case NFS4ACL_XDACL:
+		return server->attr_bitmask[2] & server->xdacl_word2;
 	}
 }
 
@@ -6121,10 +6128,12 @@ static ssize_t __nfs4_get_acl_uncached(struct inode *inode, void *buf,
 	struct nfs_getaclargs args = {
 		.fh = NFS_FH(inode),
 		.acl_type = type,
+		.xdacl_word2 = NFS_SERVER(inode)->xdacl_word2,
 		.acl_len = buflen,
 	};
 	struct nfs_getaclres res = {
 		.acl_type = type,
+		.xdacl_word2 = NFS_SERVER(inode)->xdacl_word2,
 		.acl_len = buflen,
 	};
 	struct rpc_message msg = {
@@ -6242,6 +6251,7 @@ static int __nfs4_proc_set_acl(struct inode *inode, const void *buf,
 	struct nfs_setaclargs arg = {
 		.fh = NFS_FH(inode),
 		.acl_type = type,
+		.xdacl_word2 = server->xdacl_word2,
 		.acl_len = buflen,
 		.acl_pages = pages,
 	};
@@ -8123,6 +8133,27 @@ static int nfs4_xattr_get_nfs4_sacl(const struct xattr_handler *handler,
 static bool nfs4_xattr_list_nfs4_sacl(struct dentry *dentry)
 {
 	return nfs4_server_supports_acls(NFS_SB(dentry->d_sb), NFS4ACL_SACL);
+}
+
+static int nfs4_xattr_set_nfs4_xdacl(const struct xattr_handler *handler,
+				     const struct mnt_idmap *idmap,
+				     struct dentry *unused, struct inode *inode,
+				     const char *key, const void *buf,
+				     size_t buflen, int flags)
+{
+	return nfs4_proc_set_acl(inode, buf, buflen, NFS4ACL_XDACL);
+}
+
+static int nfs4_xattr_get_nfs4_xdacl(const struct xattr_handler *handler,
+				     struct dentry *unused, struct inode *inode,
+				     const char *key, void *buf, size_t buflen)
+{
+	return nfs4_proc_get_acl(inode, buf, buflen, NFS4ACL_XDACL);
+}
+
+static bool nfs4_xattr_list_nfs4_xdacl(struct dentry *dentry)
+{
+	return nfs4_server_supports_acls(NFS_SB(dentry->d_sb), NFS4ACL_XDACL);
 }
 
 #ifdef CONFIG_NFS_V4_SECURITY_LABEL
@@ -11165,6 +11196,13 @@ static const struct xattr_handler nfs4_xattr_nfs4_sacl_handler = {
 	.set	= nfs4_xattr_set_nfs4_sacl,
 };
 
+static const struct xattr_handler nfs4_xattr_nfs4_xdacl_handler = {
+	.name	= XATTR_NAME_NFSV4_XDACL,
+	.list	= nfs4_xattr_list_nfs4_xdacl,
+	.get	= nfs4_xattr_get_nfs4_xdacl,
+	.set	= nfs4_xattr_set_nfs4_xdacl,
+};
+
 #ifdef CONFIG_NFS_V4_2
 static const struct xattr_handler nfs4_xattr_nfs4_user_handler = {
 	.prefix	= XATTR_USER_PREFIX,
@@ -11177,6 +11215,7 @@ const struct xattr_handler * const nfs4_xattr_handlers[] = {
 	&nfs4_xattr_nfs4_acl_handler,
 	&nfs4_xattr_nfs4_dacl_handler,
 	&nfs4_xattr_nfs4_sacl_handler,
+	&nfs4_xattr_nfs4_xdacl_handler,
 #ifdef CONFIG_NFS_V4_SECURITY_LABEL
 	&nfs4_xattr_nfs4_label_handler,
 #endif
