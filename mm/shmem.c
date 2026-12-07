@@ -347,7 +347,7 @@ static int shmem_nfs4acl_check(struct inode *inode, u32 want)
 	return -EACCES;
 }
 
-static int shmem_permission(struct mnt_idmap *idmap, struct inode *inode,
+static int shmem_permission(const struct mnt_idmap *idmap, struct inode *inode,
 			    int mask)
 {
 	u32 want = 0;
