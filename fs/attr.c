@@ -95,7 +95,7 @@ static bool nfs4_acl_grants(struct mnt_idmap *idmap, struct inode *inode,
  * OWNER_RIGHTS@ in draft-ietf-nfsv4-acls-update-06 8.4.3 cancels those, and
  * what an ACE grants stays.  Capabilities are not among them.
  */
-static bool nfs4_acl_cancels(const struct mnt_idmap *idmap, struct inode *inode,
+static bool nfs4_acl_cancels(struct mnt_idmap *idmap, struct inode *inode,
 			     int mask)
 {
 	return IS_NFS4ACL(inode) && inode->i_op->permission &&
