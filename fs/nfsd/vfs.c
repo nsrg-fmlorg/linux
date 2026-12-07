@@ -19,6 +19,7 @@
 #include <linux/splice.h>
 #include <linux/falloc.h>
 #include <linux/fcntl.h>
+#include <linux/cred.h>
 #include <linux/namei.h>
 #include <linux/delay.h>
 #include <linux/fsnotify.h>
@@ -523,6 +524,31 @@ static int __nfsd_setattr(struct dentry *dentry, struct iattr *iap)
 	return notify_change(&nop_mnt_idmap, dentry, iap, NULL);
 }
 
+/*
+ * An ACL sent with a create is set by the creator like any other.  With
+ * @at_create it is set as part of the create instead, whatever rights the
+ * ACL the new object took from its directory leaves the creator.
+ */
+static int nfsd_set_nfs4_acl(struct dentry *dentry, enum nfs4_acl_type type,
+			     struct nfs4_acl *acl, bool at_create)
+{
+	const struct cred *saved;
+	struct cred *cred;
+	int err;
+
+	if (!at_create)
+		return vfs_set_nfs4_acl_locked(&nop_mnt_idmap, dentry, type,
+					       acl);
+	cred = prepare_creds();
+	if (!cred)
+		return -ENOMEM;
+	cap_raise(cred->cap_effective, CAP_FOWNER);
+	saved = override_creds(cred);
+	err = vfs_set_nfs4_acl_locked(&nop_mnt_idmap, dentry, type, acl);
+	put_cred(revert_creds(saved));
+	return err;
+}
+
 /**
  * nfsd_setattr - Set various file attributes.
  * @rqstp: controlling RPC transaction
@@ -692,22 +718,21 @@ nfsd_setattr(struct svc_rqst *rqstp, struct svc_fh *fhp,
 			attr->na_paclerr = -EINVAL;
 	}
 	if (attr->na_acl)
-		attr->na_paclerr = vfs_set_nfs4_acl_locked(&nop_mnt_idmap,
-							   dentry, NFS4ACL_ACL,
-							   attr->na_acl);
+		attr->na_paclerr = nfsd_set_nfs4_acl(dentry, NFS4ACL_ACL,
+						     attr->na_acl,
+						     attr->na_acl_at_create);
 	if (attr->na_dacl)
-		attr->na_daclerr = vfs_set_nfs4_acl_locked(&nop_mnt_idmap,
-							   dentry, NFS4ACL_DACL,
-							   attr->na_dacl);
+		attr->na_daclerr = nfsd_set_nfs4_acl(dentry, NFS4ACL_DACL,
+						     attr->na_dacl,
+						     attr->na_acl_at_create);
 	if (attr->na_sacl)
-		attr->na_saclerr = vfs_set_nfs4_acl_locked(&nop_mnt_idmap,
-							   dentry, NFS4ACL_SACL,
-							   attr->na_sacl);
+		attr->na_saclerr = nfsd_set_nfs4_acl(dentry, NFS4ACL_SACL,
+						     attr->na_sacl,
+						     attr->na_acl_at_create);
 	if (attr->na_xdacl)
-		attr->na_xdaclerr = vfs_set_nfs4_acl_locked(&nop_mnt_idmap,
-							    dentry,
-							    NFS4ACL_XDACL,
-							    attr->na_xdacl);
+		attr->na_xdaclerr = nfsd_set_nfs4_acl(dentry, NFS4ACL_XDACL,
+						      attr->na_xdacl,
+						      attr->na_acl_at_create);
 out_fill_attrs:
 	/*
 	 * RFC 1813 Section 3.3.2 does not mandate that an NFS server
@@ -1967,6 +1992,39 @@ nfsd_commit(struct svc_rqst *rqstp, struct svc_fh *fhp, struct nfsd_file *nf,
 
 	trace_nfsd_commit_done(rqstp, fhp, offset, count);
 	return err;
+}
+
+/**
+ * nfsd_remove_created - take back what a create has just made
+ * @fhp: NFS filehandle of parent directory
+ * @resfhp: NFS filehandle of new object
+ *
+ * For a create that fails after the object exists.  Nothing is removed if
+ * the name has gone to another object in between.
+ */
+void nfsd_remove_created(struct svc_fh *fhp, struct svc_fh *resfhp)
+{
+	struct dentry *parent = fhp->fh_dentry, *child = resfhp->fh_dentry;
+	bool had_write = fhp->fh_want_write;
+	struct name_snapshot name;
+	struct dentry *dentry;
+
+	if (fh_want_write(fhp))
+		return;
+	take_dentry_name_snapshot(&name, child);
+	dentry = start_removing(&nop_mnt_idmap, parent, &name.name);
+	if (!IS_ERR(dentry)) {
+		if (dentry == child && d_is_dir(dentry))
+			vfs_rmdir(&nop_mnt_idmap, d_inode(parent), dentry,
+				  NULL);
+		else if (dentry == child)
+			vfs_unlink(&nop_mnt_idmap, d_inode(parent), dentry,
+				   NULL);
+		end_removing(dentry);
+	}
+	release_dentry_name_snapshot(&name);
+	if (!had_write)
+		fh_drop_write(fhp);
 }
 
 /**
