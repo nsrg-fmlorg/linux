@@ -839,6 +839,7 @@ struct nfs_setaclargs {
 	struct nfs4_sequence_args	seq_args;
 	struct nfs_fh *			fh;
 	enum nfs4_acl_type		acl_type;
+	u32				xdacl_word2;
 	size_t				acl_len;
 	struct page **			acl_pages;
 };
@@ -851,6 +852,7 @@ struct nfs_getaclargs {
 	struct nfs4_sequence_args 	seq_args;
 	struct nfs_fh *			fh;
 	enum nfs4_acl_type		acl_type;
+	u32				xdacl_word2;
 	size_t				acl_len;
 	struct page **			acl_pages;
 };
@@ -860,6 +862,7 @@ struct nfs_getaclargs {
 struct nfs_getaclres {
 	struct nfs4_sequence_res	seq_res;
 	enum nfs4_acl_type		acl_type;
+	u32				xdacl_word2;
 	size_t				acl_len;
 	size_t				acl_data_offset;
 	int				acl_flags;

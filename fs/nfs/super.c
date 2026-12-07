@@ -1105,6 +1105,8 @@ static void nfs_fill_super(struct super_block *sb, struct nfs_fs_context *ctx)
 		if ((server->attr_bitmask[1] & FATTR4_WORD1_DACL) &&
 		    (server->attr_bitmask[1] & FATTR4_WORD1_SACL))
 			sb->s_iflags |= SB_I_NFS41ACL;
+		if (server->attr_bitmask[2] & server->xdacl_word2)
+			sb->s_iflags |= SB_I_NFS4XDACL;
 		sb->s_time_gran = 1;
 		sb->s_time_min = S64_MIN;
 		sb->s_time_max = S64_MAX;
@@ -1401,6 +1403,10 @@ unsigned short send_implementation_id = 1;
 char nfs4_client_id_uniquifier[NFS4_CLIENT_ID_UNIQ_LEN] = "";
 bool recover_lost_locks = false;
 short nfs_delay_retrans = -1;
+#ifdef CONFIG_FS_NFS4_ACL_OWNER_RIGHTS
+unsigned int nfs4_xdacl_attr = CONFIG_FS_NFS4_XDACL_ATTR;
+EXPORT_SYMBOL_GPL(nfs4_xdacl_attr);
+#endif
 
 EXPORT_SYMBOL_GPL(nfs_callback_nr_threads);
 EXPORT_SYMBOL_GPL(nfs_callback_set_tcpport);
@@ -1459,6 +1465,12 @@ module_param(recover_lost_locks, bool, 0644);
 MODULE_PARM_DESC(recover_lost_locks,
 		 "If the server reports that a lock might be lost, "
 		 "try to recover it risking data corruption.");
+
+#ifdef CONFIG_FS_NFS4_ACL_OWNER_RIGHTS
+module_param_named(xdacl_attr, nfs4_xdacl_attr, uint, 0644);
+MODULE_PARM_DESC(xdacl_attr,
+		 "Provisional number of the NFSv4 attribute xdacl, 0 for none");
+#endif
 
 module_param_named(delay_retrans, nfs_delay_retrans, short, 0644);
 MODULE_PARM_DESC(delay_retrans,

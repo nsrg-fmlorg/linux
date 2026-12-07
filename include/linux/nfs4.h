@@ -474,6 +474,22 @@ enum {
 #define NFS4_VERSION 4
 #define NFS4_MINOR_VERSION 0
 
+/*
+ * xdacl is a struct nfsacl41 (RFC 8881 6.4.3.2) and has no number assigned.
+ * The provisional one is configured, and has to come after the last
+ * attribute decoded, FATTR4_POSIX_ACCESS_ACL, and fit the third bitmap word.
+ */
+#define NFS4_XDACL_ATTR_MIN	93
+#define NFS4_XDACL_ATTR_MAX	95
+
+static inline u32 nfs4_xdacl_attr_word2(unsigned int attr)
+{
+	if (!IS_ENABLED(CONFIG_FS_NFS4_ACL_OWNER_RIGHTS) ||
+	    attr < NFS4_XDACL_ATTR_MIN || attr > NFS4_XDACL_ATTR_MAX)
+		return 0;
+	return BIT(attr - 64);
+}
+
 #define NFS4_DEBUG 1
 
 /*
