@@ -484,6 +484,8 @@ static void shmem_nfs4acl_inherit(struct inode *dir, struct inode *inode)
 		} else {
 			continue;
 		}
+		/* As ZFS does; nfsd has to clear it in the acl attribute. */
+		ace->flag |= NFS4_ACE_INHERITED_ACE;
 		n++;
 	}
 	acl->flag = 0;
