@@ -88,7 +88,7 @@ jobs:
           # make install wants to chown to root.
           mkdir -p $GITHUB_WORKSPACE/.xdtools/bin
           for t in nfs4_getfacl nfs4_setfacl; do
-            ./libtool --quiet --mode=install install -m 755 $t/$t $GITHUB_WORKSPACE/.xdtools/bin/
+            libtool --quiet --mode=install install -m 755 $t/$t $GITHUB_WORKSPACE/.xdtools/bin/
           done
           $GITHUB_WORKSPACE/.xdtools/bin/nfs4_getfacl --help 2>&1 | grep -i xdacl
 
