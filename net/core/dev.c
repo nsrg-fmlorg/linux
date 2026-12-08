@@ -8585,6 +8585,157 @@ int netdev_walk_all_upper_dev_rcu(struct net_device *dev,
 }
 EXPORT_SYMBOL_GPL(netdev_walk_all_upper_dev_rcu);
 
+/* Walk only what passes the frame down as it is: a bond or team, a
+ * VLAN, a macvlan and a bridge.  Below anything else the frame is built
+ * anew, as a vxlan device does on its underlay.
+ */
+static bool netdev_passes_frame_down(const struct net_device *dev)
+{
+	/* Called without RTNL, which the writers of dev->flags hold.  The
+	 * bits read here change only when a bond changes its type, and
+	 * its senders are flushed after that.
+	 */
+	return data_race(netif_is_lag_master(dev) || is_vlan_dev(dev) ||
+			 netif_is_macvlan(dev) || netif_is_bridge_master(dev));
+}
+
+/* A bridge can hold BR_MAX_PORTS ports, each of them stacked again, and
+ * the walk runs for every frame sent: past this many devices it gives
+ * up and answers false.  The sender then has its checksum completed in
+ * software, or its GSO frame refused, as over a port that builds no
+ * Ethernet header.
+ */
+#define NETDEV_LOWERS_WALK_MAX	4096
+
+static bool __netdev_lowers_start_eth(struct net_device *dev, int depth,
+				      unsigned int *budget)
+{
+	struct net_device *lower;
+	struct list_head *iter;
+
+	if (depth > MAX_NEST_DEV)
+		return false;
+	iter = &dev->adj_list.lower;
+	while ((lower = netdev_next_lower_dev_rcu(dev, &iter))) {
+		if (!(*budget)--)
+			return false;
+		if (!dev_has_eth_header(lower))
+			return false;
+		if (netdev_passes_frame_down(lower) &&
+		    !__netdev_lowers_start_eth(lower, depth + 1, budget))
+			return false;
+	}
+	return true;
+}
+
+/**
+ * netdev_lowers_start_eth - do the devices below a stacked device build Ethernet?
+ * @dev: device
+ *
+ * A bond or team has the Ethernet header_ops whatever its ports are, and
+ * hands them the frame as it is.  An IFF_TUN device that TUNSETLINK made
+ * ARPHRD_ETHER takes a frame that is L3 from offset 0, and it can be a
+ * port of a port, or of a bridge.  True if @dev is no bond, team, VLAN,
+ * macvlan or bridge, or if every device below it, down through those,
+ * has dev_has_eth_header().  False also past NETDEV_LOWERS_WALK_MAX
+ * devices.
+ */
+bool netdev_lowers_start_eth(const struct net_device *dev)
+{
+	unsigned int budget = NETDEV_LOWERS_WALK_MAX;
+	bool ret;
+
+	if (!netdev_passes_frame_down(dev))
+		return true;
+	rcu_read_lock();
+	ret = __netdev_lowers_start_eth((struct net_device *)dev, 1, &budget);
+	rcu_read_unlock();
+	return ret;
+}
+EXPORT_SYMBOL_GPL(netdev_lowers_start_eth);
+
+static int __netdev_has_qdisc(struct net_device *dev,
+			      struct netdev_nested_priv *priv)
+{
+	unsigned int i;
+
+	for (i = 0; i < dev->num_tx_queues; i++) {
+		struct Qdisc *q = rcu_dereference(netdev_get_tx_queue(dev, i)->qdisc);
+
+		if (q && q->enqueue)
+			return 1;
+	}
+	return 0;
+}
+
+static int __netdev_schedule_qdiscs(struct net_device *dev,
+				    struct netdev_nested_priv *priv)
+{
+	netif_tx_schedule_all(dev);
+	return 0;
+}
+
+static int __netdev_reset_qdiscs(struct net_device *dev,
+				 struct netdev_nested_priv *priv)
+{
+	qdisc_reset_all_tx_gt(dev, 0);
+	return 0;
+}
+
+/**
+ * netdev_flush_senders - wait out the frames sent to a master before a change
+ * @dev: master device
+ *
+ * For a master that stays up while its lower devices change what a sender
+ * takes it for; af_packet reads from them whether its frames start with an
+ * Ethernet header.  A sender decides and transmits in one RCU read side
+ * section, to @dev or to a device stacked on it.  On return the senders
+ * that decided before the call are done, and what they left in a qdisc of
+ * @dev or of a device above it is dropped.  The caller keeps the change
+ * from taking effect on transmits until then.
+ */
+void netdev_flush_senders(struct net_device *dev)
+{
+	struct netdev_nested_priv priv = {};
+	bool queued;
+	int i;
+
+	ASSERT_RTNL();
+
+	synchronize_net();
+	/* Without a qdisc that queues, here or above, the senders are done:
+	 * bond, team, bridge and vlan devices are IFF_NO_QUEUE.
+	 */
+	rcu_read_lock();
+	queued = __netdev_has_qdisc(dev, &priv) ||
+		 netdev_walk_all_upper_dev_rcu(dev, __netdev_has_qdisc, &priv);
+	rcu_read_unlock();
+	if (!queued)
+		return;
+	/* A frame that was dequeued just before its qdisc was reset has
+	 * reached the next device down by the end of the wait.  One pass
+	 * for each level of devices, @dev included, leaves it nowhere
+	 * to be.
+	 */
+	for (i = dev->upper_level; i > 0; i--) {
+		rcu_read_lock();
+		netdev_walk_all_upper_dev_rcu(dev, __netdev_reset_qdiscs,
+					      &priv);
+		rcu_read_unlock();
+		qdisc_reset_all_tx_gt(dev, 0);
+		synchronize_net();
+	}
+	/* The qdiscs were reset while running.  A TCQ_F_NOLOCK one forgets
+	 * that an enqueue found it busy (__QDISC_STATE_MISSED), and what
+	 * that enqueue left would wait for the next one.
+	 */
+	rcu_read_lock();
+	netdev_walk_all_upper_dev_rcu(dev, __netdev_schedule_qdiscs, &priv);
+	rcu_read_unlock();
+	netif_tx_schedule_all(dev);
+}
+EXPORT_SYMBOL_GPL(netdev_flush_senders);
+
 static bool __netdev_has_upper_dev(struct net_device *dev,
 				   struct net_device *upper_dev)
 {
