@@ -2982,8 +2982,23 @@ tpacket_error:
 			}
 		}
 
+		/* Allocated before validation: from there until the frame
+		 * is queued the RCU read lock is held (see packet_snd()).
+		 */
+		uarg = kmalloc_obj(*uarg);
+		if (unlikely(!uarg)) {
+			if (likely(len_sum > 0))
+				err = len_sum;
+			else
+				err = -ENOMEM;
+			goto out_status;
+		}
+
+		rcu_read_lock();
 		if (has_vnet_hdr) {
 			if (packet_vnet_hdr_to_skb(skb, &vnet_hdr) < 0) {
+				rcu_read_unlock();
+				kfree(uarg);
 				tp_len = -EINVAL;
 				goto tpacket_error;
 			}
@@ -2993,15 +3008,6 @@ tpacket_error:
 
 		if (has_vnet_hdr)
 			virtio_net_hdr_set_proto(skb, &vnet_hdr);
-
-		uarg = kmalloc_obj(*uarg);
-		if (unlikely(!uarg)) {
-			if (likely(len_sum > 0))
-				err = len_sum;
-			else
-				err = -ENOMEM;
-			goto out_status;
-		}
 		uarg->po = po;
 		uarg->ph = ph;
 		uarg->ubuf.ops = &tpacket_ubuf_ops;
@@ -3017,6 +3023,7 @@ tpacket_error:
 
 		status = TP_STATUS_SEND_REQUEST;
 		err = packet_xmit(po, skb);
+		rcu_read_unlock();
 		if (unlikely(err != 0)) {
 			if (err > 0)
 				err = net_xmit_errno(err);
@@ -3204,10 +3211,16 @@ static int packet_snd(struct socket *sock, struct msghdr *msg, size_t len)
 	if (unlikely(extra_len == 4))
 		skb->no_fcs = 1;
 
+	/* Validation decides from the device type: keep it until the
+	 * frame is queued (see team_dev_type_check_change()).
+	 */
+	rcu_read_lock();
 	if (vnet_hdr_sz) {
 		err = packet_vnet_hdr_to_skb(skb, &vnet_hdr);
-		if (err < 0)
+		if (err < 0) {
+			rcu_read_unlock();
 			goto out_free;
+		}
 		len += vnet_hdr_sz;
 	}
 
@@ -3217,6 +3230,7 @@ static int packet_snd(struct socket *sock, struct msghdr *msg, size_t len)
 		virtio_net_hdr_set_proto(skb, &vnet_hdr);
 
 	err = packet_xmit(po, skb);
+	rcu_read_unlock();
 
 	if (unlikely(err != 0)) {
 		if (err > 0)
