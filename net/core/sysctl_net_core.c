@@ -864,6 +864,16 @@ static const struct ctl_table *netns_core_table_dup(struct net *net)
 		if (tbl[i].data == &sysctl_wmem_max)
 			break;
 
+		/* Only CAP_NET_ADMIN in the initial user namespace may
+		 * turn the validation off.  The write check in the handler
+		 * sees the writer, not the opener: a user namespace root
+		 * could open it and pass the fd on.  So it cannot be
+		 * opened for writing in a namespace that root owns.
+		 */
+		if (tbl[i].data == &init_net.core.sysctl_virtio_net_hdr_validate &&
+		    net->user_ns != &init_user_ns)
+			tbl[i].mode &= ~0222;
+
 		tbl[i].data += (char *)net - (char *)&init_net;
 	}
 	for (; i < table_size; ++i)

@@ -259,8 +259,8 @@ checksum is offloaded to hardware (or not verified if it never reaches
 hardware). This is only safe if no protocol is processing the packets.
 
 The setting is per network namespace, but only writable by the host
-root: root inside a network namespace created by an unprivileged user
-cannot disable the validation.
+root: it is read-only in a network namespace owned by a user namespace
+other than the initial one, so root there cannot disable the validation.
 
 Default: 1 (on)
 
