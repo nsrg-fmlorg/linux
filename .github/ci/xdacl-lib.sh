@@ -117,7 +117,7 @@ newport() {
 	echo; echo "##### $LABEL"
 	mkdir -p $2; chmod 777 $2
 	rm -f $s; echo a > $s; nfs4_setfacl -s "$A1,$A2,$A3" $s
-	$XS -a "$E1" 2 $c; R=$?
+	$XS -i 2 -a "$E1" $c; R=$?
 	want "the entry added second" $R 0
 	want "it is where it was put" "$(full $s | sed -n 2p | count)" 1
 	want "the xdacl shows it" "$($XG $c | count)" 1
