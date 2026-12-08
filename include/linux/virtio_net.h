@@ -883,6 +883,9 @@ virtio_net_tnl_inner_nh_ok(struct sk_buff *skb, unsigned int outer_th,
  *
  * udp_set_csum() itself is not used: it is built with CONFIG_INET,
  * which virtio_net does not depend on.
+ *
+ * Returns 1 if the inner checksum had to be completed in software, as
+ * virtio_net_hdr_tnl_to_skb() does, 0 otherwise, <0 on failure.
  */
 static inline int
 virtio_net_tnl_set_outer_csum(struct sk_buff *skb, bool has_eth,
@@ -895,6 +898,7 @@ virtio_net_tnl_set_outer_csum(struct sk_buff *skb, bool has_eth,
 	__be16 proto;
 	__wsum csum;
 	int len, err;
+	int ret = 0;
 
 	/* virtio_net_tnl_offsets_ok() has passed; this finds nhoff. */
 	if (!virtio_net_l3_start(skb, has_eth, &nhoff, &proto) ||
@@ -927,6 +931,7 @@ virtio_net_tnl_set_outer_csum(struct sk_buff *skb, bool has_eth,
 		if (err)
 			return err;
 		uh = (struct udphdr *)(skb->data + outer_th);
+		ret = 1;
 	}
 
 	uh->check = 0;
@@ -952,7 +957,7 @@ virtio_net_tnl_set_outer_csum(struct sk_buff *skb, bool has_eth,
 	if (uh->check == 0)
 		uh->check = CSUM_MANGLED_0;
 
-	return 0;
+	return ret;
 }
 
 /*
@@ -1059,7 +1064,7 @@ virtio_net_hdr_tnl_to_skb(struct sk_buff *skb,
 								outer_isv6,
 								outer_th);
 
-			if (err)
+			if (err < 0)
 				return err;
 		}
 		return ret;
@@ -1091,8 +1096,15 @@ virtio_net_hdr_tnl_to_skb(struct sk_buff *skb,
 			ret = virtio_net_tnl_set_outer_csum(skb, has_eth,
 							    outer_isv6,
 							    outer_th);
-			if (ret)
+			if (ret < 0)
 				return ret;
+			/* The inner checksum was completed in software:
+			 * nothing is left to offload in the inner packet,
+			 * as on the mismatch path above.
+			 */
+			if (ret)
+				skb->encapsulation = 0;
+			return ret;
 		}
 	}
 
