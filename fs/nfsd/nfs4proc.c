@@ -2720,9 +2720,13 @@ _nfsd4_verify(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
 		return nfserr_inval;
 
 	/* count in words:
-	 *   bitmap_len(1) + bitmap(2) + attr_len(1) = 4
+	 *   bitmap_len(1) + bitmap(3) + attr_len(1) = 5
+	 *
+	 * The encoded bitmap runs to its last nonzero word, so an attribute
+	 * in word 2 needs three.  With room for two the encoder ran out of
+	 * space, and a VERIFY of such an attribute always gave NOT_SAME.
 	 */
-	count = 4 + (verify->ve_attrlen >> 2);
+	count = 5 + (verify->ve_attrlen >> 2);
 	buf = kmalloc(count << 2, GFP_KERNEL);
 	if (!buf)
 		return nfserr_jukebox;
