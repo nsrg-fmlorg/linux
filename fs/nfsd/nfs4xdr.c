@@ -4274,8 +4274,7 @@ nfsd4_encode_fattr4(struct svc_rqst *rqstp, struct xdr_stream *xdr,
 		}
 	}
 	if (attrmask[2] & nfsd4_xdacl_word2(minorversion)) {
-		args.xdacl = vfs_get_nfs4_acl(&nop_mnt_idmap, dentry,
-					      NFS4ACL_XDACL);
+		args.xdacl = vfs_get_nfs4_acl(dentry, NFS4ACL_XDACL);
 		if (IS_ERR(args.xdacl)) {
 			err = PTR_ERR(args.xdacl);
 			args.xdacl = NULL;
