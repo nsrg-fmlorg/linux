@@ -654,7 +654,6 @@ virtio_net_hdr_to_skb_checked(struct sk_buff *skb,
 			      bool can_validate, bool has_eth,
 			      bool little_endian)
 {
-	typeof(skb->transport_header) old_transport = skb->transport_header;
 	int ret = __virtio_net_hdr_to_skb(skb, hdr, little_endian,
 					  hdr->gso_type);
 	__be16 old_protocol;
@@ -672,9 +671,11 @@ virtio_net_hdr_to_skb_checked(struct sk_buff *skb,
 	/*
 	 * Here we do not trust the checksum metadata.
 	 * __virtio_net_hdr_to_skb set the transport header to csum_start
-	 * from virtio hdr, restore it to a known good value.
+	 * from virtio hdr: unset it, so that it is probed later.  Not the
+	 * value from before, which on an skb recycled by napi_reuse_skb()
+	 * is the previous frame's.
 	 */
-	skb->transport_header = old_transport;
+	skb_unset_transport_header(skb);
 	/* virtio_net_l3_start() may have filled in skb->protocol from a
 	 * frame that then failed: leave the protocol as the caller had it.
 	 */
@@ -963,7 +964,6 @@ virtio_net_hdr_tnl_to_skb(struct sk_buff *skb,
 			  bool little_endian)
 {
 	const struct virtio_net_hdr *hdr = (const struct virtio_net_hdr *)vhdr;
-	typeof(skb->transport_header) old_transport = skb->transport_header;
 	unsigned int inner_nh, outer_th, inner_th;
 	unsigned int inner_l3min, outer_l3min;
 	u8 gso_inner_type, gso_tunnel_type;
@@ -1042,9 +1042,10 @@ virtio_net_hdr_tnl_to_skb(struct sk_buff *skb,
 							   inner_nh,
 							   inner_proto))) {
 		/* __virtio_net_hdr_to_skb set the transport header to
-		 * csum_start, restore it to a known good value.
+		 * csum_start: unset it, as virtio_net_hdr_to_skb_checked()
+		 * does.
 		 */
-		skb->transport_header = old_transport;
+		skb_unset_transport_header(skb);
 
 		ret = __virtio_net_resolve_csum_partial_mismatch(skb);
 		if (ret > 0 && hdr->flags & VIRTIO_NET_HDR_F_UDP_TUNNEL_CSUM) {
