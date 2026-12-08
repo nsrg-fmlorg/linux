@@ -188,9 +188,6 @@ virtio_net_l3_start(struct sk_buff *skb, bool has_eth, int *nhoff,
 			if (!*proto)
 				return false;
 		}
-		if (*proto == htons(ETH_P_NSH) &&
-		    !virtio_net_nsh_l3_start(skb, nhoff, proto))
-			return false;
 	} else {
 		const struct iphdr *iph;
 
@@ -447,6 +444,14 @@ virtio_net_csum_partial_ok(struct sk_buff *skb, bool has_eth,
 		return true;
 
 	if (!virtio_net_l3_start(skb, has_eth, &nhoff, &proto))
+		return false;
+
+	/* Here only: virtio_net_l3_start() is shared with the UDP tunnel
+	 * GSO checks, and a tunnel GSO packet behind NSH is not one the
+	 * stack segments.
+	 */
+	if (proto == htons(ETH_P_NSH) &&
+	    !virtio_net_nsh_l3_start(skb, &nhoff, &proto))
 		return false;
 
 	if (virtio_net_csum_partial_ok_at_offset(skb, hdr_gso_type, nhoff,
