@@ -270,12 +270,6 @@ virtio_net_csum_partial_ok_at_offset(struct sk_buff *skb, u8 hdr_gso_type,
 	unsigned int thoff;
 	int ip_proto;
 
-	/* Failsafe: a namespace opted out of the validation,
-	 * trust the checksum metadata as before.
-	 */
-	if (virtio_net_hdr_validate_disabled(skb))
-		return true;
-
 	if (!virtio_net_l4_start(skb, nhoff, proto, &thoff, &ip_proto))
 		return false;
 
@@ -443,9 +437,6 @@ virtio_net_csum_partial_ok(struct sk_buff *skb, bool has_eth,
 	unsigned int thoff, inner;
 	int nhoff, ip_proto;
 	__be16 proto;
-
-	if (virtio_net_hdr_validate_disabled(skb))
-		return true;
 
 	if (!virtio_net_l3_start(skb, has_eth, &nhoff, &proto))
 		return false;
@@ -662,10 +653,14 @@ virtio_net_hdr_to_skb_checked(struct sk_buff *skb,
 		return ret;
 
 	old_protocol = skb->protocol;
+	/* Failsafe: a namespace opted out of the validation, trust the
+	 * checksum metadata as before.  Checked here, once per packet, and
+	 * in virtio_net_hdr_tnl_to_skb(); the helpers below do not.
+	 */
 	if (likely(skb->ip_summed != CHECKSUM_PARTIAL ||
-		   (can_validate ?
-		    virtio_net_csum_partial_ok(skb, has_eth, hdr->gso_type) :
-		    virtio_net_hdr_validate_disabled(skb))))
+		   virtio_net_hdr_validate_disabled(skb) ||
+		   (can_validate &&
+		    virtio_net_csum_partial_ok(skb, has_eth, hdr->gso_type))))
 		return 0;
 
 	/*
@@ -779,7 +774,7 @@ static inline unsigned int virtio_l3min(bool is_ipv6)
  */
 static inline bool
 virtio_net_tnl_offsets_ok(struct sk_buff *skb, bool has_eth, bool outer_isv6,
-			  unsigned int outer_th)
+			  unsigned int outer_th, int *outer_nh)
 {
 	int nhoff;
 	__be16 proto;
@@ -793,6 +788,7 @@ virtio_net_tnl_offsets_ok(struct sk_buff *skb, bool has_eth, bool outer_isv6,
 	if (!virtio_net_l4_start(skb, nhoff, proto, &thoff, &ip_proto))
 		return false;
 
+	*outer_nh = nhoff;
 	return ip_proto == IPPROTO_UDP && outer_th == thoff;
 }
 
@@ -894,9 +890,6 @@ virtio_net_tnl_inner_nh_ok(struct sk_buff *skb, unsigned int outer_th,
 	__be16 proto;
 	int ret;
 
-	if (virtio_net_hdr_validate_disabled(skb))
-		return true;
-
 	ret = virtio_net_udp_tnl_inner(skb, outer_th, &off, &proto);
 	if (ret <= 0)
 		return !ret;
@@ -906,7 +899,8 @@ virtio_net_tnl_inner_nh_ok(struct sk_buff *skb, unsigned int outer_th,
 /* Fill in the outer UDP checksum of a tunnel packet that is not GSO.
  * While the inner checksum is still CHECKSUM_PARTIAL this is local
  * checksum offload, as udp_set_csum() does for udp_tunnel_xmit_skb(),
- * and needs the transport header at @outer_th.  Once the inner
+ * and needs the transport header at @outer_th; @nhoff is the outer
+ * network header virtio_net_tnl_offsets_ok() found.  Once the inner
  * checksum has been completed the datagram is summed in full.
  *
  * The pseudo-header comes from the frame, not from the seed the sender
@@ -921,22 +915,14 @@ virtio_net_tnl_inner_nh_ok(struct sk_buff *skb, unsigned int outer_th,
  * virtio_net_hdr_tnl_to_skb() does, 0 otherwise, <0 on failure.
  */
 static inline int
-virtio_net_tnl_set_outer_csum(struct sk_buff *skb, bool has_eth,
-			      bool outer_isv6, unsigned int outer_th)
+virtio_net_tnl_set_outer_csum(struct sk_buff *skb, bool outer_isv6,
+			      int nhoff, unsigned int outer_th)
 {
 	struct in6_addr daddr6;
-	unsigned int thoff;
 	struct udphdr *uh;
-	int ip_proto, nhoff;
-	__be16 proto;
 	__wsum csum;
 	int len, err;
 	int ret = 0;
-
-	/* virtio_net_tnl_offsets_ok() has passed; this finds nhoff. */
-	if (!virtio_net_l3_start(skb, has_eth, &nhoff, &proto) ||
-	    !virtio_net_l4_start(skb, nhoff, proto, &thoff, &ip_proto))
-		return -EINVAL;
 
 	if (outer_isv6 && virtio_net_ip6_final_dst(skb, nhoff, &daddr6))
 		return -EINVAL;
@@ -1013,6 +999,7 @@ virtio_net_hdr_tnl_to_skb(struct sk_buff *skb,
 	u8 gso_inner_type, gso_tunnel_type;
 	__be16 inner_proto;
 	bool outer_isv6, inner_isv6;
+	int outer_nh;
 	int ret;
 
 	gso_tunnel_type = hdr->gso_type & VIRTIO_NET_HDR_GSO_UDP_TUNNEL;
@@ -1060,7 +1047,8 @@ virtio_net_hdr_tnl_to_skb(struct sk_buff *skb,
 	if (ret)
 		return ret;
 
-	if (!virtio_net_tnl_offsets_ok(skb, has_eth, outer_isv6, outer_th))
+	if (!virtio_net_tnl_offsets_ok(skb, has_eth, outer_isv6, outer_th,
+				       &outer_nh))
 		return -EINVAL;
 
 	/* In case of USO, the inner protocol is still unknown and
@@ -1080,11 +1068,12 @@ virtio_net_hdr_tnl_to_skb(struct sk_buff *skb,
 	inner_proto = inner_isv6 ? htons(ETH_P_IPV6) : htons(ETH_P_IP);
 
 	/* NEEDS_CSUM is set, so this is CHECKSUM_PARTIAL. */
-	if (unlikely(!virtio_net_tnl_inner_nh_ok(skb, outer_th, inner_nh,
+	if (unlikely(!virtio_net_hdr_validate_disabled(skb) &&
+		     (!virtio_net_tnl_inner_nh_ok(skb, outer_th, inner_nh,
 						 inner_proto) ||
-		     !virtio_net_csum_partial_ok_at_offset(skb, gso_inner_type,
-							   inner_nh,
-							   inner_proto))) {
+		      !virtio_net_csum_partial_ok_at_offset(skb, gso_inner_type,
+							    inner_nh,
+							    inner_proto)))) {
 		/* __virtio_net_hdr_to_skb set the transport header to
 		 * csum_start: unset it, as virtio_net_hdr_to_skb_checked()
 		 * does.
@@ -1093,8 +1082,8 @@ virtio_net_hdr_tnl_to_skb(struct sk_buff *skb,
 
 		ret = __virtio_net_resolve_csum_partial_mismatch(skb);
 		if (ret > 0 && hdr->flags & VIRTIO_NET_HDR_F_UDP_TUNNEL_CSUM) {
-			int err = virtio_net_tnl_set_outer_csum(skb, has_eth,
-								outer_isv6,
+			int err = virtio_net_tnl_set_outer_csum(skb, outer_isv6,
+								outer_nh,
 								outer_th);
 
 			if (err < 0)
@@ -1126,8 +1115,8 @@ virtio_net_hdr_tnl_to_skb(struct sk_buff *skb,
 		skb_shinfo(skb)->gso_type &= ~(SKB_GSO_UDP_TUNNEL_CSUM |
 					       SKB_GSO_UDP_TUNNEL);
 		if (hdr->flags & VIRTIO_NET_HDR_F_UDP_TUNNEL_CSUM) {
-			ret = virtio_net_tnl_set_outer_csum(skb, has_eth,
-							    outer_isv6,
+			ret = virtio_net_tnl_set_outer_csum(skb, outer_isv6,
+							    outer_nh,
 							    outer_th);
 			if (ret < 0)
 				return ret;
