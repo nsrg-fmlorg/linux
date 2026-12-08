@@ -813,34 +813,73 @@ static inline int
 virtio_net_ip6_final_dst(struct sk_buff *skb, unsigned int nhoff,
 			 struct in6_addr *dst)
 {
-	const struct ipv6_rt_hdr *rh;
-	int flags = IP6_FH_F_SKIP_RH;
-	struct ipv6_rt_hdr _rh;
+	unsigned int start = nhoff + sizeof(struct ipv6hdr);
 	unsigned int off = nhoff;
-	int ret;
+	const struct ipv6hdr *ip6h;
+	struct ipv6_opt_hdr _hp;
+	struct ipv6hdr _ip6h;
+	bool found = false;
+	int cnt = 0;
+	u8 nexthdr;
 
 	BUILD_BUG_ON(offsetof(struct rt2_hdr, addr) !=
 		     offsetof(struct ipv6_sr_hdr, segments));
 
-	/* IP6_FH_F_SKIP_RH: a header with no segments left names no
-	 * other destination than the IPv6 header does.
+	ip6h = skb_header_pointer(skb, nhoff, sizeof(_ip6h), &_ip6h);
+	if (!ip6h)
+		return -EINVAL;
+	nexthdr = ip6h->nexthdr;
+
+	/* Walk every extension header, not to the first Routing header
+	 * as ipv6_find_hdr() would: with two that both have segments
+	 * left there is no one final destination to take, and RFC 8200
+	 * 4.1 has a Routing header occur once at most, so drop it.  One
+	 * with no segments left names no other destination than the
+	 * IPv6 header does.
 	 */
-	ret = ipv6_find_hdr(skb, &off, NEXTHDR_ROUTING, NULL, &flags);
-	if (ret == -ENOENT)
+	while (ipv6_ext_hdr(nexthdr) && nexthdr != NEXTHDR_NONE) {
+		const struct ipv6_opt_hdr *hp;
+		unsigned int len;
+
+		if (++cnt > IP6_MAX_EXT_HDRS_CNT)
+			return -EINVAL;
+		hp = skb_header_pointer(skb, start, sizeof(_hp), &_hp);
+		if (!hp)
+			return -EINVAL;
+		if (nexthdr == NEXTHDR_FRAGMENT)
+			len = sizeof(struct frag_hdr);
+		else if (nexthdr == NEXTHDR_AUTH)
+			len = ipv6_authlen(hp);
+		else
+			len = ipv6_optlen(hp);
+
+		if (nexthdr == NEXTHDR_ROUTING) {
+			const struct ipv6_rt_hdr *rh;
+			struct ipv6_rt_hdr _rh;
+
+			rh = skb_header_pointer(skb, start, sizeof(_rh), &_rh);
+			if (!rh)
+				return -EINVAL;
+			if (rh->segments_left) {
+				if (found)
+					return -EINVAL;
+				if (rh->type != IPV6_SRCRT_TYPE_2 &&
+				    rh->type != IPV6_SRCRT_TYPE_4)
+					return -EINVAL;
+				if (len < sizeof(struct rt2_hdr))
+					return -EINVAL;
+				found = true;
+				off = start;
+			}
+		}
+		nexthdr = hp->nexthdr;
+		start += len;
+	}
+
+	if (!found)
 		return skb_copy_bits(skb, nhoff +
 				     offsetof(struct ipv6hdr, daddr),
 				     dst, sizeof(*dst));
-	if (ret < 0)
-		return -EINVAL;
-
-	rh = skb_header_pointer(skb, off, sizeof(_rh), &_rh);
-	if (!rh)
-		return -EINVAL;
-	if (rh->type != IPV6_SRCRT_TYPE_2 && rh->type != IPV6_SRCRT_TYPE_4)
-		return -EINVAL;
-	if (ipv6_optlen(rh) < sizeof(struct rt2_hdr))
-		return -EINVAL;
-
 	return skb_copy_bits(skb, off + offsetof(struct rt2_hdr, addr),
 			     dst, sizeof(*dst));
 }
