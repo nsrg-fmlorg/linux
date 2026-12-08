@@ -211,7 +211,8 @@ struct tun_struct {
 	u32 flow_count;
 	u32 rx_batched;
 	atomic_long_t rx_frame_errors;
-	atomic64_t rx_csum_sw;
+	/* Per CPU: bumped on the receive path of every queue. */
+	unsigned long __percpu *rx_csum_sw;
 	struct bpf_prog __rcu *xdp_prog;
 	struct tun_prog __rcu *steering_prog;
 	struct tun_prog __rcu *filter_prog;
@@ -979,6 +980,12 @@ static int tun_net_init(struct net_device *dev)
 	if (err < 0)
 		return err;
 
+	tun->rx_csum_sw = alloc_percpu(unsigned long);
+	if (!tun->rx_csum_sw) {
+		security_tun_dev_free_security(tun->security);
+		return -ENOMEM;
+	}
+
 	tun_flow_init(tun);
 
 	dev->pcpu_stat_type = NETDEV_PCPU_STAT_TSTATS;
@@ -1000,6 +1007,7 @@ static int tun_net_init(struct net_device *dev)
 			 ifr->ifr_flags & IFF_NAPI_FRAGS, false);
 	if (err < 0) {
 		tun_flow_uninit(tun);
+		free_percpu(tun->rx_csum_sw);
 		security_tun_dev_free_security(tun->security);
 		return err;
 	}
@@ -1977,7 +1985,7 @@ static ssize_t tun_get_user(struct tun_struct *tun, struct tun_file *tfile,
 		err = -EINVAL;
 		goto free_skb;
 	} else if (err > 0) {
-		atomic64_inc(&tun->rx_csum_sw);
+		this_cpu_inc(*tun->rx_csum_sw);
 		err = 0;
 	}
 
@@ -2451,6 +2459,7 @@ static void tun_free_netdev(struct net_device *dev)
 	BUG_ON(!(list_empty(&tun->disabled)));
 
 	tun_flow_uninit(tun);
+	free_percpu(tun->rx_csum_sw);
 	security_tun_dev_free_security(tun->security);
 	__tun_set_ebpf(tun, &tun->steering_prog, NULL);
 	__tun_set_ebpf(tun, &tun->filter_prog, NULL);
@@ -2675,7 +2684,7 @@ build:
 		ret = -EINVAL;
 		goto out;
 	} else if (ret > 0) {
-		atomic64_inc(&tun->rx_csum_sw);
+		this_cpu_inc(*tun->rx_csum_sw);
 		ret = 0;
 	}
 
@@ -3850,8 +3859,12 @@ static void tun_get_ethtool_stats(struct net_device *dev,
 				  struct ethtool_stats *stats, u64 *data)
 {
 	struct tun_struct *tun = netdev_priv(dev);
+	u64 sum = 0;
+	int cpu;
 
-	data[0] = atomic64_read(&tun->rx_csum_sw);
+	for_each_possible_cpu(cpu)
+		sum += *per_cpu_ptr(tun->rx_csum_sw, cpu);
+	data[0] = sum;
 }
 
 static const struct ethtool_ops tun_ethtool_ops = {
