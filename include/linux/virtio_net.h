@@ -282,15 +282,19 @@ virtio_net_csum_partial_ok_at_offset(struct sk_buff *skb, u8 hdr_gso_type,
 	if (skb_checksum_start_offset(skb) != thoff)
 		return false;
 
+	/* No header field is read here, and __virtio_net_hdr_to_skb() made
+	 * the checksum field linear: check the length without pulling the
+	 * rest of the header into the head.
+	 */
 	switch (ip_proto) {
 	case IPPROTO_TCP:
 		if (skb->csum_offset != offsetof(struct tcphdr, check) ||
-		    !pskb_may_pull(skb, thoff + sizeof(struct tcphdr)))
+		    skb->len < thoff + sizeof(struct tcphdr))
 			return false;
 		break;
 	case IPPROTO_UDP:
 		if (skb->csum_offset != offsetof(struct udphdr, check) ||
-		    !pskb_may_pull(skb, thoff + sizeof(struct udphdr)))
+		    skb->len < thoff + sizeof(struct udphdr))
 			return false;
 		break;
 	default:
