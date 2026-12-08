@@ -3,6 +3,7 @@
 xdacl is a struct nfsacl41 with a provisional number.  What the server is
 set to do comes in the environment: XD_A=1 if it offers the attribute,
 XD_B=1 if the acl and the dacl carry the principals RFC 8881 does not have,
+XD_DACL=0 if the filesystem has no dacl (ZFS): the server does not offer it,
 XD_CREATE=perm if a create with an ACL is to be refused here, XD_SETATTR=perm
 if the creator may not set the ACL of what it has created.  The shell
 script that runs this looks at what is left on the server.
@@ -18,6 +19,7 @@ from .environment import check, create_file, create_obj, do_getattrdict, \
 
 A = os.environ.get('XD_A', '0') == '1'
 B = os.environ.get('XD_B', '0') == '1'
+DACL = os.environ.get('XD_DACL', '1') == '1'
 REFUSE = os.environ.get('XD_CREATE', 'ok') == 'perm'
 DENIED = os.environ.get('XD_SETATTR', 'ok') == 'perm'
 STATEID0 = stateid4(0, b'\0' * 12)
@@ -104,6 +106,8 @@ def testSetGet(t, env):
     a = _get(sess, fh, FATTR4_ACL)
     if _aces(a) != _aces(want):
         t.fail("acl is %r" % _aces(a))
+    if not DACL:
+        return
     d = _get(sess, fh, FATTR4_DACL)
     if _aces(d.na41_aces) != _aces(want):
         t.fail("dacl is %r" % _aces(d.na41_aces))
@@ -134,6 +138,9 @@ def testBadowner(t, env):
     check(_set(sess, fh, {FATTR4_ACL: PLAIN}))
     want = NFS4_OK if B else NFS4ERR_BADOWNER
     check(_set(sess, fh, {FATTR4_ACL: WHOLE}), want, "SETATTR of acl")
+    # Without a dacl the decoder still refuses the principal first.
+    if not DACL and B:
+        want = NFS4ERR_ATTRNOTSUPP
     check(_set(sess, fh, {FATTR4_DACL: nfsacl41(0, WHOLE)}), want,
           "SETATTR of dacl")
     if not B and _aces(_get(sess, fh, FATTR4_ACL)) != _aces(PLAIN):
@@ -150,6 +157,8 @@ def testVerify(t, env):
     fh = _file(t, env, sess)
     check(_set(sess, fh, {FATTR4_XDACL: nfsacl41(0, WHOLE)}))
     for n in (FATTR4_ACL, FATTR4_DACL, FATTR4_XDACL):
+        if n == FATTR4_DACL and not DACL:
+            continue
         v = {n: _get(sess, fh, n)}
         check(sess.compound([op.putfh(fh), op.verify(v)]),
               msg="VERIFY of attribute %i" % n)
@@ -193,6 +202,8 @@ def testDrop(t, env):
     a = _get(sess, fh, FATTR4_ACL)
     check(sess.compound(use_obj(fh) + [op.setattr(STATEID0, {
         FATTR4_ACL: [e for e in a if _known(e.who)]})]))
+    if not DACL:
+        return
     fh = top + [b'drop-dacl']
     d = _get(sess, fh, FATTR4_DACL)
     check(sess.compound(use_obj(fh) + [op.setattr(STATEID0, {
@@ -228,9 +239,12 @@ def testCreateDacl(t, env):
     CODE: XC2
     """
     sess = _sess(t, env)
-    _created(t, create_file(sess, env.testname(t),
-                            attrs={FATTR4_DACL: nfsacl41(0, PLAIN)}),
-             sess, _path(t, env))
+    res = create_file(sess, env.testname(t),
+                      attrs={FATTR4_DACL: nfsacl41(0, PLAIN)})
+    if not DACL:
+        check(res, NFS4ERR_ATTRNOTSUPP, "a create with a dacl it has not")
+        return
+    _created(t, res, sess, _path(t, env))
 
 def testCreateXdacl(t, env):
     """OPEN, GUARDED4, with an xdacl

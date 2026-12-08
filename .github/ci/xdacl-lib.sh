@@ -17,7 +17,9 @@ full() { $XG "$1" 2>/dev/null | grep -v '^#'; }
 raw() { getfattr -e hex -n system.nfs4_xdacl "$1" 2>/dev/null | sed -n 's/^system.nfs4_xdacl=//p'; }
 # What an old port shows through a view.
 old() { nfs4_getfacl "$1" 2>/dev/null | grep -v '^#'; }
-oldd() { nfs4_getfacl --dacl "$1" 2>/dev/null | grep -v '^#'; }
+# The distribution's nfs4-acl-tools (0.3.7) has no --dacl; the ones built
+# from master have, and know nothing of the principal either.
+oldd() { $XT/nfs4_getfacl --dacl "$1" 2>/dev/null | grep -v '^#'; }
 count() { grep -c "$OR" || true; }
 
 # switches <xdacl 0|1> <legacy_extended 0|1> [number]: nfsd is not to be
@@ -102,11 +104,11 @@ olddacl() {
 	setfattr -n system.nfs4_dacl -v "$val" $c; R=$?
 	want "dacl read and written back" $R 0
 	want "dacl copy back changes nothing" "$(raw $s)" "$R0"
-	nfs4_setfacl --dacl -a A::2003:r $c; R=$?
+	$XT/nfs4_setfacl --dacl -a A::2003:r $c; R=$?
 	want "an entry added by the dacl" $R 0
 	oldd $c > $W/now.txt; full $s > $W/after.txt
 	want "dacl add: kept in place" "$(python3 $XPY keep $W/before.txt $W/now.txt $W/after.txt)" same
-	nfs4_setfacl --dacl -a "$E1" $c 2>/dev/null; R=$?
+	$XT/nfs4_setfacl --dacl -a "$E1" $c 2>/dev/null; R=$?
 	want "the dacl refuses the principal" "$(nz $R)" refused
 }
 
@@ -121,7 +123,9 @@ newport() {
 	want "the entry added second" $R 0
 	want "it is where it was put" "$(full $s | sed -n 2p | count)" 1
 	want "the xdacl shows it" "$($XG $c | count)" 1
-	want "the old port still does not" "$(old $c | count)" 0
+	# With legacy_extended set the old port carries it as well.
+	lx=$(cat ${SW:-/proc/sys/fs/nfs4_acl_legacy_extended} 2>/dev/null || echo 0)
+	want "the old port shows it as legacy_extended says" "$(old $c | count)" "$lx"
 	$XS -s "$(shape last)" $c; R=$?
 	want "the ACL set with it last" $R 0
 	want "is stored with it last" "$(full $s | sed -n 4p | count)" 1
@@ -204,7 +208,7 @@ umounts() {
 pynfs() {
 	[ -d .pynfs/nfs4.1/server41tests ] || { echo "FAIL: pynfs was not fetched"; return; }
 	f=$1; d=$2; mv=$3; shift 3
-	(cd .pynfs/nfs4.1 && timeout 300 ./testserver.py 127.0.0.1:/$EX/$d \
+	(cd .pynfs/nfs4.1 && XD_DACL=$DACL timeout 300 ./testserver.py 127.0.0.1:/$EX/$d \
 	    --nocleanup --minorversion=$mv "$@" $f) > $W/pynfs.txt 2>&1
 	grep -E '^(XD|XC)[0-9]+ ' -A1 $W/pynfs.txt | grep -v '^--' | paste - - | cut -c1-170 |
 	    sed "s/^/  $LABEL v4.$mv: /"
@@ -218,7 +222,8 @@ pynfs() {
 wire() {
 	LABEL="wire a=$1 b=$2"
 	rm -rf $S/wire; mkdir -m 777 $S/wire $S/wire/tmp
-	for p in acl dacl; do
+	ports=acl; [ $DACL = 0 ] || ports="acl dacl"
+	for p in $ports; do
 		echo a > $S/wire/drop-$p; $XS -s "$(shape mid)" $S/wire/drop-$p
 	done
 	R0=$(raw $S/wire/drop-acl)
@@ -227,7 +232,7 @@ wire() {
 	XD_A=$1 XD_B=$2 pynfs xdacl wire 1
 	XD_A=$1 XD_B=$2 pynfs xdacl wire 2
 	PYWARN=0
-	for p in acl dacl; do
+	for p in $ports; do
 		n=$(full $S/wire/drop-$p | count)
 		if [ $2 = 0 ]; then
 			want "dropping client, $p: the entry is still there" "$n" 1
@@ -273,9 +278,10 @@ nfs_suite() {
 	LABEL="a=1 v4.0"
 	mkdir -m 777 $S/p40
 	(cd .pynfs/nfs4.0 2>/dev/null && timeout 300 ./testserver.py 127.0.0.1:/$EX/p40 \
-	    --maketree GATT6d) > $W/p40.txt 2>&1
+	    --maketree --rundeps GATT6d) > $W/p40.txt 2>&1
 	grep -A1 '^GATT6d' $W/p40.txt | paste - - | cut -c1-150
-	want "NFSv4.0 lists no attribute past its own" "$(grep -c ': PASS$' $W/p40.txt)" 1
+	want "NFSv4.0 lists no attribute past its own" "$(grep -c '^GATT6d .*: PASS$' $W/p40.txt)" 1
+	grep -q '^GATT6d .*: PASS$' $W/p40.txt || tail -5 $W/p40.txt | sed 's/^/  /'
 	copies "a=1 local" $S/cp
 	copies "a=1 v4.2" $B/m4.2/cp
 	umounts
@@ -356,7 +362,7 @@ nfs_suite() {
 	crt "create: root, area" area root 0 0 ok ok
 	want "root's acl keeps the entry handed down" "$(has area XC1)" 1
 	want "with what root gave" "$(nace area XC1)" 3
-	want "root's dacl keeps it" "$(has area XC2)" 1
+	[ $DACL = 0 ] || want "root's dacl keeps it" "$(has area XC2)" 1
 	want "root's xdacl is as given" "$(has area XC3)" 0
 	want "root's directory keeps it" "$(has area XC4)" 1
 
