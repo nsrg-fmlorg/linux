@@ -2800,13 +2800,24 @@ static int packet_vnet_hdr_to_skb(struct sk_buff *skb,
 	const struct header_ops *ops = READ_ONCE(dev->header_ops);
 	unsigned short type = READ_ONCE(dev->type);
 	bool has_ll = ops && ops->create;
+	/* A bond or team over an IFF_TUN device gets Ethernet header_ops
+	 * and type, but the IFF_TUN hard_header_len of 0: no Ethernet
+	 * header is built, the frame is L3 from offset 0.
+	 */
 	bool has_eth = has_ll &&
+		       READ_ONCE(dev->hard_header_len) >= ETH_HLEN &&
 		       (type == ARPHRD_ETHER || type == ARPHRD_LOOPBACK ||
 			ops->parse_protocol == eth_header_parse_protocol);
+	/* Without header_ops, SOCK_RAW puts the network header at
+	 * hard_header_len while the frame is copied from offset 0, and
+	 * ppp and teql do not strip it: validate only where the network
+	 * header is the start of the frame.
+	 */
+	bool can_validate = has_eth ||
+			    (!has_ll && !skb_network_offset(skb));
 
-	return virtio_net_hdr_to_skb_checked(skb, vnet_hdr,
-					     has_eth || !has_ll, has_eth,
-					     vio_le());
+	return virtio_net_hdr_to_skb_checked(skb, vnet_hdr, can_validate,
+					     has_eth, vio_le());
 }
 
 static int tpacket_snd(struct packet_sock *po, struct msghdr *msg)
