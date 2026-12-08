@@ -168,25 +168,12 @@ virtio_net_l3_start(struct sk_buff *skb, bool has_eth, int *nhoff,
 		if (!pskb_may_pull(skb, ETH_HLEN))
 			return false;
 		h_proto = eth_hdr(skb)->h_proto;
-		*nhoff = ETH_HLEN;
-		*proto = h_proto;
-		if (eth_type_vlan(*proto)) {
-			*proto = __vlan_get_protocol(skb, *proto, nhoff);
-			if (!*proto)
-				return false;
-		}
 		/* skb->protocol is a sender claim, and parts of the
 		 * stack parse the packet per it: when it disagrees with
 		 * the frame we do not know which view the packet will
-		 * be parsed as, so do not validate.  It may name the
-		 * protocol behind VLAN tags if the network header is
-		 * there: packet_snd() sets it so after the hard header of
-		 * a VLAN device without VLAN_FLAG_REORDER_HDR put the tag
-		 * in the frame.
+		 * be parsed as, so do not validate.
 		 */
-		if (skb->protocol && skb->protocol != h_proto &&
-		    (skb->protocol != *proto ||
-		     skb_network_offset(skb) != *nhoff))
+		if (skb->protocol && skb->protocol != h_proto)
 			return false;
 		/* Fill in a missing claim from the frame, so that a later
 		 * guess (virtio_net_hdr_set_proto()) cannot disagree
@@ -194,6 +181,13 @@ virtio_net_l3_start(struct sk_buff *skb, bool has_eth, int *nhoff,
 		 */
 		if (!skb->protocol)
 			skb->protocol = h_proto;
+		*nhoff = ETH_HLEN;
+		*proto = h_proto;
+		if (eth_type_vlan(*proto)) {
+			*proto = __vlan_get_protocol(skb, *proto, nhoff);
+			if (!*proto)
+				return false;
+		}
 	} else {
 		const struct iphdr *iph;
 
