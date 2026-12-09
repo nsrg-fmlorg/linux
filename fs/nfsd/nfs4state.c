@@ -6978,10 +6978,10 @@ static __be32 nfs4_get_vfs_file(struct svc_rqst *rqstp, struct nfs4_file *fp,
 		spin_unlock(&fp->fi_lock);
 
 		/* As do_open_permission() has checked it. */
-		status = nfsd_file_acquire_opened(rqstp, cur_fh,
-				access | ((access & NFSD_MAY_WRITE) ?
-					  NFSD_MAY_WRITE_OR_APPEND : 0),
-				open->op_filp, &nf);
+		if (access & NFSD_MAY_WRITE)
+			access |= NFSD_MAY_WRITE_OR_APPEND;
+		status = nfsd_file_acquire_opened(rqstp, cur_fh, access,
+						  open->op_filp, &nf);
 		if (status != nfs_ok)
 			goto out_put_access;
 

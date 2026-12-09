@@ -329,9 +329,10 @@ nfsd4_decode_nfsace4(struct nfsd4_compoundargs *argp, struct nfs4_ace *ace)
 			ace->flag &= ~NFS4_ACE_IDENTIFIER_GROUP;
 			status = nfs_ok;
 		}
-	} else
+	} else {
 		status = nfsd_map_name_to_uid(argp->rqstp,
 				(char *)p, length, &ace->who_uid);
+	}
 
 	/*
 	 * Only a filesystem with NFSv4 ACLs can use a name with no local id.

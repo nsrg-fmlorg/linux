@@ -2050,7 +2050,8 @@ struct inode_operations {
 					 struct dentry *, enum nfs4_acl_type);
 	int (*set_nfs4_acl)(const struct mnt_idmap *, struct dentry *,
 			    enum nfs4_acl_type, const struct nfs4_acl *);
-	int (*get_nfs4_acl_choice)(struct dentry *, struct nfs4_acl_choice *);
+	int (*get_nfs4_acl_choice)(struct dentry *dentry,
+				   struct nfs4_acl_choice *choice);
 	int (*fileattr_set)(const struct mnt_idmap *idmap,
 			    struct dentry *dentry, struct file_kattr *fa);
 	int (*fileattr_get)(struct dentry *dentry, struct file_kattr *fa);
