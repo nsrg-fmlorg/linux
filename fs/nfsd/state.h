@@ -896,6 +896,7 @@ static inline struct nfs4_layout_stateid *layoutstateid(struct nfs4_stid *s)
 /* flags for preprocess_seqid_op() */
 #define RD_STATE	        0x00000010
 #define WR_STATE	        0x00000020
+#define WR_APPEND		0x00000040	/* with WR_STATE: at end of file */
 
 enum nfsd4_cb_op {
 	NFSPROC4_CLNT_CB_NULL = 0,

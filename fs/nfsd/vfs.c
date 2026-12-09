@@ -549,6 +549,51 @@ static int nfsd_set_nfs4_acl(struct dentry *dentry, enum nfs4_acl_type type,
 	return err;
 }
 
+/*
+ * mode_set_masked (RFC 8881 6.2.5) sets the bits of the mask and leaves the
+ * others, which are read here under the inode lock.
+ */
+static void nfsd_mode_masked(struct inode *inode, struct nfsd_attrs *attr)
+{
+	struct iattr *iap = attr->na_iattr;
+	u32 mask = attr->na_mode_mask;
+
+	iap->ia_mode = (inode->i_mode & ~(mask & S_IALLUGO)) |
+		       (iap->ia_mode & mask & S_IALLUGO);
+	/* As nfsd_sanitize_attrs() has it for a mode set with a chown. */
+	if (!S_ISDIR(inode->i_mode) && (iap->ia_valid & (ATTR_UID | ATTR_GID))) {
+		iap->ia_mode &= ~S_ISUID;
+		if (iap->ia_mode & 0010)	/* group execute */
+			iap->ia_mode &= ~S_ISGID;
+	}
+}
+
+/*
+ * RFC 8881 6.2.5: where mode_set_masked leaves the nine permission bits as
+ * they were, the acl and dacl are not to be modified as a mode change
+ * modifies them.  draft-ietf-nfsv4-acls-update-06 10.7.1 (L9010-9016) adds
+ * MODE4_SVTX on a directory to what does modify them.  The filesystem cannot
+ * tell this from a chmod, so the ACL is read before and put back after.
+ */
+static struct nfs4_acl *nfsd_mode_masked_save(struct dentry *dentry,
+					      struct nfsd_attrs *attr,
+					      enum nfs4_acl_type *type)
+{
+	struct inode *inode = d_inode(dentry);
+	/* The nine permission bits, and the sticky bit of a directory */
+	u32 trigger = 0777 | (S_ISDIR(inode->i_mode) ? S_ISVTX : 0);
+	struct nfs4_acl *acl;
+
+	if (!attr->na_mode_masked || (attr->na_mode_mask & trigger) ||
+	    !IS_NFS4ACL(inode) || attr->na_acl || attr->na_dacl ||
+	    attr->na_xdacl)
+		return NULL;
+	*type = IS_NFS4XDACL(inode) ? NFS4ACL_XDACL :
+		IS_NFS41ACL(inode) ? NFS4ACL_DACL : NFS4ACL_ACL;
+	acl = vfs_get_nfs4_acl(&nop_mnt_idmap, dentry, *type);
+	return IS_ERR(acl) ? NULL : acl;
+}
+
 /**
  * nfsd_setattr - Set various file attributes.
  * @rqstp: controlling RPC transaction
@@ -577,6 +622,8 @@ nfsd_setattr(struct svc_rqst *rqstp, struct svc_fh *fhp,
 	bool		get_write_count;
 	bool		size_change = (iap->ia_valid & ATTR_SIZE);
 	int		retries;
+	struct nfs4_acl	*kept_acl = NULL;
+	enum nfs4_acl_type kept_type = NFS4ACL_NONE;
 
 	trace_nfsd_vfs_setattr(rqstp, fhp, iap, guardtime);
 
@@ -595,7 +642,7 @@ nfsd_setattr(struct svc_rqst *rqstp, struct svc_fh *fhp,
 	if (iap->ia_valid & (ATTR_ATIME | ATTR_MTIME)) {
 		accmode |= NFSD_MAY_OWNER_OVERRIDE;
 		if (!(iap->ia_valid & (ATTR_ATIME_SET | ATTR_MTIME_SET)))
-			accmode |= NFSD_MAY_WRITE;
+			accmode |= NFSD_MAY_WRITE | NFSD_MAY_TIMES;
 	}
 
 	/* Callers that do fh_verify should do the fh_want_write: */
@@ -657,6 +704,11 @@ nfsd_setattr(struct svc_rqst *rqstp, struct svc_fh *fhp,
 		}
 	}
 
+	if (attr->na_mode_masked) {
+		nfsd_mode_masked(inode, attr);
+		kept_acl = nfsd_mode_masked_save(dentry, attr, &kept_type);
+	}
+
 	if (attr->na_excl_create) {
 		/*
 		 * The creator chooses the mode of a new file whatever its
@@ -685,6 +737,10 @@ nfsd_setattr(struct svc_rqst *rqstp, struct svc_fh *fhp,
 		if (!nfsd_wait_for_delegreturn(rqstp, inode))
 			break;
 	}
+	/* Put back as it was, as nobody's change: see above. */
+	if (kept_acl && !host_err)
+		host_err = nfsd_set_nfs4_acl(dentry, kept_type, kept_acl, true);
+	kfree(kept_acl);
 	if (attr->na_seclabel && attr->na_seclabel->len)
 		attr->na_labelerr = security_inode_setsecctx(dentry,
 			attr->na_seclabel->data, attr->na_seclabel->len);
@@ -3230,6 +3286,8 @@ nfsd_permission(struct svc_cred *cred, struct svc_export *exp,
 		struct dentry *dentry, int acc)
 {
 	struct inode	*inode = d_inode(dentry);
+	bool		nfs4acl;
+	int		mask;
 	int		err;
 
 	if ((acc & NFSD_MAY_MASK) == NFSD_MAY_NOP)
@@ -3286,8 +3344,32 @@ nfsd_permission(struct svc_cred *cred, struct svc_export *exp,
 		return 0;
 
 	/* This assumes  NFSD_MAY_{READ,WRITE,EXEC} == MAY_{READ,WRITE,EXEC} */
-	err = inode_permission(&nop_mnt_idmap, inode,
-			       acc & (MAY_READ | MAY_WRITE | MAY_EXEC));
+	mask = acc & (MAY_READ | MAY_WRITE | MAY_EXEC);
+	/*
+	 * draft-ietf-nfsv4-acls-update-06 8.3.6 (L5300-5320): a WRITE that
+	 * starts at the end of the file is what ACE4_APPEND_DATA allows, and
+	 * one below it what ACE4_WRITE_DATA does.  An OPEN cannot know which
+	 * the WRITEs will be, so it treats the two alike.  MAY_APPEND is how
+	 * the VFS asks a filesystem for the first.
+	 */
+	nfs4acl = IS_NFS4ACL(inode) && S_ISREG(inode->i_mode) &&
+		  (mask & MAY_WRITE);
+	if (nfs4acl && (acc & NFSD_MAY_APPEND))
+		mask |= MAY_APPEND;
+	err = inode_permission(&nop_mnt_idmap, inode, mask);
+	if (err == -EACCES && nfs4acl && !(mask & MAY_APPEND) &&
+	    (acc & NFSD_MAY_WRITE_OR_APPEND))
+		err = inode_permission(&nop_mnt_idmap, inode,
+				       mask | MAY_APPEND);
+	/*
+	 * draft-ietf-nfsv4-acls-update-06 8.3.9 (L5633-5636): ACE4_WRITE_DATA
+	 * or ACE4_WRITE_ATTRIBUTES lets one set the times to the server's.
+	 */
+	if (err == -EACCES && (acc & NFSD_MAY_TIMES) && IS_NFS4ACL(inode) &&
+	    inode->i_op->permission &&
+	    inode->i_op->permission(&nop_mnt_idmap, inode,
+				    MAY_WRITE_TIMES) == 0)
+		err = 0;
 
 	/* Allow read access to binaries even when mode 111 */
 	if (err == -EACCES && S_ISREG(inode->i_mode) &&

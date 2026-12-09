@@ -6,6 +6,7 @@
 #ifndef _LINUX_NFS4_ACL_H
 #define _LINUX_NFS4_ACL_H
 
+#include <linux/array_size.h>
 #include <linux/kconfig.h>
 #include <linux/string.h>
 #include <linux/types.h>
@@ -18,6 +19,8 @@ enum nfs4_acl_whotype {
 	NFS4_ACL_WHO_EVERYONE,
 	NFS4_ACL_WHO_STRING,	/* a principal with no local id */
 	NFS4_ACL_WHO_OWNER_RIGHTS,
+	NFS4_ACL_WHO_CREATOR_OWNER,
+	NFS4_ACL_WHO_CREATOR_GROUP,
 };
 
 /*
@@ -36,13 +39,58 @@ static inline bool nfs4_acl_who_is_owner_rights(const char *who, u32 len)
 }
 
 /*
+ * draft-ietf-nfsv4-acls-update-06 8.4.3 (L8008-8053): CREATOR_OWNER@ and
+ * CREATOR_GROUP@ stand for whoever creates an object below the directory,
+ * and can only be in an inherit-only ACE.
+ */
+#define NFS4_ACL_CREATOR_OWNER_NAME	"CREATOR_OWNER@"
+#define NFS4_ACL_CREATOR_GROUP_NAME	"CREATOR_GROUP@"
+
+/* The name of an extended principal, or NULL for any other whotype. */
+static inline const char *nfs4_acl_extended_name(int whotype)
+{
+	if (!IS_ENABLED(CONFIG_FS_NFS4_ACL_OWNER_RIGHTS))
+		return NULL;
+	switch (whotype) {
+	case NFS4_ACL_WHO_OWNER_RIGHTS:
+		return NFS4_ACL_OWNER_RIGHTS_NAME;
+	case NFS4_ACL_WHO_CREATOR_OWNER:
+		return NFS4_ACL_CREATOR_OWNER_NAME;
+	case NFS4_ACL_WHO_CREATOR_GROUP:
+		return NFS4_ACL_CREATOR_GROUP_NAME;
+	}
+	return NULL;
+}
+
+/* The whotype of an extended principal's name, or NFS4_ACL_WHO_NAMED. */
+static inline int nfs4_acl_extended_whotype(const char *who, u32 len)
+{
+	static const int types[] = {
+		NFS4_ACL_WHO_OWNER_RIGHTS,
+		NFS4_ACL_WHO_CREATOR_OWNER,
+		NFS4_ACL_WHO_CREATOR_GROUP,
+	};
+
+	for (int i = 0; i < ARRAY_SIZE(types); i++) {
+		const char *name = nfs4_acl_extended_name(types[i]);
+
+		if (name && strlen(name) == len && !memcmp(who, name, len))
+			return types[i];
+	}
+	return NFS4_ACL_WHO_NAMED;
+}
+
+/*
  * The special identifiers of RFC 8881 6.2.1.5 are all a client of that
  * protocol knows.  Any other, of which draft-ietf-nfsv4-acls-update-06 8.4.3
- * has OWNER_RIGHTS@, is an extended principal here.
+ * has OWNER_RIGHTS@, CREATOR_OWNER@ and CREATOR_GROUP@, is an extended
+ * principal here.
  */
 static inline bool nfs4_acl_who_is_extended(int whotype)
 {
-	return whotype == NFS4_ACL_WHO_OWNER_RIGHTS;
+	return whotype == NFS4_ACL_WHO_OWNER_RIGHTS ||
+	       whotype == NFS4_ACL_WHO_CREATOR_OWNER ||
+	       whotype == NFS4_ACL_WHO_CREATOR_GROUP;
 }
 
 /*
@@ -57,6 +105,17 @@ enum nfs4_acl_type {
 	NFS4ACL_SACL,
 	NFS4ACL_XDACL,
 };
+
+/*
+ * draft-ietf-nfsv4-acls-update-06 8.3.1 (L4730-4732): mask bits beyond
+ * NFS4_ACE_MASK_ALL, which a filesystem that knows them keeps.
+ */
+#define NFS4_ACE_READ_EXT_ATTRS		0x00200000
+#define NFS4_ACE_WRITE_EXT_ATTRS	0x00400000
+#define NFS4_ACE_SACL_ACCESS		0x00800000
+#define NFS4_ACE_DRAFT_MASK		(NFS4_ACE_READ_EXT_ATTRS | \
+					 NFS4_ACE_WRITE_EXT_ATTRS | \
+					 NFS4_ACE_SACL_ACCESS)
 
 /* RFC 8881 6.4.3.2: the flag of a dacl or sacl */
 #define NFS4_ACL_AUTO_INHERIT	0x00000001
@@ -84,6 +143,62 @@ struct nfs4_acl {
 	uint32_t	flag;		/* dacl and sacl only */
 	uint32_t	naces;
 	struct nfs4_ace	aces[];
+};
+
+/*
+ * What a filesystem tells of its ACLs through the attribute ACL_Choice of
+ * draft-ietf-nfsv4-acls-update-06 5.9, which nfsd encodes.  The bits are the
+ * ACC4BN_* numbers of 5.9.2 (L2414-2437).
+ */
+#define ACC4BN_SEPFWX		1
+#define ACC4BN_MBCA		7
+#define ACC4BN_SMJUST3		8
+#define ACC4BN_SMOLD		9
+#define ACC4BN_SMFULL		10
+#define ACC4BN_AUTHWHO		12
+#define ACC4BN_INHFULL		14
+#define ACC4BN_RVINV		16
+#define ACC4BN_OTHWHO		17
+#define ACC4BN_SVTX		18
+#define ACC4BN_SVTXOLD		19
+#define ACC4BN_CRWHO		20
+#define ACC4BN_ORIGHTSWHO	21
+
+/* 12.3 (L9655-9666), with A44_WINPOB read as A4A_WINPOB */
+#define A4A_NONE		0
+#define A4A_WINPOB		3
+#define A4PT_ATEND		0
+
+struct nfs4_acl_masksupp {		/* ace4masksupp, 8.3.15 (L6353) */
+	u32	valid;
+	u32	separate;
+	u32	needed;
+};
+
+struct nfs4_acl_lim {			/* as4lim, 12.4 (L9820) */
+	u32	guar;			/* ACEs */
+	u32	rout;			/* ACEs */
+	u32	fetch;			/* XDR words, 0 for none */
+};
+
+struct nfs4_acl_choice {
+	u32				bits;		/* aca_bits */
+	/* ACC4IN_INFMB, an ace4maskinfo (L6358) */
+	struct nfs4_acl_masksupp	dir;
+	struct nfs4_acl_masksupp	ofo;
+	u32				defall;
+	u32				defown;
+	/* ACC4IN_STOREUA, an acc4storeua (12.2, L9589); left out if 0 */
+	u32				storeua_types;
+	u32				storeua_flags;
+	u32				storeua_mask;
+	u32				tsupp;		/* ACC4IN_TSUPP, 8.1.2 */
+	u32				winsa_how;	/* ACC4IN_WINSA */
+	u32				winsa_pt;
+	/* ACC4IN_ASLIM, an acc4_aslim (12.4) without per-type limits */
+	struct nfs4_acl_lim		acl;
+	struct nfs4_acl_lim		sacl;
+	struct nfs4_acl_lim		dacl;
 };
 
 #ifdef CONFIG_FS_NFS4_ACL_OWNER_RIGHTS

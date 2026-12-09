@@ -822,8 +822,11 @@ static int nfs4_ace_who(const struct mnt_idmap *idmap,
 		*who = ace->who_str;
 		return ace->who_strlen;
 	case NFS4_ACL_WHO_OWNER_RIGHTS:
-		*who = NFS4_ACL_OWNER_RIGHTS_NAME;
-		return sizeof(NFS4_ACL_OWNER_RIGHTS_NAME) - 1;
+	case NFS4_ACL_WHO_CREATOR_OWNER:
+	case NFS4_ACL_WHO_CREATOR_GROUP:
+		/* Only with CONFIG_FS_NFS4_ACL_OWNER_RIGHTS is there one. */
+		*who = nfs4_acl_extended_name(ace->whotype);
+		return *who ? strlen(*who) : 0;
 	}
 	*who = num;
 	if (ace->flag & NFS4_ACE_IDENTIFIER_GROUP) {
@@ -897,10 +900,8 @@ static int nfs4_ace_set_who(struct nfs4_ace *ace, const char *who, u32 len,
 		ace->whotype = NFS4_ACL_WHO_GROUP;
 	else if (len == 9 && !memcmp(who, "EVERYONE@", 9))
 		ace->whotype = NFS4_ACL_WHO_EVERYONE;
-	else if (nfs4_acl_who_is_owner_rights(who, len))
-		ace->whotype = NFS4_ACL_WHO_OWNER_RIGHTS;
 	else
-		ace->whotype = NFS4_ACL_WHO_NAMED;
+		ace->whotype = nfs4_acl_extended_whotype(who, len);
 	if (ace->whotype != NFS4_ACL_WHO_NAMED) {
 		/* RFC 8881 6.2.1.5 */
 		ace->flag &= ~NFS4_ACE_IDENTIFIER_GROUP;
