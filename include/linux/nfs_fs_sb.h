@@ -231,6 +231,7 @@ struct nfs_server {
 						   filesystem */
 	u32			attr_bitmask_nl[3];
 	u32			xdacl_word2;	/* the bit of xdacl, if in use */
+	u32			acl_choice_word2; /* ... and of ACL_Choice */
 						/* V4 bitmask representing the
 						   set of attributes supported
 						   on this filesystem excluding

@@ -54,6 +54,7 @@
 struct bdi_writeback;
 enum nfs4_acl_type;
 struct nfs4_acl;
+struct nfs4_acl_choice;
 struct bio;
 struct io_comp_batch;
 struct fiemap_extent_info;
@@ -2044,6 +2045,7 @@ struct inode_operations {
 	struct nfs4_acl *(*get_nfs4_acl)(struct dentry *, enum nfs4_acl_type);
 	int (*set_nfs4_acl)(struct dentry *, enum nfs4_acl_type,
 			    const struct nfs4_acl *);
+	int (*get_nfs4_acl_choice)(struct dentry *, struct nfs4_acl_choice *);
 	int (*fileattr_set)(struct mnt_idmap *idmap,
 			    struct dentry *dentry, struct file_kattr *fa);
 	int (*fileattr_get)(struct dentry *dentry, struct file_kattr *fa);

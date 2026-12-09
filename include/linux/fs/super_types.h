@@ -355,5 +355,6 @@ struct super_block {
 #define SB_I_NFS4ACL	0x00010000	/* inodes have NFSv4 ACLs */
 #define SB_I_NFS41ACL	0x00020000	/* ... and a dacl and a sacl */
 #define SB_I_NFS4XDACL	0x00040000	/* ... and extended principals */
+#define SB_I_NFS4ACL_IDONLY 0x00080000	/* ... naming no one without an id */
 
 #endif /* _LINUX_FS_SUPER_TYPES_H */

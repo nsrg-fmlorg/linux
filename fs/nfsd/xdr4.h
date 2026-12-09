@@ -509,6 +509,7 @@ struct nfsd4_setattr {
 	struct nfs4_acl *sa_dacl;
 	struct nfs4_acl *sa_sacl;
 	struct nfs4_acl *sa_xdacl;
+	u32		sa_modemask;	    /* mode_set_masked, with sa_iattr */
 	struct xdr_netobj sa_label;
 	struct posix_acl *sa_dpacl;
 	struct posix_acl *sa_pacl;

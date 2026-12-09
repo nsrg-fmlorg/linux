@@ -1406,6 +1406,8 @@ short nfs_delay_retrans = -1;
 #ifdef CONFIG_FS_NFS4_ACL_OWNER_RIGHTS
 unsigned int nfs4_xdacl_attr = CONFIG_FS_NFS4_XDACL_ATTR;
 EXPORT_SYMBOL_GPL(nfs4_xdacl_attr);
+unsigned int nfs4_acl_choice_attr = NFS4_ACL_CHOICE_ATTR_DEFAULT;
+EXPORT_SYMBOL_GPL(nfs4_acl_choice_attr);
 #endif
 
 EXPORT_SYMBOL_GPL(nfs_callback_nr_threads);
@@ -1470,6 +1472,9 @@ MODULE_PARM_DESC(recover_lost_locks,
 module_param_named(xdacl_attr, nfs4_xdacl_attr, uint, 0644);
 MODULE_PARM_DESC(xdacl_attr,
 		 "Provisional number of the NFSv4 attribute xdacl, 0 for none");
+module_param_named(acl_choice_attr, nfs4_acl_choice_attr, uint, 0644);
+MODULE_PARM_DESC(acl_choice_attr,
+		 "Provisional number of the NFSv4 attribute ACL_Choice, 0 for none");
 #endif
 
 module_param_named(delay_retrans, nfs_delay_retrans, short, 0644);

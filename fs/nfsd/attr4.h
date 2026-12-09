@@ -59,7 +59,7 @@
 
 #define NFSD4_1_SUPPORTED_ATTRS_WORD2 \
 	(NFSD4_SUPPORTED_ATTRS_WORD2	| PNFSD_SUPPORTED_ATTRS_WORD2 | \
-	 FATTR4_WORD2_SUPPATTR_EXCLCREAT)
+	 FATTR4_WORD2_MODE_SET_MASKED	| FATTR4_WORD2_SUPPATTR_EXCLCREAT)
 
 /* 4.2 */
 #ifdef CONFIG_NFSD_V4_SECURITY_LABEL
@@ -118,6 +118,7 @@
 #endif
 #define NFSD_WRITEABLE_ATTRS_WORD2 \
 	(FATTR4_WORD2_MODE_UMASK \
+	| FATTR4_WORD2_MODE_SET_MASKED \
 	| MAYBE_FATTR4_WORD2_SECURITY_LABEL \
 	| FATTR4_WORD2_TIME_DELEG_ACCESS \
 	| FATTR4_WORD2_TIME_DELEG_MODIFY \
@@ -144,7 +145,8 @@
  */
 #define NFSD_SUPPATTR_EXCLCREAT_WORD2 \
 	(NFSD_WRITEABLE_ATTRS_WORD2 & \
-	~(FATTR4_WORD2_TIME_DELEG_ACCESS | FATTR4_WORD2_TIME_DELEG_MODIFY))
+	~(FATTR4_WORD2_TIME_DELEG_ACCESS | FATTR4_WORD2_TIME_DELEG_MODIFY | \
+	  FATTR4_WORD2_MODE_SET_MASKED))
 
 extern const u32 nfsd_suppattrs[3][3];
 
@@ -157,8 +159,14 @@ static inline bool bmval_is_subset(const u32 *bm1, const u32 *bm2)
 
 #ifdef CONFIG_FS_NFS4_ACL_OWNER_RIGHTS
 u32 nfsd4_xdacl_word2(u32 minorversion);
+u32 nfsd4_acl_choice_word2(u32 minorversion);
 #else
 static inline u32 nfsd4_xdacl_word2(u32 minorversion)
+{
+	return 0;
+}
+
+static inline u32 nfsd4_acl_choice_word2(u32 minorversion)
 {
 	return 0;
 }
@@ -170,7 +178,8 @@ static inline bool nfsd_attrs_supported(u32 minorversion, const u32 *bmval)
 		nfsd_suppattrs[minorversion][0],
 		nfsd_suppattrs[minorversion][1],
 		nfsd_suppattrs[minorversion][2] |
-			nfsd4_xdacl_word2(minorversion),
+			nfsd4_xdacl_word2(minorversion) |
+			nfsd4_acl_choice_word2(minorversion),
 	};
 
 	return bmval_is_subset(bmval, supp);

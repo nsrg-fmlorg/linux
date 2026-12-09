@@ -394,6 +394,7 @@ enum {
 #define FATTR4_WORD0_LEASE_TIME         BIT(FATTR4_LEASE_TIME)
 #define FATTR4_WORD0_RDATTR_ERROR       BIT(FATTR4_RDATTR_ERROR)
 /* Mandatory in NFSv4.1 */
+#define FATTR4_WORD2_MODE_SET_MASKED	BIT(FATTR4_MODE_SET_MASKED - 64)
 #define FATTR4_WORD2_SUPPATTR_EXCLCREAT BIT(FATTR4_SUPPATTR_EXCLCREAT - 64)
 
 /* Recommended Attributes */
@@ -481,6 +482,25 @@ enum {
  */
 #define NFS4_XDACL_ATTR_MIN	93
 #define NFS4_XDACL_ATTR_MAX	95
+
+/*
+ * draft-ietf-nfsv4-acls-update-06 5.9: ACL_Choice, read-only.  The draft's
+ * number, 89, is acl_trueform of draft-ietf-nfsv4-posix-acls, so this one is
+ * provisional too, and taken from the same range as the xdacl's.
+ */
+#define NFS4_ACL_CHOICE_ATTR_DEFAULT	94
+
+/*
+ * draft-ietf-nfsv4-acls-update-06 5.3 (L1652-1655) numbers these 10095-10098,
+ * which RFC 8276 has given NFS4ERR_NOXATTR and NFS4ERR_XATTR2BIG and
+ * draft-haynes-nfsv4-flexfiles-v2 goes on from.  These are the draft's plus
+ * 100, provisional.  Only a server that offers ACL_Choice for the filesystem
+ * returns them (L1648).
+ */
+#define NFS4ERR_ACLST_POORFIT	10195
+#define NFS4ERR_ACLST_NOFIT	10196
+#define NFS4ERR_ACLST_TOOBIG	10197
+#define NFS4ERR_ACLFT_TOOBIG	10198
 
 static inline u32 nfs4_xdacl_attr_word2(unsigned int attr)
 {
