@@ -54,8 +54,10 @@ def _file(t, env, sess, name=None, attrs={FATTR4_MODE: 0o644}):
 
 
 def _dir(t, env, sess, name=None):
-    res = create_obj(sess, env.c1.homedir + [name or env.testname(t)],
-                     NF4DIR, {FATTR4_MODE: 0o777})
+    res = sess.compound(use_obj(env.c1.homedir) +
+                        [op.create(createtype4(NF4DIR),
+                                   name or env.testname(t) + b'.d',
+                                   {FATTR4_MODE: 0o777}), op.getfh()])
     check(res)
     return res.resarray[-1].object
 
@@ -141,7 +143,9 @@ def testChoiceValue(t, env):
     _need(t, CHOICE and ZFS, "ACL_Choice not offered")
     sess = _sess(t, env)
     c, items = _choice(sess, env.c1.homedir)
-    bits = c.aca_bits[0] if c.aca_bits else 0
+    bits = c.aca_bits
+    if not isinstance(bits, int):
+        bits = bits[0] if bits else 0
     print("D6CH2 bits=%#x items=%r" % (bits, items))
     if len(items) != 6:
         t.fail("%i data items" % len(items))
@@ -189,7 +193,11 @@ def testTooBig(t, env):
     CODE: D6ER1
     """
     _need(t, ZFS, "not ZFS")
-    sess = _sess(t, env)
+    from xdrdef.nfs4_type import channel_attrs4
+    # A session whose requests can carry 1025 ACEs.
+    c = env.c1.new_client(env.testname(t))
+    sess = c.create_session(fore_attrs=channel_attrs4(0, 1 << 20, 1 << 20,
+                                                      8192, 16, 8, []))
     fh = _file(t, env, sess)
     acl = [OWNER] + [nfsace4(ALLOW, 0, 1, b'%i' % (2000 + i))
                      for i in range(1024)]
@@ -561,8 +569,9 @@ def testIdentifierGroup(t, env):
     _need(t, ZFS and IDNAME, "no name that is only a user")
     sess = _sess(t, env)
     fh = _file(t, env, sess)
-    check(_set(sess, fh, {FATTR4_ACL: [OWNER,
-                                       nfsace4(ALLOW, 0x40, 1, IDNAME.encode())]}),
-          msg="the user %s with IDENTIFIER_GROUP" % IDNAME)
+    res = _set(sess, fh, {FATTR4_ACL: [OWNER,
+                                       nfsace4(ALLOW, 0x40, 1, IDNAME.encode())]})
+    print("D6I1 status %s" % res.status)
+    check(res, msg="the user with IDENTIFIER_GROUP")
     got = _aces(_get(sess, fh, FATTR4_ACL))
     print("D6I1 %r" % got)
