@@ -794,8 +794,9 @@ static int nfs4_ace_who(const struct nfs4_ace *ace, char *num,
 	case NFS4_ACL_WHO_OWNER_RIGHTS:
 	case NFS4_ACL_WHO_CREATOR_OWNER:
 	case NFS4_ACL_WHO_CREATOR_GROUP:
+		/* Only with CONFIG_FS_NFS4_ACL_OWNER_RIGHTS is there one. */
 		*who = nfs4_acl_extended_name(ace->whotype);
-		return strlen(*who);
+		return *who ? strlen(*who) : 0;
 	}
 	*who = num;
 	if (ace->flag & NFS4_ACE_IDENTIFIER_GROUP)
