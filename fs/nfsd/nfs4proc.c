@@ -443,7 +443,7 @@ nfsd4_create_file(struct svc_rqst *rqstp, struct svc_fh *fhp,
 		if (status != nfs_ok)
 			goto out;
 	}
-	status = nfsd4_acl41_to_attr(d_inode(parent.dentry),
+	status = nfsd4_acl41_to_attr(d_inode(parent),
 				     open->op_dacl, open->op_sacl,
 				     open->op_xdacl, &attrs);
 	if (status)
