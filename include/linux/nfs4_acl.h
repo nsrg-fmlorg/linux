@@ -134,7 +134,6 @@ struct nfs4_acl {
 	struct nfs4_ace	aces[];
 };
 
-
 /*
  * What a filesystem tells of its ACLs through the attribute ACL_Choice of
  * draft-ietf-nfsv4-acls-update-06 5.9, which nfsd encodes.  The bits are the

@@ -527,7 +527,7 @@ static void nfsd_mode_masked(struct inode *inode, struct nfsd_attrs *attr)
 	/* As nfsd_sanitize_attrs() has it for a mode set with a chown. */
 	if (!S_ISDIR(inode->i_mode) && (iap->ia_valid & (ATTR_UID | ATTR_GID))) {
 		iap->ia_mode &= ~S_ISUID;
-		if (iap->ia_mode & S_IXGRP)
+		if (iap->ia_mode & 0010)	/* group execute */
 			iap->ia_mode &= ~S_ISGID;
 	}
 }
@@ -544,7 +544,8 @@ static struct nfs4_acl *nfsd_mode_masked_save(struct dentry *dentry,
 					      enum nfs4_acl_type *type)
 {
 	struct inode *inode = d_inode(dentry);
-	u32 trigger = S_IRWXUGO | (S_ISDIR(inode->i_mode) ? S_ISVTX : 0);
+	/* The nine permission bits, and the sticky bit of a directory */
+	u32 trigger = 0777 | (S_ISDIR(inode->i_mode) ? S_ISVTX : 0);
 	struct nfs4_acl *acl;
 
 	if (!attr->na_mode_masked || (attr->na_mode_mask & trigger) ||

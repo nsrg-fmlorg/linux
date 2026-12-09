@@ -234,7 +234,7 @@ check_attr_support(struct nfsd4_compound_state *cstate, u32 *bmval,
 		return nfserr_inval;
 	/* RFC 8881 6.2.5 */
 	if (writable && (bmval[2] & FATTR4_WORD2_MODE_SET_MASKED) &&
-			(bmval[1] & FATTR4_WORD1_MODE))
+	    (bmval[1] & FATTR4_WORD1_MODE))
 		return nfserr_inval;
 	return nfs_ok;
 }
