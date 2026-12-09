@@ -686,13 +686,6 @@ nfsd4_decode_fattr4(struct nfsd4_compoundargs *argp, u32 *bmval, u32 bmlen,
 			return nfserr_bad_xdr;
 		}
 	}
-	label->len = 0;
-	if (IS_ENABLED(CONFIG_NFSD_V4_SECURITY_LABEL) &&
-	    bmval[2] & FATTR4_WORD2_SECURITY_LABEL) {
-		status = nfsd4_decode_security_label(argp, label);
-		if (status)
-			return status;
-	}
 	if (bmval[1] & FATTR4_WORD1_DACL) {
 		status = nfsd4_decode_acl41(argp, dacl);
 		if (!status)
@@ -707,6 +700,13 @@ nfsd4_decode_fattr4(struct nfsd4_compoundargs *argp, u32 *bmval, u32 bmlen,
 			return status;
 	} else
 		*sacl = NULL;
+	label->len = 0;
+	if (IS_ENABLED(CONFIG_NFSD_V4_SECURITY_LABEL) &&
+	    bmval[2] & FATTR4_WORD2_SECURITY_LABEL) {
+		status = nfsd4_decode_security_label(argp, label);
+		if (status)
+			return status;
+	}
 	if (bmval[2] & FATTR4_WORD2_MODE_UMASK) {
 		u32 mode, mask;
 
