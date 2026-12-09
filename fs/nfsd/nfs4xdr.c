@@ -3188,7 +3188,10 @@ static __be32 nfsd4_encode_nfsace4(struct xdr_stream *xdr, struct svc_rqst *rqst
 	if (status != nfs_ok)
 		return nfserr_resource;
 	/* access mask */
-	status = nfsd4_encode_acemask4(xdr, ace->access_mask & NFS4_ACE_MASK_ALL);
+	status = nfsd4_encode_acemask4(xdr, ace->access_mask &
+			(NFS4_ACE_MASK_ALL |
+			 (IS_ENABLED(CONFIG_FS_NFS4_ACL_OWNER_RIGHTS) ?
+			  NFS4_ACE_DRAFT_MASK : 0)));
 	if (status != nfs_ok)
 		return nfserr_resource;
 	/* who */
