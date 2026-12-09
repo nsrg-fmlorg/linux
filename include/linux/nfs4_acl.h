@@ -106,6 +106,17 @@ enum nfs4_acl_type {
 	NFS4ACL_XDACL,
 };
 
+/*
+ * draft-ietf-nfsv4-acls-update-06 8.3.1 (L4730-4732): mask bits beyond
+ * NFS4_ACE_MASK_ALL, which a filesystem that knows them keeps.
+ */
+#define NFS4_ACE_READ_EXT_ATTRS		0x00200000
+#define NFS4_ACE_WRITE_EXT_ATTRS	0x00400000
+#define NFS4_ACE_SACL_ACCESS		0x00800000
+#define NFS4_ACE_DRAFT_MASK		(NFS4_ACE_READ_EXT_ATTRS | \
+					 NFS4_ACE_WRITE_EXT_ATTRS | \
+					 NFS4_ACE_SACL_ACCESS)
+
 /* RFC 8881 6.4.3.2: the flag of a dacl or sacl */
 #define NFS4_ACL_AUTO_INHERIT	0x00000001
 #define NFS4_ACL_PROTECTED	0x00000002
