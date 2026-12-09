@@ -1,0 +1,118 @@
+name: nfs-ci
+
+on:
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # draft-06 on top of the xdacl, the same with the option off, and
+          # the tree before it: the last two are the controls.
+          - name: draft06
+            ref: acl-ownerrights-ci7
+            opt: y
+          - name: option-off
+            ref: acl-ownerrights-ci7
+            opt: n
+          - name: before
+            ref: acl-ownerrights-ci4
+            opt: y
+    name: ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.ref }}
+          fetch-depth: 1
+
+      - name: Install packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends \
+            build-essential bc bison flex libelf-dev libssl-dev dwarves \
+            python3-pip qemu-system-x86 nfs-kernel-server acl attr rsync nfs4-acl-tools rdma-core ibverbs-utils \
+            autoconf automake libtool libtool-bin libattr1-dev
+          sudo pip3 install --break-system-packages virtme-ng
+          sudo chmod 666 /dev/kvm
+
+      - name: Configure
+        run: |
+          git log -1 --format='%H %s'
+          vng --kconfig $(sed -e '/^#/d' -e '/^$/d' -e 's/^/--configitem /' .github/ci/kconfig) \
+            --configitem CONFIG_FS_NFS4_ACL_OWNER_RIGHTS=${{ matrix.opt }}
+          make -s olddefconfig
+          missing=0
+          for item in $(grep -v '^#' .github/ci/kconfig); do
+            grep -qx "$item" .config || { echo "not set: $item"; missing=1; }
+          done
+          grep OWNER_RIGHTS .config || true
+          exit $missing
+
+      - name: Build
+        run: make -k -s -j$(nproc) bzImage modules
+
+      - name: W=1 on the files the change touches
+        run: |
+          f="fs/attr.o fs/xattr.o fs/nfsd/nfs4acl.o fs/nfsd/nfs4xdr.o fs/nfsd/nfs4proc.o fs/nfsd/vfs.o fs/nfs/nfs4proc.o fs/nfs/nfs4xdr.o fs/nfs/super.o mm/shmem.o"
+          touch $(echo $f | sed 's/\.o/.c/g')
+          make -s W=1 $f 2>&1 | tee $RUNNER_TEMP/w1.log
+          grep -c 'warning:' $RUNNER_TEMP/w1.log || true
+
+      - name: Fetch pynfs
+        continue-on-error: true
+        run: |
+          sudo apt-get install -qy --no-install-recommends python3-ply libkrb5-dev swig python3-dev python3-setuptools python3-gssapi
+          git clone -q --depth 1 git://linux-nfs.org/~bfields/pynfs.git .pynfs
+          sh .github/ci/pynfs-umask-prep.sh
+          [ ! -f .github/ci/xdacl-prep.sh ] || sh .github/ci/xdacl-prep.sh
+          [ ! -f .github/ci/draft06-prep.sh ] || sh .github/ci/draft06-prep.sh
+          (cd .pynfs && ./setup.py build) | tail -3
+
+      - name: nfs4-acl-tools with --xdacl
+        run: |
+          git clone -q -b xdacl-v2 https://github.com/zakinko/nfs4-acl-tools .acltools
+          cd .acltools
+          git log -1 --format='%H %s'
+          autoreconf -fi >/dev/null 2>&1
+          ./configure -q --prefix=$GITHUB_WORKSPACE/.xdtools --disable-shared >/dev/null
+          make -s >/dev/null
+          # make install wants to chown to root.
+          mkdir -p $GITHUB_WORKSPACE/.xdtools/bin
+          for t in nfs4_getfacl nfs4_setfacl; do
+            libtool --quiet --mode=install install -m 755 $t/$t $GITHUB_WORKSPACE/.xdtools/bin/
+          done
+          $GITHUB_WORKSPACE/.xdtools/bin/nfs4_getfacl --help 2>&1 | grep -i xdacl
+
+      - name: Test
+        run: |
+          for t in .github/ci/test-*.sh; do
+            echo "::group::$t"
+            vng --run . --user root --cpus 4 --memory 4G \
+              --rwdir /tmp --exec "sh $t" 2>&1 | tee /tmp/$(basename $t).log
+            echo "::endgroup::"
+          done
+          cp /tmp/test-*.sh.log /tmp/pynfs-*.txt $RUNNER_TEMP/ 2>/dev/null || true
+          # "! grep" would not trip bash -e; fail explicitly.
+          if grep -h 'FAIL:' /tmp/test-*.sh.log; then
+            exit 1
+          fi
+          for t in .github/ci/test-*.sh; do
+            grep -q 'PASS:' /tmp/$(basename $t).log || { echo "no result: $t"; exit 1; }
+          done
+
+      - name: Logs
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: logs-${{ matrix.name }}
+          path: |
+            ${{ runner.temp }}/*.log
+            ${{ runner.temp }}/pynfs-*.txt
