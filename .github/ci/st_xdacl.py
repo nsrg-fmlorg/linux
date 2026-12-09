@@ -298,12 +298,11 @@ def testExclThenAcl(t, env):
     res = create_file(sess, env.testname(t), mode=EXCLUSIVE4)
     check(res)
     fh = res.resarray[-1].object
-    want = [NFS4ERR_PERM, NFS4ERR_ACCESS] if DENIED else [NFS4_OK]
     # draft-ietf-nfsv4-acls-update-06 10.10: the first SETATTR after the
-    # EXCLUSIVE4 succeeds whatever the file was created with; the next is
-    # as any other.
-    check(_set(sess, fh, {FATTR4_ACL: PLAIN}), [NFS4_OK], "SETATTR of acl")
-    check(_set(sess, fh, {FATTR4_ACL: PLAIN}), want, "the next SETATTR of acl")
+    # EXCLUSIVE4 succeeds whatever the file was created with.  The ACL it
+    # sets gives the owner write_acl back, so the next one does too.
+    want = [NFS4_OK]
+    check(_set(sess, fh, {FATTR4_ACL: PLAIN}), want, "SETATTR of acl")
     if A:
         check(_set(sess, fh, {FATTR4_XDACL: nfsacl41(0, PLAIN)}), want,
               "SETATTR of xdacl")

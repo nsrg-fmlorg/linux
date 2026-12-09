@@ -63,7 +63,8 @@ def _dir(t, env, sess, name=None):
 def _open(sess, dh, name, cred, create=None, verf=None,
           access=OPEN4_SHARE_ACCESS_BOTH):
     """OPEN name in the directory dh as cred; create is a createmode4."""
-    name = name.encode()
+    if isinstance(name, str):
+        name = name.encode()
     if create is None:
         flag = openflag4(OPEN4_NOCREATE)
     else:
@@ -431,7 +432,7 @@ def testCreatorInherit(t, env):
     if any(a[3] == CO for a in got):
         t.fail("the file has CREATOR_OWNER@")
     res = sess.compound([op.putfh(dh), op.create(createtype4(NF4DIR),
-                         (name + 'd').encode(), {FATTR4_MODE: 0o755}),
+                         name + b'd', {FATTR4_MODE: 0o755}),
                          op.getfh()], credinfo=env.cred2)
     check(res, msg="mkdir as uid 1111")
     got = _aces(_get(sess, res.resarray[-1].object, XDACL_ATTR).na41_aces)
@@ -474,7 +475,7 @@ def testModeSetMasked(t, env):
     _status(t, res, [NFS4ERR_INVAL], "mode and mode_set_masked")
     res = _set(sess, fh, {FATTR4_MODE_SET_MASKED: mode_masked4(0o10000, 0)})
     _status(t, res, [NFS4ERR_INVAL], "an undefined bit")
-    res = create_file(sess, env.testname(t) + "c",
+    res = create_file(sess, env.testname(t) + b"c",
                       attrs={FATTR4_MODE_SET_MASKED: mode_masked4(0o600,
                                                                   0o777)})
     _status(t, res, [NFS4ERR_INVAL], "mode_set_masked in a create")
