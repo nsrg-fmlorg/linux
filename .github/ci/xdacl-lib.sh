@@ -355,7 +355,9 @@ nfs_suite() {
 	crt "create: member, area" area m1 2001 3000 perm perm
 	want "nothing was left but what had no ACL" "$(ls $S/area/tmp | grep -vc '^XC[67]_')" 0
 	want "the file made with a mode has the entry" "$(has area XC6)" 1
-	want "so has the one EXCLUSIVE4 made" "$(has area XC7)" 1
+	# draft-ietf-nfsv4-acls-update-06 10.10: the owner's SETATTR after the
+	# EXCLUSIVE4 set the ACL, which has no OWNER_RIGHTS@.
+	want "the one EXCLUSIVE4 made has the ACL its owner set" "$(has area XC7)" 0
 	crt "create: member, stock" stock m1 2001 3000 ok ok
 	want "a file with an acl there has what was given" "$(nace stock XC1)" 2
 	want "a directory too" "$(nace stock XC4)" 2

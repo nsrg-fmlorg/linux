@@ -198,6 +198,7 @@ def testTooBig(t, env):
     c = env.c1.new_client(env.testname(t))
     sess = c.create_session(fore_attrs=channel_attrs4(0, 1 << 20, 1 << 20,
                                                       8192, 16, 8, []))
+    sess.compound([op.reclaim_complete(FALSE)])
     fh = _file(t, env, sess)
     acl = [OWNER] + [nfsace4(ALLOW, 0, 1, b'%i' % (2000 + i))
                      for i in range(1024)]
