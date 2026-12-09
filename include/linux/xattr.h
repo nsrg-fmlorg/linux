@@ -81,6 +81,8 @@ struct xattr {
 #define XATTR_NAME_NFSV4_SACL "system.nfs4_sacl"
 /* Provisional, as the attribute it presents is. */
 #define XATTR_NAME_NFSV4_XDACL "system.nfs4_xdacl"
+/* The attribute ACL_Choice as it came, read-only.  Provisional too. */
+#define XATTR_NAME_NFSV4_ACL_CHOICE "system.nfs4_acl_choice"
 
 enum nfs4_acl_type;
 struct nfs4_acl;

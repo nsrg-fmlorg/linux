@@ -3928,6 +3928,9 @@ static int _nfs4_server_capabilities(struct nfs_server *server, struct nfs_fh *f
 	/* Not an NFSv4.0 attribute; the number is the one set at mount. */
 	server->xdacl_word2 = minorversion ?
 		nfs4_xdacl_attr_word2(nfs4_xdacl_attr) : 0;
+	server->acl_choice_word2 = minorversion ?
+		nfs4_xdacl_attr_word2(nfs4_acl_choice_attr) &
+		~server->xdacl_word2 : 0;
 
 	status = nfs4_call_sync(server->client, server, &msg, &args.seq_args, &res.seq_res, 0);
 	if (status == 0) {
@@ -3947,13 +3950,15 @@ static int _nfs4_server_capabilities(struct nfs_server *server, struct nfs_fh *f
 			break;
 		case 1:
 			res.attr_bitmask[2] &= FATTR4_WORD2_NFS41_MASK |
-					       server->xdacl_word2;
+					       server->xdacl_word2 |
+					       server->acl_choice_word2;
 			bitmask[2] = FATTR4_WORD2_SUPPATTR_EXCLCREAT &
 				     res.attr_bitmask[2];
 			break;
 		case 2:
 			res.attr_bitmask[2] &= FATTR4_WORD2_NFS42_MASK |
-					       server->xdacl_word2;
+					       server->xdacl_word2 |
+					       server->acl_choice_word2;
 			bitmask[2] = (FATTR4_WORD2_SUPPATTR_EXCLCREAT |
 				      FATTR4_WORD2_OPEN_ARGUMENTS) &
 				     res.attr_bitmask[2];
@@ -6121,19 +6126,24 @@ out:
  * length. The next getxattr call will then produce another round trip to
  * the server, this time with the input buf of the required size.
  */
+/*
+ * @word2 is the bit of an attribute in the third bitmap word that comes as
+ * the xdacl does, or 0 for the ACL of @type.
+ */
 static ssize_t __nfs4_get_acl_uncached(struct inode *inode, void *buf,
-				       size_t buflen, enum nfs4_acl_type type)
+				       size_t buflen, enum nfs4_acl_type type,
+				       u32 word2)
 {
 	struct page **pages;
 	struct nfs_getaclargs args = {
 		.fh = NFS_FH(inode),
-		.acl_type = type,
-		.xdacl_word2 = NFS_SERVER(inode)->xdacl_word2,
+		.acl_type = word2 ? NFS4ACL_XDACL : type,
+		.xdacl_word2 = word2 ?: NFS_SERVER(inode)->xdacl_word2,
 		.acl_len = buflen,
 	};
 	struct nfs_getaclres res = {
-		.acl_type = type,
-		.xdacl_word2 = NFS_SERVER(inode)->xdacl_word2,
+		.acl_type = args.acl_type,
+		.xdacl_word2 = args.xdacl_word2,
 		.acl_len = buflen,
 	};
 	struct rpc_message msg = {
@@ -6183,8 +6193,9 @@ static ssize_t __nfs4_get_acl_uncached(struct inode *inode, void *buf,
 		ret = -ERANGE;
 		goto out_free;
 	}
-	nfs4_write_cached_acl(inode, pages, res.acl_data_offset, res.acl_len,
-			      type);
+	if (!word2)
+		nfs4_write_cached_acl(inode, pages, res.acl_data_offset,
+				      res.acl_len, type);
 	if (buf) {
 		if (res.acl_len > buflen) {
 			ret = -ERANGE;
@@ -6204,14 +6215,15 @@ out_free:
 }
 
 static ssize_t nfs4_get_acl_uncached(struct inode *inode, void *buf,
-				     size_t buflen, enum nfs4_acl_type type)
+				     size_t buflen, enum nfs4_acl_type type,
+				     u32 word2)
 {
 	struct nfs4_exception exception = {
 		.interruptible = true,
 	};
 	ssize_t ret;
 	do {
-		ret = __nfs4_get_acl_uncached(inode, buf, buflen, type);
+		ret = __nfs4_get_acl_uncached(inode, buf, buflen, type, word2);
 		trace_nfs4_get_acl(inode, ret);
 		if (ret >= 0)
 			break;
@@ -6240,7 +6252,7 @@ static ssize_t nfs4_proc_get_acl(struct inode *inode, void *buf, size_t buflen,
 		/* -ENOENT is returned if there is no ACL or if there is an ACL
 		 * but no cached acl data, just the acl length */
 		return ret;
-	return nfs4_get_acl_uncached(inode, buf, buflen, type);
+	return nfs4_get_acl_uncached(inode, buf, buflen, type, 0);
 }
 
 static int __nfs4_proc_set_acl(struct inode *inode, const void *buf,
@@ -8154,6 +8166,30 @@ static int nfs4_xattr_get_nfs4_xdacl(const struct xattr_handler *handler,
 static bool nfs4_xattr_list_nfs4_xdacl(struct dentry *dentry)
 {
 	return nfs4_server_supports_acls(NFS_SB(dentry->d_sb), NFS4ACL_XDACL);
+}
+
+/*
+ * ACL_Choice (draft-ietf-nfsv4-acls-update-06 5.9) is read-only and per
+ * filesystem.  It is given as it came, an nfs4acas, for a program to read.
+ */
+static int nfs4_xattr_get_nfs4_acl_choice(const struct xattr_handler *handler,
+					  struct dentry *unused,
+					  struct inode *inode, const char *key,
+					  void *buf, size_t buflen)
+{
+	struct nfs_server *server = NFS_SERVER(inode);
+
+	if (!(server->attr_bitmask[2] & server->acl_choice_word2))
+		return -EOPNOTSUPP;
+	return nfs4_get_acl_uncached(inode, buf, buflen, NFS4ACL_NONE,
+				     server->acl_choice_word2);
+}
+
+static bool nfs4_xattr_list_nfs4_acl_choice(struct dentry *dentry)
+{
+	struct nfs_server *server = NFS_SB(dentry->d_sb);
+
+	return server->attr_bitmask[2] & server->acl_choice_word2;
 }
 
 #ifdef CONFIG_NFS_V4_SECURITY_LABEL
@@ -11203,6 +11239,12 @@ static const struct xattr_handler nfs4_xattr_nfs4_xdacl_handler = {
 	.set	= nfs4_xattr_set_nfs4_xdacl,
 };
 
+static const struct xattr_handler nfs4_xattr_nfs4_acl_choice_handler = {
+	.name	= XATTR_NAME_NFSV4_ACL_CHOICE,
+	.list	= nfs4_xattr_list_nfs4_acl_choice,
+	.get	= nfs4_xattr_get_nfs4_acl_choice,
+};
+
 #ifdef CONFIG_NFS_V4_2
 static const struct xattr_handler nfs4_xattr_nfs4_user_handler = {
 	.prefix	= XATTR_USER_PREFIX,
@@ -11216,6 +11258,7 @@ const struct xattr_handler * const nfs4_xattr_handlers[] = {
 	&nfs4_xattr_nfs4_dacl_handler,
 	&nfs4_xattr_nfs4_sacl_handler,
 	&nfs4_xattr_nfs4_xdacl_handler,
+	&nfs4_xattr_nfs4_acl_choice_handler,
 #ifdef CONFIG_NFS_V4_SECURITY_LABEL
 	&nfs4_xattr_nfs4_label_handler,
 #endif
