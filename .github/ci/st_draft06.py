@@ -502,6 +502,31 @@ def testExclusive(t, env):
             "the owner's SETATTR of acl after EXCLUSIVE4")
 
 
+def testWriteAttributes(t, env):
+    """WRITE_ATTRIBUTES sets the times, to the server's too (8.3.9)
+
+    FLAGS: draft06
+    CODE: D6T1
+    """
+    _need(t, ZFS, "not ZFS")
+    sess = _sess(t, env)
+    fh = _file(t, env, sess)
+    from xdrdef.nfs4_type import settime4, nfstime4
+    now = settime4(SET_TO_SERVER_TIME4)
+    then = settime4(SET_TO_CLIENT_TIME4, nfstime4(1000000000, 0))
+    check(_set(sess, fh, {FATTR4_ACL: [OWNER, EVERY]}))
+    for what, st in (("to the server's time", now), ("to a time", then)):
+        res = _set(sess, fh, {FATTR4_TIME_MODIFY_SET: st}, cred=env.cred2)
+        _status(t, res, [NFS4ERR_ACCESS, NFS4ERR_PERM],
+                "without write_attributes, " + what)
+    check(_set(sess, fh, {FATTR4_ACL: [OWNER,
+                                       nfsace4(ALLOW, 0, 0x00000100, U2),
+                                       EVERY]}))
+    for what, st in (("to the server's time", now), ("to a time", then)):
+        res = _set(sess, fh, {FATTR4_TIME_MODIFY_SET: st}, cred=env.cred2)
+        _status(t, res, [NFS4_OK], "with write_attributes, " + what)
+
+
 def testAppend(t, env):
     """APPEND_DATA without WRITE_DATA: at the end only (8.3.6)
 

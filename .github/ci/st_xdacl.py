@@ -299,7 +299,11 @@ def testExclThenAcl(t, env):
     check(res)
     fh = res.resarray[-1].object
     want = [NFS4ERR_PERM, NFS4ERR_ACCESS] if DENIED else [NFS4_OK]
-    check(_set(sess, fh, {FATTR4_ACL: PLAIN}), want, "SETATTR of acl")
+    # draft-ietf-nfsv4-acls-update-06 10.10: the first SETATTR after the
+    # EXCLUSIVE4 succeeds whatever the file was created with; the next is
+    # as any other.
+    check(_set(sess, fh, {FATTR4_ACL: PLAIN}), [NFS4_OK], "SETATTR of acl")
+    check(_set(sess, fh, {FATTR4_ACL: PLAIN}), want, "the next SETATTR of acl")
     if A:
         check(_set(sess, fh, {FATTR4_XDACL: nfsacl41(0, PLAIN)}), want,
               "SETATTR of xdacl")

@@ -84,7 +84,10 @@ ok('local dacl set and read through the VFS, no handler',
    rd(L, D) == val(2, [ace(0, 0, 7, '1234'), ace(0, 0, 7, 'alice@nowhere')]))
 ok('local malformed value refused', refused(L, D, b'\0\0\0\0\0\0\0\5'))
 inh = struct.pack('>I', 1) + ace(0, 0x80, 7, '1234')
-ok('INHERITED refused in the acl attribute', refused(B + 'g', 'system.nfs4_acl', inh))
+# draft-ietf-nfsv4-acls-update-06 8.4.1: cleared, not refused.
+ok('INHERITED cleared in the acl attribute',
+   not refused(B + 'g', 'system.nfs4_acl', inh) and
+   rd(A + 'g', 'system.nfs4_acl') == struct.pack('>I', 1) + ace(0, 0, 7, '1234'))
 PY
 python3 /run/acl41.py $B
 umount $B/b
