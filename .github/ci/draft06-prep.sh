@@ -22,6 +22,10 @@ struct nfs4acas {
 typedef nfs4acas	fattr4_acl_choice;
 const FATTR4_ACL_CHOICE		= $N;
 XDR
+# The errors of 5.3 at their provisional numbers, or pynfs takes the reply
+# for garbage.
+sed -i 's|^NFS4ERR_XATTR2BIG       = 10096  /\* xattr value is too big  \*/|NFS4ERR_XATTR2BIG       = 10096,\nNFS4ERR_ACLST_POORFIT   = 10195,\nNFS4ERR_ACLST_NOFIT     = 10196,\nNFS4ERR_ACLST_TOOBIG    = 10197,\nNFS4ERR_ACLFT_TOOBIG    = 10198|' $X
+grep -q NFS4ERR_ACLST_TOOBIG $X
 cp $D/st_draft06.py .pynfs/nfs4.1/server41tests/
 sed -i 's/"st_courtesy.py",/&\n           "st_draft06.py",/' .pynfs/nfs4.1/server41tests/__init__.py
 grep -n 'acl_choice\|ACL_CHOICE' $X
