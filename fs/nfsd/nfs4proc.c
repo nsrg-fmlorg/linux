@@ -86,6 +86,35 @@ u32 nfsd4_xdacl_word2(u32 minorversion)
 		return 0;
 	return nfs4_xdacl_attr_word2(READ_ONCE(nfsd4_xdacl_attr));
 }
+
+/*
+ * The attribute ACL_Choice of draft-ietf-nfsv4-acls-update-06 5.9 tells a
+ * client how the filesystem treats ACLs.  The draft is not settled and the
+ * number is provisional (5.9.1 has 89, which acl_trueform holds), so it is
+ * off until the administrator turns it on, and the number can be set; it is
+ * not offered under the number the xdacl has.  The new errors of 5.3 go
+ * with it.
+ */
+static bool nfsd4_acl_choice;
+module_param_named(acl_choice, nfsd4_acl_choice, bool, 0644);
+MODULE_PARM_DESC(acl_choice,
+		 "Offer the provisional NFSv4 attribute ACL_Choice. Default: false");
+
+static unsigned int nfsd4_acl_choice_attr = NFS4_ACL_CHOICE_ATTR_DEFAULT;
+module_param_named(acl_choice_attr, nfsd4_acl_choice_attr, uint, 0644);
+MODULE_PARM_DESC(acl_choice_attr,
+		 "Provisional number of the NFSv4 attribute ACL_Choice (93-95)");
+
+/* Like the xdacl, ACL_Choice is for NFSv4.1 and later only (L3884). */
+u32 nfsd4_acl_choice_word2(u32 minorversion)
+{
+	u32 bit;
+
+	if (!minorversion || !READ_ONCE(nfsd4_acl_choice))
+		return 0;
+	bit = nfs4_xdacl_attr_word2(READ_ONCE(nfsd4_acl_choice_attr));
+	return bit & ~nfsd4_xdacl_word2(minorversion);
+}
 #endif
 
 /*
@@ -108,6 +137,18 @@ static bool nfsd4_create_acl_as_given;
 module_param_named(create_acl_as_given, nfsd4_create_acl_as_given, bool, 0644);
 MODULE_PARM_DESC(create_acl_as_given,
 		 "Set an ACL given at a create whatever is inherited. Default: false");
+
+/*
+ * draft-ietf-nfsv4-acls-update-06 10.10 (L9423-9430): after an EXCLUSIVE4
+ * create, which carries no attributes, the server SHOULD let the owner's
+ * SETATTR succeed whatever permissions the file has; the mode always has.
+ * Clear this to have an ACL in that SETATTR be the filesystem's to allow, as
+ * it was before.
+ */
+static bool nfsd4_excl_create_acl = true;
+module_param_named(excl_create_acl, nfsd4_excl_create_acl, bool, 0644);
+MODULE_PARM_DESC(excl_create_acl,
+		 "Let the SETATTR after an EXCLUSIVE4 create set the ACL. Default: true");
 
 static bool nfsd4_acl_err_is_denial(int err)
 {
@@ -208,6 +249,9 @@ check_attr_support(struct nfsd4_compound_state *cstate, u32 *bmval,
 
 	if (!nfsd_attrs_supported(cstate->minorversion, bmval))
 		return nfserr_attrnotsupp;
+	/* It is read-only: RFC 8881 5.5 has NFS4ERR_INVAL for the attempt. */
+	if (writable && (bmval[2] & nfsd4_acl_choice_word2(cstate->minorversion)))
+		return nfserr_inval;
 	if ((bmval[0] & FATTR4_WORD0_ACL) &&
 	    !nfsd4_acl_supported(d_inode(dentry)))
 		return nfserr_attrnotsupp;
@@ -241,6 +285,10 @@ check_attr_support(struct nfsd4_compound_state *cstate, u32 *bmval,
 			return nfserr_inval;
 	}
 	if (writable && (bmval[2] & FATTR4_WORD2_MODE_UMASK) &&
+			(bmval[1] & FATTR4_WORD1_MODE))
+		return nfserr_inval;
+	/* RFC 8881 6.2.5 */
+	if (writable && (bmval[2] & FATTR4_WORD2_MODE_SET_MASKED) &&
 			(bmval[1] & FATTR4_WORD1_MODE))
 		return nfserr_inval;
 	return nfs_ok;
@@ -302,6 +350,10 @@ do_open_permission(struct svc_rqst *rqstp, struct svc_fh *current_fh, struct nfs
 		accmode |= NFSD_MAY_READ;
 	if (open->op_share_access & NFS4_SHARE_ACCESS_WRITE)
 		accmode |= (NFSD_MAY_WRITE | NFSD_MAY_TRUNC);
+	/* draft-ietf-nfsv4-acls-update-06 8.3.6 (L5302-5306) */
+	if ((open->op_share_access & NFS4_SHARE_ACCESS_WRITE) &&
+	    !open->op_truncate)
+		accmode |= NFSD_MAY_WRITE_OR_APPEND;
 	if (open->op_share_deny & NFS4_SHARE_DENY_READ)
 		accmode |= NFSD_MAY_WRITE;
 
@@ -477,7 +529,8 @@ nfsd4_create_file(struct svc_rqst *rqstp, struct svc_fh *fhp,
 		attrs.na_dpacl = posix_acl_dup(open->op_dpacl);
 		attrs.na_pacl = posix_acl_dup(open->op_pacl);
 	}
-	status = nfsd4_acl41_to_attr(open->op_dacl, open->op_sacl,
+	status = nfsd4_acl41_to_attr(d_inode(parent.dentry),
+				     open->op_dacl, open->op_sacl,
 				     open->op_xdacl, &attrs);
 	if (status)
 		return status;
@@ -1075,7 +1128,8 @@ nfsd4_create(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
 		if (status != nfs_ok)
 			goto out_aftermask;
 	}
-	status = nfsd4_acl41_to_attr(create->cr_dacl, create->cr_sacl,
+	status = nfsd4_acl41_to_attr(d_inode(cstate->current_fh.fh_dentry),
+				     create->cr_dacl, create->cr_sacl,
 				     create->cr_xdacl, &attrs);
 	if (status != nfs_ok)
 		goto out_aftermask;
@@ -1185,7 +1239,8 @@ nfsd4_getattr(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
 	getattr->ga_bmval[0] &= nfsd_suppattrs[cstate->minorversion][0];
 	getattr->ga_bmval[1] &= nfsd_suppattrs[cstate->minorversion][1];
 	getattr->ga_bmval[2] &= nfsd_suppattrs[cstate->minorversion][2] |
-			      nfsd4_xdacl_word2(cstate->minorversion);
+			      nfsd4_xdacl_word2(cstate->minorversion) |
+			      nfsd4_acl_choice_word2(cstate->minorversion);
 
 	getattr->ga_fhp = &cstate->current_fh;
 	return nfs_ok;
@@ -1326,7 +1381,8 @@ nfsd4_readdir(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
 	readdir->rd_bmval[0] &= nfsd_suppattrs[cstate->minorversion][0];
 	readdir->rd_bmval[1] &= nfsd_suppattrs[cstate->minorversion][1];
 	readdir->rd_bmval[2] &= nfsd_suppattrs[cstate->minorversion][2] |
-			      nfsd4_xdacl_word2(cstate->minorversion);
+			      nfsd4_xdacl_word2(cstate->minorversion) |
+			      nfsd4_acl_choice_word2(cstate->minorversion);
 
 	if ((cookie == 1) || (cookie == 2) ||
 	    (cookie == 0 && memcmp(readdir->rd_verf.data, zeroverf.data, NFS4_VERIFIER_SIZE)))
@@ -1558,19 +1614,27 @@ nfsd4_setattr(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
 
 	if (status)
 		goto out;
-	status = nfsd4_acl41_to_attr(setattr->sa_dacl, setattr->sa_sacl,
+	status = nfsd4_acl41_to_attr(inode, setattr->sa_dacl, setattr->sa_sacl,
 				     setattr->sa_xdacl, &attrs);
 	if (status)
 		goto out;
 	/*
-	 * The mode an exclusive create could not carry.  An ACL in the same
-	 * request is still the filesystem's to allow, as at any create.
+	 * The mode an exclusive create could not carry, and the ACL:
+	 * draft-ietf-nfsv4-acls-update-06 10.10 (L9423-9430) has the server
+	 * allow the SETATTR whatever permissions the file was created with.
 	 */
 	if (uid_eq(inode->i_uid, current_fsuid()) &&
-	    nfsd4_excl_create_setattr(&cstate->current_fh))
+	    nfsd4_excl_create_setattr(&cstate->current_fh)) {
 		attrs.na_excl_create =
 			(setattr->sa_iattr.ia_valid & ATTR_MODE) &&
 			!(setattr->sa_iattr.ia_valid & (ATTR_UID | ATTR_GID));
+		if (READ_ONCE(nfsd4_excl_create_acl))
+			attrs.na_acl_at_create = true;
+	}
+	if (setattr->sa_bmval[2] & FATTR4_WORD2_MODE_SET_MASKED) {
+		attrs.na_mode_masked = true;
+		attrs.na_mode_mask = setattr->sa_modemask;
+	}
 	save_no_wcc = cstate->current_fh.fh_no_wcc;
 	cstate->current_fh.fh_no_wcc = true;
 	status = nfsd_setattr(rqstp, &cstate->current_fh, &attrs, NULL);
@@ -1579,14 +1643,24 @@ nfsd4_setattr(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
 		status = nfserrno(attrs.na_labelerr);
 	if (!status)
 		status = nfserrno(attrs.na_dpaclerr);
-	if (!status)
+	if (!status && setattr->sa_acl)
+		status = nfsd4_acl_seterr(cstate->current_fh.fh_dentry,
+					  cstate->minorversion, NFS4ACL_ACL,
+					  setattr->sa_acl, attrs.na_paclerr);
+	else if (!status)
 		status = nfserrno(attrs.na_paclerr);
 	if (!status)
-		status = nfserrno(attrs.na_daclerr);
+		status = nfsd4_acl_seterr(cstate->current_fh.fh_dentry,
+					  cstate->minorversion, NFS4ACL_DACL,
+					  setattr->sa_dacl, attrs.na_daclerr);
 	if (!status)
-		status = nfserrno(attrs.na_saclerr);
+		status = nfsd4_acl_seterr(cstate->current_fh.fh_dentry,
+					  cstate->minorversion, NFS4ACL_SACL,
+					  setattr->sa_sacl, attrs.na_saclerr);
 	if (!status)
-		status = nfserrno(attrs.na_xdaclerr);
+		status = nfsd4_acl_seterr(cstate->current_fh.fh_dentry,
+					  cstate->minorversion, NFS4ACL_XDACL,
+					  setattr->sa_xdacl, attrs.na_xdaclerr);
 out:
 	fh_drop_write(&cstate->current_fh);
 out_err:
@@ -1617,6 +1691,7 @@ nfsd4_write(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
 	struct nfsd_file *nf = NULL;
 	__be32 status = nfs_ok;
 	unsigned long cnt;
+	int flags;
 
 	if (write->wr_offset > (u64)OFFSET_MAX ||
 	    write->wr_offset + write->wr_buflen > (u64)OFFSET_MAX)
@@ -1625,8 +1700,18 @@ nfsd4_write(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
 	cnt = write->wr_buflen;
 	trace_nfsd_write_start(rqstp, &cstate->current_fh,
 			       write->wr_offset, cnt);
+	/*
+	 * draft-ietf-nfsv4-acls-update-06 8.3.6 (L5307-5320): ACE4_APPEND_DATA
+	 * decides a WRITE that starts at the end of the file, and one below
+	 * it needs ACE4_WRITE_DATA.  One past the end would leave a hole,
+	 * which is no append either.
+	 */
+	flags = WR_STATE;
+	if (cstate->current_fh.fh_dentry &&
+	    write->wr_offset == i_size_read(d_inode(cstate->current_fh.fh_dentry)))
+		flags |= WR_APPEND;
 	status = nfs4_preprocess_stateid_op(rqstp, cstate, &cstate->current_fh,
-						stateid, WR_STATE, &nf, &stid);
+						stateid, flags, &nf, &stid);
 	if (status)
 		return status;
 

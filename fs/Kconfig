@@ -119,6 +119,10 @@ config FS_NFS4_ACL_OWNER_RIGHTS
 	  and system.nfs4_dacl; see fs.nfs4_acl_legacy_extended in
 	  Documentation/admin-guide/sysctl/fs.rst.
 
+	  The same draft adds CREATOR_OWNER@ and CREATOR_GROUP@, which go
+	  the same way, and the NFSv4 attribute ACL_Choice and the
+	  attribute's errors, which nfsd offers when told to.
+
 	  This feature is based on an unratified IETF draft specification
 	  that may change.  Without it the name is one more special
 	  identifier the kernel does not know.

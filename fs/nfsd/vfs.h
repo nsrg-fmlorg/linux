@@ -35,6 +35,8 @@
 #define NFSD_MAY_LOCALIO		0x2000 /* for tracing, reflects when localio used */
 #define NFSD_MAY_BYPASS_FLAVOR		0x4000 /* skip the export's sec= check */
 #define NFSD_MAY_BYPASS_PORT		0x8000 /* skip the export's secure-port check */
+#define NFSD_MAY_APPEND			0x10000 /* a write at end of file */
+#define NFSD_MAY_WRITE_OR_APPEND	0x20000 /* either right will do */
 
 #define NFSD_MAY_CREATE		(NFSD_MAY_EXEC|NFSD_MAY_WRITE)
 #define NFSD_MAY_REMOVE		(NFSD_MAY_EXEC|NFSD_MAY_WRITE|NFSD_MAY_TRUNC)
@@ -107,6 +109,8 @@ struct nfsd_attrs {
 	struct nfs4_acl		*na_sacl;	/* input, not owned */
 	struct nfs4_acl		*na_xdacl;	/* input, not owned */
 	bool			na_excl_create;	/* input */
+	bool			na_mode_masked;	/* input: mode_set_masked */
+	u32			na_mode_mask;	/* input, with na_iattr->ia_mode */
 	bool			na_acl_at_create; /* input */
 
 	int			na_labelerr;	/* output */

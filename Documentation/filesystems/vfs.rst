@@ -443,6 +443,7 @@ As of kernel 2.6.22, the following members are defined:
 	        int (*set_acl)(const struct mnt_idmap *, struct dentry *, struct posix_acl *, int);
 		struct nfs4_acl *(*get_nfs4_acl)(const struct mnt_idmap *, struct dentry *, enum nfs4_acl_type);
 		int (*set_nfs4_acl)(const struct mnt_idmap *, struct dentry *, enum nfs4_acl_type, const struct nfs4_acl *);
+		int (*get_nfs4_acl_choice)(struct dentry *, struct nfs4_acl_choice *);
 		int (*fileattr_set)(const struct mnt_idmap *idmap,
 				    struct dentry *dentry, struct file_kattr *fa);
 		int (*fileattr_get)(struct dentry *dentry, struct file_kattr *fa);
@@ -665,6 +666,19 @@ otherwise noted.
 	get_nfs4_acl leaves those ACEs out with nfs4_acl_hide_extended(),
 	and set_nfs4_acl stores what nfs4_acl_keep_extended() makes of the
 	ACL the inode has and the one it was given.
+
+	A filesystem that cannot store a principal that has no local id, the
+	NFS4_ACL_WHO_STRING kind, sets SB_I_NFS4ACL_IDONLY; nfsd then refuses
+	such a who itself.  An ACE whose type, flag or mask bit the filesystem
+	does not support is refused with -EOPNOTSUPP, an ACL too long to
+	store with -E2BIG.
+
+``get_nfs4_acl_choice``
+	called by nfsd to fill in what the attribute ACL_Choice of
+	draft-ietf-nfsv4-acls-update says of the filesystem's ACLs: which
+	choices it has made among those the draft allows, which ACE mask bits
+	it supports, and how many ACEs an ACL can have.  Optional; without
+	it nfsd does not offer the attribute for the filesystem.
 
 
 The Address Space Object

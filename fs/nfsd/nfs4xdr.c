@@ -314,10 +314,22 @@ nfsd4_decode_nfsace4(struct nfsd4_compoundargs *argp, struct nfs4_ace *ace)
 		/* RFC 8881 6.2.1.5 */
 		ace->flag &= ~NFS4_ACE_IDENTIFIER_GROUP;
 		status = nfs_ok;
-	} else if (ace->flag & NFS4_ACE_IDENTIFIER_GROUP)
+	} else if (ace->flag & NFS4_ACE_IDENTIFIER_GROUP) {
 		status = nfsd_map_name_to_gid(argp->rqstp,
 				(char *)p, length, &ace->who_gid);
-	else
+		/*
+		 * draft-ietf-nfsv4-acls-update-06 8.4.1 (L7732-7736): a client
+		 * may set the flag on every who, and a user that bears it is
+		 * a group whose only member is that user.  Such a group
+		 * matches what an ACE for the user matches, so it is one.
+		 */
+		if (status == nfserr_badowner &&
+		    nfsd_map_name_to_uid(argp->rqstp, (char *)p, length,
+					 &ace->who_uid) == nfs_ok) {
+			ace->flag &= ~NFS4_ACE_IDENTIFIER_GROUP;
+			status = nfs_ok;
+		}
+	} else
 		status = nfsd_map_name_to_uid(argp->rqstp,
 				(char *)p, length, &ace->who_uid);
 
@@ -563,7 +575,7 @@ nfsd4_decode_fattr4(struct nfsd4_compoundargs *argp, u32 *bmval, u32 bmlen,
 		    struct iattr *iattr, struct nfs4_acl **acl,
 		    struct nfs4_acl **dacl, struct nfs4_acl **sacl,
 		    struct nfs4_acl **xdacl,
-		    struct xdr_netobj *label, int *umask,
+		    struct xdr_netobj *label, int *umask, u32 *modemask,
 		    struct posix_acl **dpaclp, struct posix_acl **paclp)
 {
 	u32 xdacl_word2 = nfsd4_xdacl_word2(argp->minorversion);
@@ -686,13 +698,6 @@ nfsd4_decode_fattr4(struct nfsd4_compoundargs *argp, u32 *bmval, u32 bmlen,
 			return nfserr_bad_xdr;
 		}
 	}
-	label->len = 0;
-	if (IS_ENABLED(CONFIG_NFSD_V4_SECURITY_LABEL) &&
-	    bmval[2] & FATTR4_WORD2_SECURITY_LABEL) {
-		status = nfsd4_decode_security_label(argp, label);
-		if (status)
-			return status;
-	}
 	if (bmval[1] & FATTR4_WORD1_DACL) {
 		status = nfsd4_decode_acl41(argp, dacl);
 		if (!status)
@@ -707,6 +712,29 @@ nfsd4_decode_fattr4(struct nfsd4_compoundargs *argp, u32 *bmval, u32 bmlen,
 			return status;
 	} else
 		*sacl = NULL;
+	if (bmval[2] & FATTR4_WORD2_MODE_SET_MASKED) {
+		u32 mode, mask;
+
+		/* RFC 8881 6.2.5: in a SETATTR only, and not with mode. */
+		if (!modemask || (bmval[1] & FATTR4_WORD1_MODE))
+			return nfserr_inval;
+		if (xdr_stream_decode_u32(argp->xdr, &mode) < 0)
+			return nfserr_bad_xdr;
+		if (xdr_stream_decode_u32(argp->xdr, &mask) < 0)
+			return nfserr_bad_xdr;
+		if ((mode | mask) & ~S_IALLUGO)
+			return nfserr_inval;
+		iattr->ia_mode = mode & mask;
+		iattr->ia_valid |= ATTR_MODE;
+		*modemask = mask;
+	}
+	label->len = 0;
+	if (IS_ENABLED(CONFIG_NFSD_V4_SECURITY_LABEL) &&
+	    bmval[2] & FATTR4_WORD2_SECURITY_LABEL) {
+		status = nfsd4_decode_security_label(argp, label);
+		if (status)
+			return status;
+	}
 	if (bmval[2] & FATTR4_WORD2_MODE_UMASK) {
 		u32 mode, mask;
 
@@ -1097,7 +1125,7 @@ nfsd4_decode_create(struct nfsd4_compoundargs *argp, union nfsd4_op_u *u)
 				    &create->cr_iattr, &create->cr_acl,
 				    &create->cr_dacl, &create->cr_sacl,
 				    &create->cr_xdacl,
-				    &create->cr_label, &create->cr_umask,
+				    &create->cr_label, &create->cr_umask, NULL,
 				    &create->cr_dpacl, &create->cr_pacl);
 	if (status)
 		return status;
@@ -1251,7 +1279,7 @@ nfsd4_decode_createhow4(struct nfsd4_compoundargs *argp, struct nfsd4_open *open
 					     &open->op_iattr, &open->op_acl,
 					     &open->op_dacl, &open->op_sacl,
 					     &open->op_xdacl,
-					     &open->op_label, &open->op_umask,
+					     &open->op_label, &open->op_umask, NULL,
 					     &open->op_dpacl, &open->op_pacl);
 		if (status)
 			return status;
@@ -1272,7 +1300,7 @@ nfsd4_decode_createhow4(struct nfsd4_compoundargs *argp, struct nfsd4_open *open
 					     &open->op_iattr, &open->op_acl,
 					     &open->op_dacl, &open->op_sacl,
 					     &open->op_xdacl,
-					     &open->op_label, &open->op_umask,
+					     &open->op_label, &open->op_umask, NULL,
 					     &open->op_dpacl, &open->op_pacl);
 		if (status)
 			return status;
@@ -1602,7 +1630,8 @@ nfsd4_decode_setattr(struct nfsd4_compoundargs *argp, union nfsd4_op_u *u)
 				   &setattr->sa_iattr, &setattr->sa_acl,
 				   &setattr->sa_dacl, &setattr->sa_sacl,
 				   &setattr->sa_xdacl,
-				   &setattr->sa_label, NULL, &setattr->sa_dpacl,
+				   &setattr->sa_label, NULL,
+				   &setattr->sa_modemask, &setattr->sa_dpacl,
 				   &setattr->sa_pacl);
 }
 
@@ -3368,6 +3397,8 @@ struct nfsd4_fattr_args {
 	struct nfs4_acl		*dacl;
 	struct nfs4_acl		*sacl;
 	struct nfs4_acl		*xdacl;
+	struct nfs4_acl_choice	acl_choice;
+	bool			have_acl_choice;
 	u64			change_attr;
 #ifdef CONFIG_NFSD_V4_SECURITY_LABEL
 	struct lsm_context	context;
@@ -3424,6 +3455,9 @@ static __be32 nfsd4_encode_fattr4_supported_attrs(struct xdr_stream *xdr,
 		supp[1] &= ~(FATTR4_WORD1_DACL | FATTR4_WORD1_SACL);
 	if (IS_NFS4XDACL(d_inode(args->dentry)))
 		supp[2] |= nfsd4_xdacl_word2(minorversion);
+	/* L2267: a filesystem without ACLs has no ACL_Choice either. */
+	if (args->have_acl_choice)
+		supp[2] |= nfsd4_acl_choice_word2(minorversion);
 	if (!args->contextsupport)
 		supp[2] &= ~FATTR4_WORD2_SECURITY_LABEL;
 
@@ -3585,38 +3619,158 @@ static __be32 nfsd4_encode_nfsaces(struct xdr_stream *xdr,
 	return nfs_ok;
 }
 
+/*
+ * draft-ietf-nfsv4-acls-update-06 5.3 (L1677-1686): an ACL longer than the
+ * filesystem's fetch limit, 12.4 (L9860, in XDR words), is
+ * NFS4ERR_ACLFT_TOOBIG.  Only where ACL_Choice has given that limit.
+ */
+static __be32 nfsd4_acl_fetch_limit(const struct nfsd4_fattr_args *args,
+				    const struct nfs4_acl_lim *lim,
+				    struct xdr_stream *xdr, unsigned int start,
+				    __be32 status)
+{
+	if (status == nfs_ok && args->have_acl_choice && lim->fetch &&
+	    (xdr_stream_pos(xdr) - start) / XDR_UNIT > lim->fetch)
+		return cpu_to_be32(NFS4ERR_ACLFT_TOOBIG);
+	return status;
+}
+
 static __be32 nfsd4_encode_fattr4_acl(struct xdr_stream *xdr,
 				      const struct nfsd4_fattr_args *args)
 {
-	return nfsd4_encode_nfsaces(xdr, args, args->acl);
+	unsigned int start = xdr_stream_pos(xdr);
+
+	return nfsd4_acl_fetch_limit(args, &args->acl_choice.acl, xdr, start,
+				     nfsd4_encode_nfsaces(xdr, args, args->acl));
 }
 
 static __be32 nfsd4_encode_nfsacl41(struct xdr_stream *xdr,
 				    const struct nfsd4_fattr_args *args,
-				    const struct nfs4_acl *acl)
+				    const struct nfs4_acl *acl,
+				    const struct nfs4_acl_lim *lim)
 {
+	unsigned int start = xdr_stream_pos(xdr);
+
 	if (xdr_stream_encode_u32(xdr, acl ? acl->flag : 0) != XDR_UNIT)
 		return nfserr_resource;
-	return nfsd4_encode_nfsaces(xdr, args, acl);
+	return nfsd4_acl_fetch_limit(args, lim, xdr, start,
+				     nfsd4_encode_nfsaces(xdr, args, acl));
 }
 
 static __be32 nfsd4_encode_fattr4_dacl(struct xdr_stream *xdr,
 				       const struct nfsd4_fattr_args *args)
 {
-	return nfsd4_encode_nfsacl41(xdr, args, args->dacl);
+	return nfsd4_encode_nfsacl41(xdr, args, args->dacl,
+				     &args->acl_choice.dacl);
 }
 
 static __be32 nfsd4_encode_fattr4_sacl(struct xdr_stream *xdr,
 				       const struct nfsd4_fattr_args *args)
 {
-	return nfsd4_encode_nfsacl41(xdr, args, args->sacl);
+	return nfsd4_encode_nfsacl41(xdr, args, args->sacl,
+				     &args->acl_choice.sacl);
 }
 
 #ifdef CONFIG_FS_NFS4_ACL_OWNER_RIGHTS
 static __be32 nfsd4_encode_fattr4_xdacl(struct xdr_stream *xdr,
 					const struct nfsd4_fattr_args *args)
 {
-	return nfsd4_encode_nfsacl41(xdr, args, args->xdacl);
+	return nfsd4_encode_nfsacl41(xdr, args, args->xdacl,
+				     &args->acl_choice.dacl);
+}
+
+/*
+ * draft-ietf-nfsv4-acls-update-06 5.9.1 (L2358-2371): a bitmap4 of the
+ * ACC4BN_* bits, then an array of six nfs4acdi, one for each data item of
+ * 5.9.3 (L2759-2766), each the place of the item in the opaque aca_dpool.
+ * The draft gives no unit for acd_offset and acd_length; they are bytes here,
+ * which the items being XDR keeps a multiple of four.  {0, 0} is an item not
+ * given.  ACC4IN_ODDMB is never given: the constants of 8.3.14 contradict
+ * each other (L6236-6242), so its encoding cannot be settled.
+ */
+enum {
+	ACC4IN_INFMB, ACC4IN_ODDMB, ACC4IN_STOREUA,
+	ACC4IN_TSUPP, ACC4IN_WINSA, ACC4IN_ASLIM, ACC4IN_COUNT
+};
+
+static __be32 nfsd4_encode_fattr4_acl_choice(struct xdr_stream *xdr,
+					     const struct nfsd4_fattr_args *args)
+{
+	const struct nfs4_acl_choice *c = &args->acl_choice;
+	const struct nfs4_acl_lim *lims[] = { &c->acl, &c->sacl, &c->dacl };
+	u32 len[ACC4IN_COUNT] = {
+		[ACC4IN_INFMB]	 = 8,
+		[ACC4IN_STOREUA] = c->storeua_types ? 3 : 0,
+		[ACC4IN_TSUPP]	 = 1,
+		[ACC4IN_WINSA]	 = c->winsa_how == A4A_WINPOB ? 2 : 1,
+		[ACC4IN_ASLIM]	 = 3 * 3 + 1,
+	};
+	u32 pool[8 + 3 + 1 + 2 + 10], *q = pool, off = 0;
+	__be32 *p;
+	int i;
+
+	/* aca_bits */
+	p = xdr_reserve_space(xdr, 2 * XDR_UNIT);
+	if (!p)
+		return nfserr_resource;
+	*p++ = cpu_to_be32(1);
+	*p = cpu_to_be32(c->bits);
+
+	/* aca_ditems */
+	p = xdr_reserve_space(xdr, (1 + 2 * ACC4IN_COUNT) * XDR_UNIT);
+	if (!p)
+		return nfserr_resource;
+	*p++ = cpu_to_be32(ACC4IN_COUNT);
+	for (i = 0; i < ACC4IN_COUNT; i++) {
+		*p++ = cpu_to_be32(len[i] ? off : 0);
+		*p++ = cpu_to_be32(len[i] * XDR_UNIT);
+		off += len[i] * XDR_UNIT;
+	}
+
+	/* aca_dpool, the items in the order of their index */
+	*q++ = c->dir.valid;
+	*q++ = c->dir.separate;
+	*q++ = c->dir.needed;
+	*q++ = c->ofo.valid;
+	*q++ = c->ofo.separate;
+	*q++ = c->ofo.needed;
+	*q++ = c->defall;
+	*q++ = c->defown;
+	if (len[ACC4IN_STOREUA]) {
+		*q++ = c->storeua_types;
+		*q++ = c->storeua_flags;
+		*q++ = c->storeua_mask;
+	}
+	*q++ = c->tsupp;
+	*q++ = c->winsa_how;
+	if (c->winsa_how == A4A_WINPOB)
+		*q++ = c->winsa_pt;
+	for (i = 0; i < ARRAY_SIZE(lims); i++) {
+		*q++ = lims[i]->guar;
+		*q++ = lims[i]->rout;
+		*q++ = lims[i]->fetch;
+	}
+	*q++ = 0;	/* a4as_types<>, no per-type limits */
+
+	p = xdr_reserve_space(xdr, XDR_UNIT + off);
+	if (!p)
+		return nfserr_resource;
+	*p++ = cpu_to_be32(off);
+	for (i = 0; i < q - pool; i++)
+		*p++ = cpu_to_be32(pool[i]);
+	return nfs_ok;
+}
+
+/* The provisional numbers are configured; which is this one? */
+static __be32 nfsd4_encode_fattr4_provisional(struct xdr_stream *xdr,
+					      const struct nfsd4_fattr_args *args,
+					      int bit)
+{
+	struct nfsd4_compoundres *resp = args->rqstp->rq_resp;
+
+	if (BIT(bit - 64) & nfsd4_acl_choice_word2(resp->cstate.minorversion))
+		return nfsd4_encode_fattr4_acl_choice(xdr, args);
+	return nfsd4_encode_fattr4_xdacl(xdr, args);
 }
 #endif
 
@@ -4150,7 +4304,7 @@ static const nfsd4_enc_attr nfsd4_enc_fattr4_encode_ops[] = {
 #endif
 
 #ifdef CONFIG_FS_NFS4_ACL_OWNER_RIGHTS
-	/* Whichever of these numbers nfsd4_xdacl_word2() has chosen. */
+	/* nfsd4_encode_fattr4_provisional() tells these apart. */
 	[NFS4_XDACL_ATTR_MIN ... NFS4_XDACL_ATTR_MAX] = nfsd4_encode_fattr4_xdacl,
 #endif
 };
@@ -4164,6 +4318,15 @@ nfsd4_encode_attr_vals(struct xdr_stream *xdr, u32 *attrmask, struct nfsd4_fattr
 
 	bitmap_from_arr32(attr_bitmap, attrmask, ARRAY_SIZE(nfsd4_enc_fattr4_encode_ops));
 	for_each_set_bit(bit, attr_bitmap, ARRAY_SIZE(nfsd4_enc_fattr4_encode_ops)) {
+#ifdef CONFIG_FS_NFS4_ACL_OWNER_RIGHTS
+		if (bit >= NFS4_XDACL_ATTR_MIN && bit <= NFS4_XDACL_ATTR_MAX) {
+			status = nfsd4_encode_fattr4_provisional(xdr, args,
+								 bit);
+			if (status != nfs_ok)
+				return status;
+			continue;
+		}
+#endif
 		status = nfsd4_enc_fattr4_encode_ops[bit](xdr, args);
 		if (status != nfs_ok)
 			return status;
@@ -4369,6 +4532,11 @@ nfsd4_encode_fattr4(struct svc_rqst *rqstp, struct xdr_stream *xdr,
 			attrmask[1] &= ~FATTR4_WORD1_SACL;
 		}
 	}
+	/* The limits the ACL attributes are encoded against, too. */
+	args.have_acl_choice = nfsd4_get_acl_choice(dentry, minorversion,
+						    &args.acl_choice);
+	if (!args.have_acl_choice)
+		attrmask[2] &= ~nfsd4_acl_choice_word2(minorversion);
 	if (attrmask[2] & nfsd4_xdacl_word2(minorversion)) {
 		args.xdacl = vfs_get_nfs4_acl(&nop_mnt_idmap, dentry,
 					      NFS4ACL_XDACL);

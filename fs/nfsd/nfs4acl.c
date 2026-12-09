@@ -44,6 +44,7 @@
 #include <linux/xattr.h>
 
 #include "acl.h"
+#include "attr4.h"
 #include "vfs.h"
 
 #define NFS4_ACL_TYPE_DEFAULT	0x01
@@ -802,6 +803,81 @@ out_estate:
 	return ret;
 }
 
+/*
+ * A name with no local id is kept as a string for the filesystem, but one
+ * that names nobody but by id has nowhere to put it.  RFC 8881 5.9 and
+ * draft-ietf-nfsv4-acls-update-06 8.4.3.2 (L8237) have NFS4ERR_BADOWNER for
+ * a who the server does not take.
+ */
+static bool nfsd4_acl_names_nobody(struct inode *inode,
+				   const struct nfs4_acl *acl)
+{
+	if (!acl || !(inode->i_sb->s_iflags & SB_I_NFS4ACL_IDONLY))
+		return false;
+	for (u32 i = 0; i < acl->naces; i++)
+		if (acl->aces[i].whotype == NFS4_ACL_WHO_STRING)
+			return true;
+	return false;
+}
+
+/**
+ * nfsd4_get_acl_choice - what ACL_Choice says of a filesystem
+ * @dentry: an object on it
+ * @minorversion: of the request
+ * @choice: filled in
+ *
+ * Return: true if the attribute is on and the filesystem gives it.  Only
+ * then may the errors of draft-ietf-nfsv4-acls-update-06 5.3 be returned.
+ */
+bool nfsd4_get_acl_choice(struct dentry *dentry, u32 minorversion,
+			  struct nfs4_acl_choice *choice)
+{
+	struct inode *inode = d_inode(dentry);
+
+	if (!nfsd4_acl_choice_word2(minorversion) || !IS_NFS4ACL(inode) ||
+	    !inode->i_op->get_nfs4_acl_choice)
+		return false;
+	memset(choice, 0, sizeof(*choice));
+	return inode->i_op->get_nfs4_acl_choice(dentry, choice) == 0;
+}
+
+/**
+ * nfsd4_acl_seterr - the status for an error setting an NFSv4 ACL
+ * @dentry: the object
+ * @minorversion: of the request
+ * @type: which ACL
+ * @acl: what was to be set
+ * @err: what the filesystem returned
+ *
+ * A filesystem refuses with -EOPNOTSUPP an ACE it does not support, for
+ * which draft-ietf-nfsv4-acls-update-06 5.8 (L2205) and 8.4 (L7546) want
+ * NFS4ERR_ATTRNOTSUPP.  An ACL too large to store is NFS4ERR_FBIG, unless
+ * ACL_Choice has given the limits, against which 5.3 (L1658-1676) tells the
+ * three cases apart.
+ */
+__be32 nfsd4_acl_seterr(struct dentry *dentry, u32 minorversion,
+			enum nfs4_acl_type type, const struct nfs4_acl *acl,
+			int err)
+{
+	struct nfs4_acl_choice choice;
+	const struct nfs4_acl_lim *lim;
+
+	if (!err || !acl || !IS_NFS4ACL(d_inode(dentry)))
+		return nfserrno(err);
+	if (err == -EOPNOTSUPP)
+		return nfserr_attrnotsupp;
+	if ((err != -E2BIG && err != -EFBIG && err != -ENOSPC) ||
+	    !nfsd4_get_acl_choice(dentry, minorversion, &choice))
+		return nfserrno(err);
+	lim = type == NFS4ACL_ACL ? &choice.acl :
+	      type == NFS4ACL_SACL ? &choice.sacl : &choice.dacl;
+	if (acl->naces > lim->rout)
+		return cpu_to_be32(NFS4ERR_ACLST_TOOBIG);
+	if (acl->naces > lim->guar)
+		return cpu_to_be32(NFS4ERR_ACLST_POORFIT);
+	return nfserrno(err);
+}
+
 __be32 nfsd4_acl_to_attr(struct inode *inode, enum nfs_ftype4 type,
 			 struct nfs4_acl *acl, struct nfsd_attrs *attr)
 {
@@ -813,18 +889,24 @@ __be32 nfsd4_acl_to_attr(struct inode *inode, enum nfs_ftype4 type,
 		return nfs_ok;
 
 	if (IS_NFS4ACL(inode)) {
-		/* RFC 8881 6.4.3.2: always clear in the acl attribute. */
+		/*
+		 * RFC 8881 6.4.3.2 and draft-ietf-nfsv4-acls-update-06 8.4.1
+		 * (L7777): clients and servers MUST clear it in the acl
+		 * attribute.  A client that has not is taken at its meaning
+		 * rather than refused.
+		 */
 		for (i = 0; i < acl->naces; i++)
-			if (acl->aces[i].flag & NFS4_ACE_INHERITED_ACE)
-				return nfserr_inval;
+			acl->aces[i].flag &= ~NFS4_ACE_INHERITED_ACE;
+		if (nfsd4_acl_names_nobody(inode, acl))
+			return nfserr_badowner;
 		attr->na_acl = acl;
 		return nfs_ok;
 	}
 
-	/* Neither has a place in a POSIX ACL. */
+	/* None of these has a place in a POSIX ACL. */
 	for (i = 0; i < acl->naces; i++)
 		if (acl->aces[i].whotype == NFS4_ACL_WHO_STRING ||
-		    acl->aces[i].whotype == NFS4_ACL_WHO_OWNER_RIGHTS)
+		    nfs4_acl_who_is_extended(acl->aces[i].whotype))
 			return nfserr_badowner;
 
 	if (type == NF4DIR)
@@ -852,10 +934,16 @@ static __be32 nfsd4_check_acl41(const struct nfs4_acl *acl, u32 type0, u32 type1
 	return nfs_ok;
 }
 
-__be32 nfsd4_acl41_to_attr(struct nfs4_acl *dacl, struct nfs4_acl *sacl,
-			   struct nfs4_acl *xdacl, struct nfsd_attrs *attr)
+__be32 nfsd4_acl41_to_attr(struct inode *inode, struct nfs4_acl *dacl,
+			   struct nfs4_acl *sacl, struct nfs4_acl *xdacl,
+			   struct nfsd_attrs *attr)
 {
 	__be32 status = nfs_ok;
+
+	if (nfsd4_acl_names_nobody(inode, dacl) ||
+	    nfsd4_acl_names_nobody(inode, sacl) ||
+	    nfsd4_acl_names_nobody(inode, xdacl))
+		return nfserr_badowner;
 
 	if (dacl)
 		status = nfsd4_check_acl41(dacl, NFS4_ACE_ACCESS_ALLOWED_ACE_TYPE,
@@ -923,11 +1011,6 @@ static struct {
 		.stringlen = sizeof("EVERYONE@") - 1,
 		.type      = NFS4_ACL_WHO_EVERYONE,
 	},
-	{
-		.string    = NFS4_ACL_OWNER_RIGHTS_NAME,
-		.stringlen = sizeof(NFS4_ACL_OWNER_RIGHTS_NAME) - 1,
-		.type      = NFS4_ACL_WHO_OWNER_RIGHTS,
-	},
 };
 
 int
@@ -936,15 +1019,12 @@ nfs4_acl_get_whotype(char *p, u32 len)
 	int i;
 
 	for (i = 0; i < ARRAY_SIZE(s2t_map); i++) {
-		/* A name like any other unless the kernel accepts it. */
-		if (s2t_map[i].type == NFS4_ACL_WHO_OWNER_RIGHTS &&
-		    !nfs4_acl_who_is_owner_rights(p, len))
-			continue;
 		if (s2t_map[i].stringlen == len &&
 				0 == memcmp(s2t_map[i].string, p, len))
 			return s2t_map[i].type;
 	}
-	return NFS4_ACL_WHO_NAMED;
+	/* A name like any other unless the kernel accepts it. */
+	return nfs4_acl_extended_whotype(p, len);
 }
 
 __be32 nfs4_acl_write_who(struct xdr_stream *xdr, int who)
@@ -962,6 +1042,10 @@ __be32 nfs4_acl_write_who(struct xdr_stream *xdr, int who)
 					s2t_map[i].stringlen);
 		return 0;
 	}
+	if (nfs4_acl_extended_name(who))
+		return xdr_stream_encode_opaque(xdr, nfs4_acl_extended_name(who),
+				strlen(nfs4_acl_extended_name(who))) < 0 ?
+			nfserr_resource : 0;
 	WARN_ON_ONCE(1);
 	return nfserr_serverfault;
 }

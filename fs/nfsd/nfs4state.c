@@ -6977,8 +6977,11 @@ static __be32 nfs4_get_vfs_file(struct svc_rqst *rqstp, struct nfs4_file *fp,
 	if (!fp->fi_fds[oflag]) {
 		spin_unlock(&fp->fi_lock);
 
-		status = nfsd_file_acquire_opened(rqstp, cur_fh, access,
-						  open->op_filp, &nf);
+		/* As do_open_permission() has checked it. */
+		status = nfsd_file_acquire_opened(rqstp, cur_fh,
+				access | ((access & NFSD_MAY_WRITE) ?
+					  NFSD_MAY_WRITE_OR_APPEND : 0),
+				open->op_filp, &nf);
 		if (status != nfs_ok)
 			goto out_put_access;
 
@@ -8686,6 +8689,9 @@ nfs4_check_file(struct svc_rqst *rqstp, struct svc_fh *fhp, struct nfs4_stid *s,
 		struct nfsd_file **nfp, int flags)
 {
 	int acc = (flags & RD_STATE) ? NFSD_MAY_READ : NFSD_MAY_WRITE;
+
+	if (flags & WR_APPEND)
+		acc |= NFSD_MAY_APPEND;
 	struct nfsd_file *nf;
 	__be32 status;
 
