@@ -641,7 +641,7 @@ nfsd_setattr(struct svc_rqst *rqstp, struct svc_fh *fhp,
 	if (iap->ia_valid & (ATTR_ATIME | ATTR_MTIME)) {
 		accmode |= NFSD_MAY_OWNER_OVERRIDE;
 		if (!(iap->ia_valid & (ATTR_ATIME_SET | ATTR_MTIME_SET)))
-			accmode |= NFSD_MAY_WRITE;
+			accmode |= NFSD_MAY_WRITE | NFSD_MAY_TIMES;
 	}
 
 	/* Callers that do fh_verify should do the fh_want_write: */
@@ -3360,6 +3360,15 @@ nfsd_permission(struct svc_cred *cred, struct svc_export *exp,
 	    (acc & NFSD_MAY_WRITE_OR_APPEND))
 		err = inode_permission(&nop_mnt_idmap, inode,
 				       mask | MAY_APPEND);
+	/*
+	 * draft-ietf-nfsv4-acls-update-06 8.3.9 (L5633-5636): ACE4_WRITE_DATA
+	 * or ACE4_WRITE_ATTRIBUTES lets one set the times to the server's.
+	 */
+	if (err == -EACCES && (acc & NFSD_MAY_TIMES) && IS_NFS4ACL(inode) &&
+	    inode->i_op->permission &&
+	    inode->i_op->permission(&nop_mnt_idmap, inode,
+				    MAY_WRITE_TIMES) == 0)
+		err = 0;
 
 	/* Allow read access to binaries even when mode 111 */
 	if (err == -EACCES && S_ISREG(inode->i_mode) &&

@@ -255,7 +255,9 @@ int setattr_prepare(const struct mnt_idmap *idmap, struct dentry *dentry,
 
 	/* Check for setting the inode time. */
 	if (ia_valid & (ATTR_MTIME_SET | ATTR_ATIME_SET | ATTR_TIMES_SET)) {
-		if (!inode_owner_or_capable(idmap, inode))
+		/* RFC 8881 6.2.1.3.1: ACE4_WRITE_ATTRIBUTES sets the times. */
+		if (!inode_owner_or_capable(idmap, inode) &&
+		    !nfs4_acl_grants(idmap, inode, MAY_WRITE_TIMES))
 			return -EPERM;
 	}
 

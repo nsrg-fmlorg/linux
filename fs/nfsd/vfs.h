@@ -37,6 +37,7 @@
 #define NFSD_MAY_BYPASS_PORT		0x8000 /* skip the export's secure-port check */
 #define NFSD_MAY_APPEND			0x10000 /* a write at end of file */
 #define NFSD_MAY_WRITE_OR_APPEND	0x20000 /* either right will do */
+#define NFSD_MAY_TIMES			0x40000 /* or setting the times */
 
 #define NFSD_MAY_CREATE		(NFSD_MAY_EXEC|NFSD_MAY_WRITE)
 #define NFSD_MAY_REMOVE		(NFSD_MAY_EXEC|NFSD_MAY_WRITE|NFSD_MAY_TRUNC)
