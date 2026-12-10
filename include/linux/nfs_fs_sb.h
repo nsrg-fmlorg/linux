@@ -51,6 +51,8 @@ struct nfs_client {
 #define NFS_CS_REUSEPORT	8		/* - reuse src port on reconnect */
 #define NFS_CS_PNFS		9		/* - Server used for pnfs */
 #define NFS_CS_NETUNREACH_FATAL	10		/* - ENETUNREACH errors are fatal */
+#define NFS_CS_EXTWHO		11		/* - server shows every ACL who */
+#define NFS_CS_NO_EXTWHO	12		/* - server refused to be asked */
 	struct sockaddr_storage	cl_addr;	/* server identifier */
 	size_t			cl_addrlen;
 	char *			cl_hostname;	/* hostname of server */
@@ -234,8 +236,7 @@ struct nfs_server {
 						   of attributes supported on this
 						   filesystem */
 	u32			attr_bitmask_nl[3];
-	u32			xdacl_word2;	/* the bit of xdacl, if in use */
-	u32			acl_choice_word2; /* ... and of ACL_Choice */
+	u32			acl_choice_word2; /* the bit of ACL_Choice */
 						/* V4 bitmask representing the
 						   set of attributes supported
 						   on this filesystem excluding

@@ -4251,7 +4251,7 @@ static const nfsd4_enc_attr nfsd4_enc_fattr4_encode_ops[] = {
 
 #ifdef CONFIG_FS_NFS4_ACL_OWNER_RIGHTS
 	/* The configured number; only that one gets this far. */
-	[NFS4_XDACL_ATTR_MIN ... NFS4_XDACL_ATTR_MAX] =
+	[NFS4_PROV_ATTR_MIN ... NFS4_PROV_ATTR_MAX] =
 		nfsd4_encode_fattr4_acl_choice,
 #endif
 };

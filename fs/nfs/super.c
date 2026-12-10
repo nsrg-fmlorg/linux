@@ -1080,7 +1080,8 @@ static void nfs_fill_super(struct super_block *sb, struct nfs_fs_context *ctx)
 		if ((server->attr_bitmask[1] & FATTR4_WORD1_DACL) &&
 		    (server->attr_bitmask[1] & FATTR4_WORD1_SACL))
 			sb->s_iflags |= SB_I_NFS41ACL;
-		if (server->attr_bitmask[2] & server->xdacl_word2)
+		if (test_bit(NFS_CS_EXTWHO, &server->nfs_client->cl_flags) &&
+		    (server->attr_bitmask[1] & FATTR4_WORD1_DACL))
 			sb->s_iflags |= SB_I_NFS4XDACL;
 		sb->s_time_gran = 1;
 		sb->s_time_min = S64_MIN;
@@ -1379,8 +1380,8 @@ char nfs4_client_id_uniquifier[NFS4_CLIENT_ID_UNIQ_LEN] = "";
 bool recover_lost_locks = false;
 short nfs_delay_retrans = -1;
 #ifdef CONFIG_FS_NFS4_ACL_OWNER_RIGHTS
-unsigned int nfs4_xdacl_attr = CONFIG_FS_NFS4_XDACL_ATTR;
-EXPORT_SYMBOL_GPL(nfs4_xdacl_attr);
+unsigned int nfs4_exchid_extwho;
+EXPORT_SYMBOL_GPL(nfs4_exchid_extwho);
 unsigned int nfs4_acl_choice_attr = NFS4_ACL_CHOICE_ATTR_DEFAULT;
 EXPORT_SYMBOL_GPL(nfs4_acl_choice_attr);
 #endif
@@ -1444,9 +1445,28 @@ MODULE_PARM_DESC(recover_lost_locks,
 		 "try to recover it risking data corruption.");
 
 #ifdef CONFIG_FS_NFS4_ACL_OWNER_RIGHTS
-module_param_named(xdacl_attr, nfs4_xdacl_attr, uint, 0644);
-MODULE_PARM_DESC(xdacl_attr,
-		 "Provisional number of the NFSv4 attribute xdacl, 0 for none");
+static int param_set_exchid_extwho(const char *val,
+				   const struct kernel_param *kp)
+{
+	u32 flag;
+	int err = kstrtou32(val, 0, &flag);
+
+	if (err)
+		return err;
+	if (!exchgid4_extwho_valid(flag))
+		return -EINVAL;
+	WRITE_ONCE(nfs4_exchid_extwho, flag);
+	return 0;
+}
+
+static const struct kernel_param_ops param_ops_exchid_extwho = {
+	.set = param_set_exchid_extwho,
+	.get = param_get_uint,
+};
+module_param_cb(exchid_extwho, &param_ops_exchid_extwho, &nfs4_exchid_extwho,
+		0644);
+MODULE_PARM_DESC(exchid_extwho,
+		 "Provisional EXCHANGE_ID flag saying the client knows OWNER_RIGHTS@ (0: none)");
 module_param_named(acl_choice_attr, nfs4_acl_choice_attr, uint, 0644);
 MODULE_PARM_DESC(acl_choice_attr,
 		 "Provisional number of the NFSv4 attribute ACL_Choice, 0 for none");
