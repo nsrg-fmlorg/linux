@@ -4430,7 +4430,7 @@ bool nfsd4_extwho(struct svc_rqst *rqstp, const struct svc_export *exp)
 	return resp->cstate.minorversion && clp && READ_ONCE(clp->cl_extwho);
 }
 #else
-#define nfsd4_exchid_extwho	0U
+static const u32 nfsd4_exchid_extwho;
 #endif
 
 /*
