@@ -375,6 +375,9 @@ static const char *nfs4_acl_xattr_name(struct inode *inode,
 		return IS_NFS41ACL(inode) ? XATTR_NAME_NFSV4_SACL : NULL;
 	case NFS4ACL_XDACL:
 		return IS_NFS4XDACL(inode) ? XATTR_NAME_NFSV4_XDACL : NULL;
+	case NFS4ACL_XACL:
+		/* The acl, as far as the security modules are concerned. */
+		return IS_NFS4XDACL(inode) ? XATTR_NAME_NFSV4_ACL : NULL;
 	default:
 		return NULL;
 	}
@@ -2130,8 +2133,8 @@ void simple_xattr_cache_cleanup(struct simple_xattr_cache *cache)
  * Such a caller reads an ACL, cannot make sense of an entry, and writes back
  * what it understood: the entry is gone, or the whole ACL is.  So the ACL
  * types that RFC 8881 defines do not show these entries, and a write through
- * one of them leaves the entries where they were.  NFS4ACL_XDACL shows all
- * and sets what it is given.  RFC 8881 6.4.3.2 does the same with automatic
+ * one of them leaves the entries where they were.  NFS4ACL_XDACL and
+ * NFS4ACL_XACL show all and set what they are given.  RFC 8881 6.4.3.2 does the same with automatic
  * inheritance: the acl attribute does not carry ACE4_INHERITED_ACE, and a
  * client that sets it is taken not to understand the flags of the dacl.
  */
