@@ -474,6 +474,7 @@ nfsd4_create_file(struct svc_rqst *rqstp, struct svc_fh *fhp,
 		oflags |= O_RDONLY;
 	}
 
+	attrs.na_extwho = nfsd4_extwho(rqstp, fhp->fh_export);
 	if (!is_create_with_attrs(open)) {
 		/* No attrs to check */
 	} else if (open->op_acl) {
@@ -1074,6 +1075,7 @@ nfsd4_create(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
 		goto out_aftermask;
 	}
 
+	attrs.na_extwho = nfsd4_extwho(rqstp, cstate->current_fh.fh_export);
 	if (create->cr_acl) {
 		if (attrs.na_dpacl || attrs.na_pacl) {
 			status = nfserr_inval;
@@ -1561,6 +1563,7 @@ nfsd4_setattr(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
 	}
 
 	inode = cstate->current_fh.fh_dentry->d_inode;
+	attrs.na_extwho = nfsd4_extwho(rqstp, cstate->current_fh.fh_export);
 	status = nfsd4_acl_to_attr(inode, S_ISDIR(inode->i_mode) ? NF4DIR : NF4REG,
 				   setattr->sa_acl, &attrs);
 

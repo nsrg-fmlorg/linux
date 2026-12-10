@@ -4373,6 +4373,66 @@ nfsd4_replay_cache_entry(struct nfsd4_compoundres *resp,
 	return slot->sl_status;
 }
 
+#ifdef CONFIG_FS_NFS4_ACL_OWNER_RIGHTS
+/*
+ * A client that knows the ACL principals RFC 8881 does not have says so by a
+ * flag of its EXCHANGE_ID (RFC 8881 18.35.3: eia_flags tell the server what
+ * the client is capable of).  The bit is provisional, so the server knows it
+ * only when told which; until then a client that sets it gets NFS4ERR_INVAL,
+ * as 18.35.3 has for any bit not defined, and RFC 8178 4.4.3 lets it try
+ * again without.  A client keeps what it said for as long as its client ID
+ * lives, whatever this is set to later.
+ */
+static u32 nfsd4_exchid_extwho;
+
+static int nfsd4_exchid_extwho_set(const char *val,
+				   const struct kernel_param *kp)
+{
+	u32 flag;
+	int err;
+
+	err = kstrtou32(val, 0, &flag);
+	if (err)
+		return err;
+	if (!exchgid4_extwho_valid(flag))
+		return -EINVAL;
+	WRITE_ONCE(nfsd4_exchid_extwho, flag);
+	return 0;
+}
+
+static const struct kernel_param_ops nfsd4_exchid_extwho_ops = {
+	.set	= nfsd4_exchid_extwho_set,
+	.get	= param_get_uint,
+};
+module_param_cb(exchid_extwho, &nfsd4_exchid_extwho_ops, &nfsd4_exchid_extwho,
+		0644);
+MODULE_PARM_DESC(exchid_extwho,
+		 "Provisional EXCHANGE_ID flag of clients that know OWNER_RIGHTS@ (0: none)");
+
+/**
+ * nfsd4_extwho - whether a request sees every principal in the acl and dacl
+ * @rqstp: the NFSv4 request
+ * @exp: the export of the object
+ *
+ * The export decides where it says so.  Elsewhere the client does, by the
+ * flag of its EXCHANGE_ID, which NFSv4.0 does not have.  The others see the
+ * acl and dacl as RFC 8881 has them, without what they cannot take.
+ */
+bool nfsd4_extwho(struct svc_rqst *rqstp, const struct svc_export *exp)
+{
+	struct nfsd4_compoundres *resp = rqstp->rq_resp;
+	struct nfs4_client *clp = resp->cstate.clp;
+
+	if (exp->ex_flags & NFSEXP_EXTWHO_OLD)
+		return false;
+	if (exp->ex_flags & NFSEXP_EXTWHO_NEW)
+		return true;
+	return resp->cstate.minorversion && clp && READ_ONCE(clp->cl_extwho);
+}
+#else
+#define nfsd4_exchid_extwho	0U
+#endif
+
 /*
  * Set the exchange_id flags returned by the server.
  */
@@ -4389,7 +4449,7 @@ nfsd4_set_ex_flags(struct nfs4_client *new, struct nfsd4_exchange_id *clid)
 	new->cl_exchange_flags |= EXCHGID4_FLAG_SUPP_MOVED_REFER;
 
 	/* set the wire flags to return to client. */
-	clid->flags = new->cl_exchange_flags;
+	clid->flags = new->cl_exchange_flags | READ_ONCE(new->cl_extwho);
 }
 
 static bool client_has_openowners(struct nfs4_client *clp)
@@ -4449,6 +4509,7 @@ nfsd4_exchange_id(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
 	struct sockaddr		*sa = svc_addr(rqstp);
 	bool	update = exid->flags & EXCHGID4_FLAG_UPD_CONFIRMED_REC_A;
 	struct nfsd_net		*nn = net_generic(SVC_NET(rqstp), nfsd_net_id);
+	u32	extwho = READ_ONCE(nfsd4_exchid_extwho);
 
 	rpc_ntop(sa, addr_str, sizeof(addr_str));
 	dprintk("%s rqstp=%p exid=%p clname.len=%u clname.data=%p "
@@ -4462,12 +4523,13 @@ nfsd4_exchange_id(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
 	if (!exid->server_impl_name)
 		return nfserr_jukebox;
 
-	if (exid->flags & ~EXCHGID4_FLAG_MASK_A)
+	if (exid->flags & ~(EXCHGID4_FLAG_MASK_A | extwho))
 		return nfserr_inval;
 
 	new = create_client(exid->clname, rqstp, &verf);
 	if (new == NULL)
 		return nfserr_jukebox;
+	new->cl_extwho = exid->flags & extwho;
 	status = copy_impl_id(new, exid);
 	if (status)
 		goto out_nolock;
@@ -4540,7 +4602,8 @@ nfsd4_exchange_id(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
 				status = nfserr_not_same;
 				goto out;
 			}
-			/* case 6 */
+			/* case 6: the flag is a property it may update */
+			WRITE_ONCE(conf->cl_extwho, exid->flags & extwho);
 			exid->flags |= EXCHGID4_FLAG_CONFIRMED_R;
 			trace_nfsd_clid_confirmed_r(conf);
 			goto out_copy;

@@ -407,19 +407,6 @@ nfsd4_decode_acl41(struct nfsd4_compoundargs *argp, struct nfs4_acl **acl)
 	return __nfsd4_decode_acl(argp, acl, flag);
 }
 
-/*
- * A principal RFC 8881 does not have, in the acl or the dacl, is a who this
- * server does not take there: RFC 8881 15.1.15.2,
- * draft-ietf-nfsv4-acls-update-06 8.4.3.2.
- */
-static __be32
-nfsd4_check_legacy_acl(const struct nfs4_acl *acl, enum nfs4_acl_type type)
-{
-	if (nfs4_acl_type_hides_extended(type) && nfs4_acl_has_extended(acl))
-		return nfserr_badowner;
-	return nfs_ok;
-}
-
 static noinline __be32
 nfsd4_decode_security_label(struct nfsd4_compoundargs *argp,
 			    struct xdr_netobj *label)
@@ -607,8 +594,6 @@ nfsd4_decode_fattr4(struct nfsd4_compoundargs *argp, u32 *bmval, u32 bmlen,
 	}
 	if (bmval[0] & FATTR4_WORD0_ACL) {
 		status = nfsd4_decode_acl(argp, acl);
-		if (!status)
-			status = nfsd4_check_legacy_acl(*acl, NFS4ACL_ACL);
 		if (status)
 			return status;
 	} else
@@ -699,8 +684,6 @@ nfsd4_decode_fattr4(struct nfsd4_compoundargs *argp, u32 *bmval, u32 bmlen,
 	}
 	if (bmval[1] & FATTR4_WORD1_DACL) {
 		status = nfsd4_decode_acl41(argp, dacl);
-		if (!status)
-			status = nfsd4_check_legacy_acl(*dacl, NFS4ACL_DACL);
 		if (status)
 			return status;
 	} else
@@ -4455,7 +4438,9 @@ nfsd4_encode_fattr4(struct svc_rqst *rqstp, struct xdr_stream *xdr,
 	}
 
 	if (attrmask[0] & FATTR4_WORD0_ACL) {
-		err = nfsd4_get_nfs4_acl(rqstp, dentry, &args.acl);
+		err = nfsd4_get_nfs4_acl(rqstp, dentry,
+					 nfsd4_extwho(rqstp, exp) ?
+					 NFS4ACL_XACL : NFS4ACL_ACL, &args.acl);
 		if (err == -EOPNOTSUPP)
 			attrmask[0] &= ~FATTR4_WORD0_ACL;
 		else if (err == -EINVAL) {
@@ -4466,7 +4451,9 @@ nfsd4_encode_fattr4(struct svc_rqst *rqstp, struct xdr_stream *xdr,
 	}
 	if (attrmask[1] & FATTR4_WORD1_DACL) {
 		args.dacl = vfs_get_nfs4_acl(&nop_mnt_idmap, dentry,
-					     NFS4ACL_DACL);
+					     nfsd4_extwho(rqstp, exp) &&
+					     IS_NFS4XDACL(d_inode(dentry)) ?
+					     NFS4ACL_XDACL : NFS4ACL_DACL);
 		if (IS_ERR(args.dacl)) {
 			err = PTR_ERR(args.dacl);
 			args.dacl = NULL;
