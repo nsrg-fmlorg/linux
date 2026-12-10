@@ -153,7 +153,7 @@ def testOldHides(t, env):
     FLAGS: exid
     CODE: EX5
     """
-    _need(t, SRV or EXPORT == 'new', "no session can set it here")
+    _need(t, shows(True), "no session can set it here")
     setter = _sess(t, env, True, b'-new')
     old = _sess(t, env, False, b'-old')
     fh = _file(t, env, setter)
@@ -185,7 +185,7 @@ def testVerify(t, env):
     FLAGS: exid
     CODE: EX6
     """
-    _need(t, SRV or EXPORT == 'new', "no session can set it here")
+    _need(t, shows(True), "no session can set it here")
     new = _sess(t, env, True, b'-new')
     old = _sess(t, env, False, b'-old')
     fh = _file(t, env, new)
