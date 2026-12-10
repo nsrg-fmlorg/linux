@@ -334,7 +334,9 @@ nfs_suite() {
 		LABEL=$1
 		rm -rf $S/$2/tmp; $(who $3) mkdir $S/$2/tmp
 		XD_A=1 XD_B=$(cat /proc/sys/fs/nfs4_acl_legacy_extended) XD_CREATE=$6 \
-		    XD_SETATTR=$7 pynfs xdcreate $2 1 --uid=$4 --gid=$5
+		    XD_SETATTR=$7 \
+		    XD_EXCLACL=$(cat /sys/module/nfsd/parameters/excl_create_acl) \
+		    pynfs xdcreate $2 1 --uid=$4 --gid=$5
 		for f in $S/$2/tmp/XC*; do
 			[ -e "$f" ] || continue
 			echo "  $(basename $f | cut -d_ -f1): $(stat -c %a $f) $(full $f | tr '\n' ' ')"
@@ -355,9 +357,16 @@ nfs_suite() {
 	crt "create: member, area" area m1 2001 3000 perm perm
 	want "nothing was left but what had no ACL" "$(ls $S/area/tmp | grep -vc '^XC[67]_')" 0
 	want "the file made with a mode has the entry" "$(has area XC6)" 1
-	# draft-ietf-nfsv4-acls-update-06 10.10: the owner's SETATTR after the
-	# EXCLUSIVE4 set the ACL, which has no OWNER_RIGHTS@.
+	# The owner's SETATTR after the EXCLUSIVE4 sets the mode, not the ACL.
+	want "excl_create_acl is off" "$(cat /sys/module/nfsd/parameters/excl_create_acl)" N
+	want "so has the one EXCLUSIVE4 made" "$(has area XC7)" 1
+	want "whose mode was set" "$(stat -c %a $(ls -d $S/area/tmp/XC7_* | head -1))" 640
+	# draft-ietf-nfsv4-acls-update-06 10.10: that SETATTR sets the ACL too,
+	# which has no OWNER_RIGHTS@.
+	echo Y > /sys/module/nfsd/parameters/excl_create_acl
+	crt "excl_create_acl: member, area" area m1 2001 3000 perm perm
 	want "the one EXCLUSIVE4 made has the ACL its owner set" "$(has area XC7)" 0
+	echo N > /sys/module/nfsd/parameters/excl_create_acl
 	crt "create: member, stock" stock m1 2001 3000 ok ok
 	want "a file with an acl there has what was given" "$(nace stock XC1)" 2
 	want "a directory too" "$(nace stock XC4)" 2

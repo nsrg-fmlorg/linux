@@ -4,7 +4,7 @@ The server's settings come in the environment:
   D6_FS=zfs|tmpfs   the filesystem exported
   D6_CHOICE=1       nfsd offers ACL_Choice (its number in D6_CHOICE_ATTR)
   D6_XDACL=1        nfsd offers the xdacl (number 95)
-  D6_EXCLACL=0      nfsd's excl_create_acl is off
+  D6_EXCLACL=1      nfsd's excl_create_acl is on
   D6_DELOLD=1       zfs_acl_delete_old is set
   D6_IDNAME=n@d     a name that is a user and not a group, if idmapd runs
 L numbers are lines of draft-ietf-nfsv4-acls-update-06.txt.
@@ -15,6 +15,7 @@ from xdrdef.nfs4_type import nfsace4, nfsacl41, fattr4, stateid4, \
     mode_masked4, createhow4, openflag4, creatverfattr, open_owner4, \
     open_claim4, createtype4
 import nfs_ops
+import nfs4lib
 op = nfs_ops.NFS4ops()
 from .environment import check, create_file, create_obj, do_getattrdict, \
     use_obj, write_file, close_file, open_file
@@ -24,7 +25,7 @@ FS = ENV('D6_FS', 'tmpfs')
 ZFS = FS == 'zfs'
 CHOICE = ENV('D6_CHOICE', '0') == '1'
 XDACL = ENV('D6_XDACL', '0') == '1'
-EXCLACL = ENV('D6_EXCLACL', '1') == '1'
+EXCLACL = ENV('D6_EXCLACL', '0') == '1'
 IDNAME = ENV('D6_IDNAME', '')
 STATEID0 = stateid4(0, b'\0' * 12)
 ALLOW, DENY, AUDIT, ALARM = 0, 1, 2, 3
@@ -63,14 +64,15 @@ def _dir(t, env, sess, name=None):
 
 
 def _open(sess, dh, name, cred, create=None, verf=None,
-          access=OPEN4_SHARE_ACCESS_BOTH):
+          access=OPEN4_SHARE_ACCESS_BOTH, attrs=None):
     """OPEN name in the directory dh as cred; create is a createmode4."""
     if isinstance(name, str):
         name = name.encode()
     if create is None:
         flag = openflag4(OPEN4_NOCREATE)
     else:
-        attrs = {FATTR4_MODE: 0o644} if create != EXCLUSIVE4 else {}
+        if attrs is None:
+            attrs = {FATTR4_MODE: 0o644} if create != EXCLUSIVE4 else {}
         flag = openflag4(OPEN4_CREATE, createhow4(create, attrs, verf,
                          creatverfattr(verf, attrs)))
     return sess.compound([op.putfh(dh), op.open(0,
@@ -172,6 +174,55 @@ def testChoiceValue(t, env):
         t.fail("ACC4IN_ASLIM %r" % (aslim,))
 
 
+def testDefaultAll(t, env):
+    """acmi_defall is what someone no ACE names is let do (8.3.15)
+
+    FLAGS: draft06
+    CODE: D6DA
+    """
+    _need(t, ZFS, "not ZFS")
+    from xdrdef.nfs4_type import settime4, nfstime4
+    RA, RACL, WA, DEL = 0x80, 0x20000, 0x100, 0x10000
+    delold = ENV('D6_DELOLD', '0') == '1'
+    sess = _sess(t, env)
+    dh = _dir(t, env, sess)     # mode 777: anyone may add and delete there
+    name = env.testname(t)
+    res = _open(sess, dh, name, None, create=UNCHECKED4)
+    check(res, msg="create")
+    fh = res.resarray[-1].object
+    close_file(sess, fh, stateid=res.resarray[-2].stateid)
+    # Only OWNER@: no ACE names uid 1111.
+    check(_set(sess, fh, {FATTR4_ACL: [OWNER]}))
+    c2 = env.cred2
+    got = 0
+    r = sess.compound([op.putfh(fh), op.getattr(nfs4lib.list2bitmap(
+        [FATTR4_MODE, FATTR4_SIZE]))], credinfo=c2)
+    got |= RA if r.status == NFS4_OK else 0
+    r = sess.compound([op.putfh(fh), op.getattr(nfs4lib.list2bitmap(
+        [FATTR4_ACL]))], credinfo=c2)
+    got |= RACL if r.status == NFS4_OK else 0
+    r = _set(sess, fh, {FATTR4_TIME_MODIFY_SET: settime4(
+        SET_TO_CLIENT_TIME4, nfstime4(1000000000, 0))}, cred=c2)
+    got |= WA if r.status == NFS4_OK else 0
+    # With acl_delete_old the directory alone lets it go: not the target's.
+    measured = RA | RACL | WA | (0 if delold else DEL)
+    if not delold:
+        r = sess.compound([op.putfh(dh), op.remove(name)], credinfo=c2)
+        got |= DEL if r.status == NFS4_OK else 0
+    print("D6DA measured %#x of %#x" % (got, measured))
+    if not CHOICE:
+        return
+    c, items = _choice(sess, env.c1.homedir)
+    defall = items[0][6]
+    print("D6DA defall %#x" % defall)
+    if defall & measured != got:
+        t.fail("acmi_defall %#x, measured %#x of %#x" % (defall, got,
+                                                         measured))
+    # SYNCHRONIZE and the rest are not measured: none is claimed.
+    if defall & ~(RA | RACL | WA | DEL):
+        t.fail("acmi_defall %#x has bits not measured" % defall)
+
+
 def testChoiceReadOnly(t, env):
     """A SETATTR of ACL_Choice: NFS4ERR_INVAL (RFC 8881 5.5)
 
@@ -203,8 +254,10 @@ def testTooBig(t, env):
     acl = [OWNER] + [nfsace4(ALLOW, 0, 1, b'%i' % (2000 + i))
                      for i in range(1024)]
     res = _set(sess, fh, {FATTR4_ACL: acl})
+    print("D6ER1 status %s" % res.status)
     _status(t, res, [ACLST_TOOBIG] if CHOICE else [NFS4ERR_FBIG], "1025 ACEs")
     res = _set(sess, fh, {FATTR4_ACL: acl[:1024]})
+    print("D6ER1 1024: %s" % res.status)
     _status(t, res, [NFS4_OK], "1024 ACEs")
 
 
@@ -431,7 +484,8 @@ def testCreatorInherit(t, env):
         nfsace4(ALLOW, 3, 0x001200a7, b'EVERYONE@'),
         nfsace4(ALLOW, 0xb, 0x00000003, CO)]))))
     name = env.testname(t)
-    res = _open(sess, dh, name, env.cred2, create=UNCHECKED4)
+    # No mode: a mode would be a chmod after the inheritance (10.10).
+    res = _open(sess, dh, name, env.cred2, create=UNCHECKED4, attrs={})
     check(res, msg="create as uid 1111")
     fh = res.resarray[-1].object
     got = _aces(_get(sess, fh, XDACL_ATTR).na41_aces)
@@ -441,7 +495,7 @@ def testCreatorInherit(t, env):
     if any(a[3] == CO for a in got):
         t.fail("the file has CREATOR_OWNER@")
     res = sess.compound([op.putfh(dh), op.create(createtype4(NF4DIR),
-                         name + b'd', {FATTR4_MODE: 0o755}),
+                         name + b'd', {}),
                          op.getfh()], credinfo=env.cred2)
     check(res, msg="mkdir as uid 1111")
     got = _aces(_get(sess, res.resarray[-1].object, XDACL_ATTR).na41_aces)

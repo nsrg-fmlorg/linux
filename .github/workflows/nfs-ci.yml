@@ -10,7 +10,8 @@ concurrency:
 jobs:
   test:
     runs-on: ubuntu-24.04
-    timeout-minutes: 90
+    # Twice what each took.
+    timeout-minutes: ${{ matrix.timeout }}
     strategy:
       fail-fast: false
       matrix:
@@ -18,14 +19,17 @@ jobs:
           # draft-06 on top of the xdacl, the same with the option off, and
           # the tree before it: the last two are the controls.
           - name: draft06
-            ref: acl-ownerrights-ci7
+            ref: acl-ownerrights-ci8
             opt: y
+            timeout: 65
           - name: option-off
-            ref: acl-ownerrights-ci7
+            ref: acl-ownerrights-ci8
             opt: n
+            timeout: 60
           - name: before
             ref: acl-ownerrights-ci4
             opt: y
+            timeout: 85
     name: ${{ matrix.name }}
     steps:
       - uses: actions/checkout@v4
