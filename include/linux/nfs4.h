@@ -14,6 +14,7 @@
 #define _LINUX_NFS4_H
 
 #include <linux/list.h>
+#include <linux/log2.h>
 #include <linux/uidgid.h>
 #include <uapi/linux/nfs4.h>
 #include <linux/nfs4_acl.h>
@@ -469,6 +470,23 @@ enum {
 #define FATTR4_WORD2_POSIX_DEFAULT_ACL	BIT(FATTR4_POSIX_DEFAULT_ACL - 64)
 #define FATTR4_WORD2_POSIX_ACCESS_ACL	BIT(FATTR4_POSIX_ACCESS_ACL - 64)
 #define FATTR4_WORD2_UNCACHEABLE_FILE_DATA	BIT(FATTR4_UNCACHEABLE_FILE_DATA - 64)
+
+/* The eia_flags and eir_flags RFC 8881 18.35.1 and RFC 7862 14.1.1 assign. */
+#define EXCHGID4_FLAG_ASSIGNED	(EXCHGID4_FLAG_MASK_A | \
+				 EXCHGID4_FLAG_MASK_R | \
+				 EXCHGID4_FLAG_SUPP_FENCE_OPS)
+
+/*
+ * The EXCHANGE_ID flag by which a client says it knows the ACL principals
+ * RFC 8881 does not have (EXCHGID4_FLAG_SUPP_EXT_WHO, a name of no
+ * document).  No bit has been assigned: the client and the server are told
+ * one, 0x00000800 in the tests, and 0 leaves it out.  Any other bit than
+ * one RFC 8178 4.2 leaves free, or more than one, is not taken.
+ */
+static inline bool exchgid4_extwho_valid(u32 flag)
+{
+	return !flag || (is_power_of_2(flag) && !(flag & EXCHGID4_FLAG_ASSIGNED));
+}
 
 /* MDS threshold bitmap bits */
 #define THRESHOLD_RD                    (1UL << 0)

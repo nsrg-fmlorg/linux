@@ -2254,6 +2254,8 @@ static struct flags {
 	{ NFSEXP_CROSSMOUNT, {"crossmnt", ""}},
 	{ NFSEXP_V4ROOT, {"v4root", ""}},
 	{ NFSEXP_PNFS, {"pnfs", ""}},
+	{ NFSEXP_EXTWHO_OLD, {"extwho=old", ""}},
+	{ NFSEXP_EXTWHO_NEW, {"extwho=new", ""}},
 	{ 0, {"", ""}}
 };
 

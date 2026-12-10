@@ -112,6 +112,7 @@ struct nfsd_attrs {
 	bool			na_mode_masked;	/* input: mode_set_masked */
 	u32			na_mode_mask;	/* input, with na_iattr->ia_mode */
 	bool			na_acl_at_create; /* input */
+	bool			na_extwho;	/* input: nfsd4_extwho() */
 
 	int			na_labelerr;	/* output */
 	int			na_dpaclerr;	/* output */
@@ -119,6 +120,16 @@ struct nfsd_attrs {
 	int			na_daclerr;	/* output */
 	int			na_saclerr;	/* output */
 };
+
+/* The ACL type the acl or the dacl of @attrs is set by. */
+static inline enum nfs4_acl_type
+nfsd_attrs_acl_type(const struct inode *inode, const struct nfsd_attrs *attrs,
+		    enum nfs4_acl_type type)
+{
+	if (!attrs->na_extwho || !IS_NFS4XDACL(inode))
+		return type;
+	return type == NFS4ACL_ACL ? NFS4ACL_XACL : NFS4ACL_XDACL;
+}
 
 static inline void nfsd_attrs_free(struct nfsd_attrs *attrs)
 {

@@ -53,9 +53,15 @@
  */
 #define	NFSEXP_V4ROOT		0x10000
 #define NFSEXP_PNFS		0x20000
+/*
+ * Whether the acl and dacl show the principals RFC 8881 does not have to the
+ * clients of the export, whatever each said at EXCHANGE_ID.  Provisional.
+ */
+#define NFSEXP_EXTWHO_OLD	0x40000
+#define NFSEXP_EXTWHO_NEW	0x80000
 
 /* All flags that we claim to support.  (Note we don't support NOACL.) */
-#define NFSEXP_ALLFLAGS		0x3FFFF
+#define NFSEXP_ALLFLAGS		0xFFFFF
 
 /* The flags that may vary depending on security flavor: */
 #define NFSEXP_SECINFO_FLAGS	(NFSEXP_READONLY | NFSEXP_ROOTSQUASH \
