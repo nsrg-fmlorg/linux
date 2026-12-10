@@ -247,7 +247,6 @@ struct nfsd4_create {
 	struct nfs4_acl *cr_acl;
 	struct nfs4_acl *cr_dacl;
 	struct nfs4_acl *cr_sacl;
-	struct nfs4_acl *cr_xdacl;
 	struct posix_acl *cr_dpacl;
 	struct posix_acl *cr_pacl;
 	struct xdr_netobj cr_label;
@@ -404,7 +403,6 @@ struct nfsd4_open {
 	struct nfs4_acl *op_acl;
 	struct nfs4_acl *op_dacl;
 	struct nfs4_acl *op_sacl;
-	struct nfs4_acl *op_xdacl;
 	struct posix_acl *op_dpacl;
 	struct posix_acl *op_pacl;
 	struct xdr_netobj op_label;
@@ -508,7 +506,6 @@ struct nfsd4_setattr {
 	struct nfs4_acl *sa_acl;
 	struct nfs4_acl *sa_dacl;
 	struct nfs4_acl *sa_sacl;
-	struct nfs4_acl *sa_xdacl;
 	u32		sa_modemask;	    /* mode_set_masked, with sa_iattr */
 	struct xdr_netobj sa_label;
 	struct posix_acl *sa_dpacl;

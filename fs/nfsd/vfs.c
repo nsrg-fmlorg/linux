@@ -549,8 +549,7 @@ static struct nfs4_acl *nfsd_mode_masked_save(struct dentry *dentry,
 	struct nfs4_acl *acl;
 
 	if (!attr->na_mode_masked || (attr->na_mode_mask & trigger) ||
-	    !IS_NFS4ACL(inode) || attr->na_acl || attr->na_dacl ||
-	    attr->na_xdacl)
+	    !IS_NFS4ACL(inode) || attr->na_acl || attr->na_dacl)
 		return NULL;
 	*type = IS_NFS4XDACL(inode) ? NFS4ACL_XDACL :
 		IS_NFS41ACL(inode) ? NFS4ACL_DACL : NFS4ACL_ACL;
@@ -740,10 +739,6 @@ nfsd_setattr(struct svc_rqst *rqstp, struct svc_fh *fhp,
 		attr->na_saclerr = nfsd_set_nfs4_acl(dentry, NFS4ACL_SACL,
 						     attr->na_sacl,
 						     attr->na_acl_at_create);
-	if (attr->na_xdacl)
-		attr->na_xdaclerr = nfsd_set_nfs4_acl(dentry, NFS4ACL_XDACL,
-						      attr->na_xdacl,
-						      attr->na_acl_at_create);
 out_fill_attrs:
 	/*
 	 * RFC 1813 Section 3.3.2 does not mandate that an NFS server
