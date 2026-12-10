@@ -8,8 +8,13 @@
 #   exid-serve.sh <flag dir>
 set -u
 F=$1
-NU=${NU:-$PWD/.nfsutils}
-PATH=$NU/sbin:$NU/usr/sbin:$PATH
+# exportfs and rpc.mountd from the nfs-utils that knows extwho=; the rest,
+# rpc.nfsd among them, as distributed.
+NU=${NU:-$PWD/.nfsutils/usr}
+mkdir -p /run/nubin
+for t in exportfs rpc.mountd; do ln -sf $NU/sbin/$t /run/nubin/$t; done
+PATH=/run/nubin:$PATH
+export PATH
 . .github/ci/ownerrights-lib.sh
 . .github/ci/exid-lib.sh
 EXPECT=1
