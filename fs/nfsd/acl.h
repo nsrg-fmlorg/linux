@@ -51,8 +51,7 @@ __be32 nfsd4_acl_to_attr(struct inode *inode, enum nfs_ftype4 type,
 			 struct nfs4_acl *acl, struct nfsd_attrs *attr);
 
 __be32 nfsd4_acl41_to_attr(struct inode *inode, struct nfs4_acl *dacl,
-			   struct nfs4_acl *sacl, struct nfs4_acl *xdacl,
-			   struct nfsd_attrs *attr);
+			   struct nfs4_acl *sacl, struct nfsd_attrs *attr);
 bool nfsd4_get_acl_choice(struct dentry *dentry, u32 minorversion,
 			  struct nfs4_acl_choice *choice);
 __be32 nfsd4_acl_seterr(struct dentry *dentry, u32 minorversion,
