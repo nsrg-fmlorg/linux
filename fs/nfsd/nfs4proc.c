@@ -139,16 +139,19 @@ MODULE_PARM_DESC(create_acl_as_given,
 		 "Set an ACL given at a create whatever is inherited. Default: false");
 
 /*
- * draft-ietf-nfsv4-acls-update-06 10.10 (L9423-9430): after an EXCLUSIVE4
- * create, which carries no attributes, the server SHOULD let the owner's
- * SETATTR succeed whatever permissions the file has; the mode always has.
- * Clear this to have an ACL in that SETATTR be the filesystem's to allow, as
- * it was before.
+ * After an EXCLUSIVE4 create, which carries no attributes, the owner's
+ * SETATTR that follows sets the mode whatever permissions the file has
+ * (RFC 8881 6.4.3).  An ACL in that SETATTR is the filesystem's to allow,
+ * as at any other time: letting it through would let the creator replace
+ * an inherited ACL that keeps rights from the owner (OWNER_RIGHTS@), and
+ * a creator that means to give an ACL can send it with the create.  Set
+ * this to let the ACL through as well, as draft-ietf-nfsv4-acls-update-06
+ * 10.10 (L9423-9430) has it.
  */
-static bool nfsd4_excl_create_acl = true;
+static bool nfsd4_excl_create_acl;
 module_param_named(excl_create_acl, nfsd4_excl_create_acl, bool, 0644);
 MODULE_PARM_DESC(excl_create_acl,
-		 "Let the SETATTR after an EXCLUSIVE4 create set the ACL. Default: true");
+		 "Let the SETATTR after an EXCLUSIVE4 create set the ACL. Default: false");
 
 static bool nfsd4_acl_err_is_denial(int err)
 {
