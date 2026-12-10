@@ -7,6 +7,9 @@ concurrency:
   group: ${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
+permissions:
+  contents: write
+
 jobs:
   test:
     runs-on: ubuntu-24.04
@@ -16,20 +19,16 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          # draft-06 on top of the xdacl, the same with the option off, and
-          # the tree before it: the last two are the controls.
-          - name: draft06
-            ref: acl-ownerrights-ci8
+          # The EXCHANGE_ID flag, and the same tree with the option off as
+          # the control.
+          - name: exid
+            ref: acl-ownerrights-exid1-ci
             opt: y
-            timeout: 65
+            timeout: 100
           - name: option-off
-            ref: acl-ownerrights-ci8
+            ref: acl-ownerrights-exid1-ci
             opt: n
             timeout: 60
-          - name: before
-            ref: acl-ownerrights-ci4
-            opt: y
-            timeout: 85
     name: ${{ matrix.name }}
     steps:
       - uses: actions/checkout@v4
@@ -43,7 +42,9 @@ jobs:
           sudo apt-get install -qy --no-install-recommends \
             build-essential bc bison flex libelf-dev libssl-dev dwarves \
             python3-pip qemu-system-x86 nfs-kernel-server acl attr rsync nfs4-acl-tools rdma-core ibverbs-utils \
-            autoconf automake libtool libtool-bin libattr1-dev
+            autoconf automake libtool libtool-bin libattr1-dev pkg-config \
+            libtirpc-dev libevent-dev libsqlite3-dev libdevmapper-dev libblkid-dev libkeyutils-dev \
+            libmount-dev libxml2-dev libnl-3-dev libnl-genl-3-dev libreadline-dev uuid-dev libcap-dev tshark
           sudo pip3 install --break-system-packages virtme-ng
           sudo chmod 666 /dev/kvm
 
@@ -65,10 +66,42 @@ jobs:
 
       - name: W=1 on the files the change touches
         run: |
-          f="fs/attr.o fs/xattr.o fs/nfsd/nfs4acl.o fs/nfsd/nfs4xdr.o fs/nfsd/nfs4proc.o fs/nfsd/vfs.o fs/nfs/nfs4proc.o fs/nfs/nfs4xdr.o fs/nfs/super.o mm/shmem.o"
+          f="fs/attr.o fs/xattr.o fs/nfsd/nfs4acl.o fs/nfsd/nfs4xdr.o fs/nfsd/nfs4proc.o fs/nfsd/nfs4state.o fs/nfsd/vfs.o fs/nfsd/export.o fs/nfs/nfs4proc.o fs/nfs/nfs4xdr.o fs/nfs/super.o mm/shmem.o"
           touch $(echo $f | sed 's/\.o/.c/g')
           make -s W=1 $f 2>&1 | tee $RUNNER_TEMP/w1.log
           grep -c 'warning:' $RUNNER_TEMP/w1.log || true
+
+      - name: The kernel, for the clients of other trees
+        if: matrix.opt == 'y'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          rm -rf $RUNNER_TEMP/k && mkdir -p $RUNNER_TEMP/k
+          make -s INSTALL_MOD_PATH=$RUNNER_TEMP/k/mod modules_install
+          cp arch/x86/boot/bzImage .config $RUNNER_TEMP/k/
+          git log -1 --format='%H %s' > $RUNNER_TEMP/k/COMMIT
+          tar -C $RUNNER_TEMP/k -czf $RUNNER_TEMP/acl-ownerrights-exid1-kernel.tar.gz .
+          ls -l $RUNNER_TEMP/acl-ownerrights-exid1-kernel.tar.gz
+          if [ "$GITHUB_REPOSITORY" = zakinko/linux ]; then
+            gh release view acl-ownerrights-exid1-kernel >/dev/null 2>&1 ||
+              gh release create acl-ownerrights-exid1-kernel --target acl-ownerrights-exid1-ci \
+                --title acl-ownerrights-exid1-kernel \
+                --notes "bzImage, .config and modules of acl-ownerrights-exid1-ci, built by nfs-ci (a test kernel)"
+            gh release upload acl-ownerrights-exid1-kernel --clobber $RUNNER_TEMP/acl-ownerrights-exid1-kernel.tar.gz
+          fi
+
+      - name: nfs-utils that knows extwho=
+        run: |
+          git clone -q -b extwho-exid1 https://github.com/zakinko/nfs-utils .nfsutils-src
+          cd .nfsutils-src
+          git log -1 --format='%H %s'
+          ./autogen.sh >/dev/null 2>&1
+          ./configure -q --disable-gss --disable-nfsdcld --disable-nfsdcltrack --disable-nfsrahead \
+            --disable-junction --without-tcp-wrappers --with-systemd=no >/dev/null
+          make -s -j$(nproc) >/dev/null
+          make -s install DESTDIR=$GITHUB_WORKSPACE/.nfsutils >/dev/null
+          ls $GITHUB_WORKSPACE/.nfsutils/usr/sbin | tr '\n' ' '
+          grep -c extwho utils/exportfs/exports.man
 
       - name: Fetch pynfs
         continue-on-error: true
@@ -76,8 +109,8 @@ jobs:
           sudo apt-get install -qy --no-install-recommends python3-ply libkrb5-dev swig python3-dev python3-setuptools python3-gssapi
           git clone -q --depth 1 git://linux-nfs.org/~bfields/pynfs.git .pynfs
           sh .github/ci/pynfs-umask-prep.sh
-          [ ! -f .github/ci/xdacl-prep.sh ] || sh .github/ci/xdacl-prep.sh
-          [ ! -f .github/ci/draft06-prep.sh ] || sh .github/ci/draft06-prep.sh
+          sh .github/ci/exid-prep.sh
+          sh .github/ci/draft06-prep.sh
           (cd .pynfs && ./setup.py build) | tail -3
 
       - name: nfs4-acl-tools with --xdacl
@@ -100,7 +133,7 @@ jobs:
           for t in .github/ci/test-*.sh; do
             echo "::group::$t"
             vng --run . --user root --cpus 4 --memory 4G \
-              --rwdir /tmp --exec "sh $t" 2>&1 | tee /tmp/$(basename $t).log
+              --rwdir /tmp --exec "NU=$GITHUB_WORKSPACE/.nfsutils/usr sh $t" 2>&1 | tee /tmp/$(basename $t).log
             echo "::endgroup::"
           done
           cp /tmp/test-*.sh.log /tmp/pynfs-*.txt $RUNNER_TEMP/ 2>/dev/null || true
@@ -112,6 +145,136 @@ jobs:
             grep -q 'PASS:' /tmp/$(basename $t).log || { echo "no result: $t"; exit 1; }
           done
 
+      # The flag sent to a server that does not know it: the runner's own
+      # nfsd, the distribution's kernel.  slirp brings the VM's 10.0.2.2 to
+      # the runner's 127.0.0.1.
+      - name: The distribution's nfsd and the new client
+        if: matrix.opt == 'y'
+        timeout-minutes: 10
+        run: |
+          sudo mkdir -p /srv/stock && sudo chmod 777 /srv/stock
+          echo '/srv/stock 127.0.0.1(rw,insecure,no_root_squash,no_subtree_check,fsid=0)' | sudo tee /etc/exports
+          sudo systemctl restart nfs-kernel-server
+          sudo exportfs -v
+          sudo tshark -q -i lo -f 'tcp port 2049' -w $RUNNER_TEMP/stock.pcap > /dev/null 2>&1 &
+          sleep 3
+          vng --run . --user root --cpus 2 --memory 2G --rwdir /tmp \
+            --qemu-opts="-netdev user,id=n0 -device virtio-net-pci,netdev=n0" \
+            --exec "sh .github/ci/exid-stock-server.sh 0x800" 2>&1 | tee $RUNNER_TEMP/stock-server.log
+          sudo pkill tshark || true; sleep 2
+          sudo tshark -r $RUNNER_TEMP/stock.pcap -Y 'nfs.opcode == 42' -V 2>/dev/null |
+            grep -E 'Opcode: EXCHANGE_ID|Status: NFS4|eia_flags|eir_flags|flags: 0x' | tee $RUNNER_TEMP/stock-exid.txt
+          inval=$(grep -c 'NFS4ERR_INVAL' $RUNNER_TEMP/stock-exid.txt || true)
+          echo "COUNT: EXCHANGE_ID answered NFS4ERR_INVAL by the distribution's nfsd: $inval"
+          grep -q 'PASS: stock server done' $RUNNER_TEMP/stock-server.log
+          ! grep -q 'FAIL:' $RUNNER_TEMP/stock-server.log
+          [ "$inval" -ge 1 ]
+
+      # The server in the VM for clients outside it.  Its port 2049 is the
+      # runner's 12049, which ssh takes into the FreeBSD VMs.
+      - name: Server for the clients outside
+        if: matrix.opt == 'y'
+        run: |
+          sudo systemctl stop nfs-kernel-server || true
+          mkdir -p $RUNNER_TEMP/flags
+          nohup vng --run . --user root --cpus 2 --memory 3G --rwdir $RUNNER_TEMP/flags \
+            --qemu-opts="-netdev user,id=nfs,hostfwd=tcp:127.0.0.1:12049-:2049 -device virtio-net-pci,netdev=nfs" \
+            --exec "NU=$GITHUB_WORKSPACE/.nfsutils/usr sh .github/ci/exid-serve.sh $RUNNER_TEMP/flags" \
+            > $RUNNER_TEMP/serve.log 2>&1 < /dev/null &
+          for i in $(seq 60); do
+            [ -e $RUNNER_TEMP/flags/ready ] && break
+            sleep 5
+          done
+          cat $RUNNER_TEMP/serve.log
+          test -e $RUNNER_TEMP/flags/ready
+
+      - name: The distribution's kernel as client, 4.0 to 4.2
+        if: matrix.opt == 'y'
+        timeout-minutes: 10
+        run: |
+          for v in 4.0 4.1 4.2; do
+            sudo sh .github/ci/exid-linux-client.sh $v 12049 $RUNNER_TEMP/flags 2>&1 |
+              tee $RUNNER_TEMP/linux-client-$v.log || true
+          done
+          ! grep -h 'FAIL:' $RUNNER_TEMP/linux-client-*.log
+
+      - uses: vmactions/freebsd-vm@v1
+        if: matrix.opt == 'y'
+        with:
+          release: '15.0'
+          mem: 2048
+          cpu: 2
+          sync: 'no'
+          copyback: false
+          run: uname -a
+
+      - name: FreeBSD 15.0 as client
+        if: matrix.opt == 'y'
+        timeout-minutes: 10
+        run: |
+          scp -q .github/ci/exid-fbsd-client.sh freebsd:/var/tmp/
+          ssh -f -N -o ExitOnForwardFailure=yes -R 12049:127.0.0.1:12049 freebsd
+          ssh freebsd "sh /var/tmp/exid-fbsd-client.sh fbsd150 12049 old" 2>&1 | tee $RUNNER_TEMP/fbsd150.log
+          : > $RUNNER_TEMP/flags/fbsd150
+          ! grep -q 'FAIL:' $RUNNER_TEMP/fbsd150.log
+          grep -q 'COUNT: fbsd' $RUNNER_TEMP/fbsd150.log
+
+      - uses: vmactions/freebsd-vm@v1
+        if: matrix.opt == 'y'
+        with:
+          release: '15.1'
+          mem: 2048
+          cpu: 2
+          sync: 'no'
+          copyback: false
+          run: uname -a
+
+      - name: FreeBSD 15.1 as client
+        if: matrix.opt == 'y'
+        timeout-minutes: 10
+        run: |
+          scp -q .github/ci/exid-fbsd-client.sh freebsd:/var/tmp/
+          ssh -f -N -o ExitOnForwardFailure=yes -R 12049:127.0.0.1:12049 freebsd
+          ssh freebsd "sh /var/tmp/exid-fbsd-client.sh fbsd151 12049 old" 2>&1 | tee $RUNNER_TEMP/fbsd151.log
+          : > $RUNNER_TEMP/flags/fbsd151
+          ! grep -q 'FAIL:' $RUNNER_TEMP/fbsd151.log
+          grep -q 'COUNT: fbsd' $RUNNER_TEMP/fbsd151.log
+
+      # The FreeBSD tree of the same change, if its kernel has been released.
+      - name: The new FreeBSD kernel as client
+        if: matrix.opt == 'y'
+        continue-on-error: true
+        timeout-minutes: 15
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          if ! gh release view ownerrights-exid1-kernel -R zakinko/freebsd-src > $RUNNER_TEMP/fbsdrel.txt 2>&1; then
+            echo "NOTE: no release ownerrights-exid1-kernel in zakinko/freebsd-src"; cat $RUNNER_TEMP/fbsdrel.txt; exit 0
+          fi
+          cat $RUNNER_TEMP/fbsdrel.txt
+          gh release download ownerrights-exid1-kernel -R zakinko/freebsd-src -D $RUNNER_TEMP/fbk
+          ls -l $RUNNER_TEMP/fbk
+          scp -q $RUNNER_TEMP/fbk/* freebsd:/var/tmp/
+          ssh freebsd 'cd /var/tmp && ls; f=$(ls *.t*z | head -1); mkdir -p /boot/exid && tar -C /boot/exid -xf $f && ls /boot/exid'
+          ssh freebsd 'k=$(find /boot/exid -name kernel -type f | head -1); d=$(dirname $k); echo "kernel=$d"; nextboot -k ../exid/$(basename $(dirname $k)) 2>/dev/null || (rm -rf /boot/kernel.exid && cp -R $d /boot/kernel.exid && nextboot -k kernel.exid); shutdown -r now' || true
+          sleep 60
+          for i in $(seq 30); do ssh -o ConnectTimeout=5 freebsd uname -a && break; sleep 10; done
+          ssh -f -N -o ExitOnForwardFailure=yes -R 12049:127.0.0.1:12049 freebsd
+          ssh freebsd "sysctl vfs.nfs.exchid_extwho; sh /var/tmp/exid-fbsd-client.sh fbsdnew 12049 new 0x800" 2>&1 | tee $RUNNER_TEMP/fbsdnew.log
+          : > $RUNNER_TEMP/flags/fbsdnew
+
+      - name: What the server holds after the clients
+        if: matrix.opt == 'y'
+        run: |
+          : > $RUNNER_TEMP/flags/done
+          for i in $(seq 30); do
+            grep -q 'PASS: served' $RUNNER_TEMP/serve.log && break
+            sleep 5
+          done
+          cat $RUNNER_TEMP/serve.log
+          grep -q 'PASS: served' $RUNNER_TEMP/serve.log
+          ! grep -q 'FAIL:' $RUNNER_TEMP/serve.log
+
       - name: Logs
         if: always()
         uses: actions/upload-artifact@v4
@@ -119,4 +282,5 @@ jobs:
           name: logs-${{ matrix.name }}
           path: |
             ${{ runner.temp }}/*.log
+            ${{ runner.temp }}/*.txt
             ${{ runner.temp }}/pynfs-*.txt

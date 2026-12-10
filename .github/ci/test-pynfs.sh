@@ -21,9 +21,9 @@ opts=rw,sync,no_root_squash,insecure,no_subtree_check
 exportfs -o $opts,fsid=0,crossmnt 127.0.0.1:$B
 exportfs -o $opts,fsid=1 127.0.0.1:$B/srv
 rpc.mountd
-# The suites are to come out the same with the provisional attribute offered.
-x=/sys/module/nfsd/parameters/xdacl
-[ ! -e $x ] || echo 1 > $x
+# The suites are to come out the same with nfsd told the EXCHANGE_ID flag.
+x=/sys/module/nfsd/parameters/exchid_extwho
+[ ! -e $x ] || echo 0x800 > $x
 # A fresh server is in grace for a lease, and pynfs takes the errors as failures.
 echo 10 > /proc/fs/nfsd/nfsv4leasetime
 echo 10 > /proc/fs/nfsd/nfsv4gracetime

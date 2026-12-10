@@ -7,7 +7,7 @@ uname -r
 EXPECT=0
 grep -qx CONFIG_FS_NFS4_ACL_OWNER_RIGHTS=y .config && EXPECT=1
 # These tables are the ones from before the old ports hid the entry: have
-# them carry it, as RFC 8881 would.  test-acl-xdacl.sh has the default.
+# them carry it, as RFC 8881 would.  test-acl-exid.sh has the default.
 s=/proc/sys/fs/nfs4_acl_legacy_extended
 [ ! -e $s ] || echo 1 > $s
 echo "EXPECT=$EXPECT"

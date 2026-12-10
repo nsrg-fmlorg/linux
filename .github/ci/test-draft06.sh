@@ -30,11 +30,11 @@ rpc.mountd
 echo 10 > /proc/fs/nfsd/nfsv4leasetime
 echo 10 > /proc/fs/nfsd/nfsv4gracetime
 P=/sys/module/nfsd/parameters
-echo Y > $P/acl_choice; echo Y > $P/xdacl
+echo Y > $P/acl_choice; echo 0x800 > $P/exchid_extwho
 rpc.nfsd 8
 sleep 15
 O=$B/d6.txt
-(cd .pynfs/nfs4.1 && D6_FS=tmpfs D6_CHOICE=1 D6_XDACL=1 timeout 300 \
+(cd .pynfs/nfs4.1 && D6_FS=tmpfs D6_CHOICE=1 D6_EXTWHO=0x800 timeout 300 \
     ./testserver.py 127.0.0.1:/srv/py --maketree --nocleanup --minorversion=1 \
     D6CH1 D6S1 D6W1) > $O 2>&1
 grep -E '^D6[A-Z0-9]+ ' -A1 $O | grep -v '^--' | paste - - | cut -c1-200

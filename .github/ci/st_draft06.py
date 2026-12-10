@@ -3,7 +3,7 @@
 The server's settings come in the environment:
   D6_FS=zfs|tmpfs   the filesystem exported
   D6_CHOICE=1       nfsd offers ACL_Choice (its number in D6_CHOICE_ATTR)
-  D6_XDACL=1        nfsd offers the xdacl (number 95)
+  D6_EXTWHO=0x800   nfsd knows this EXCHANGE_ID flag; _xsess() sets it
   D6_EXCLACL=1      nfsd's excl_create_acl is on
   D6_DELOLD=1       zfs_acl_delete_old is set
   D6_IDNAME=n@d     a name that is a user and not a group, if idmapd runs
@@ -24,7 +24,8 @@ ENV = os.environ.get
 FS = ENV('D6_FS', 'tmpfs')
 ZFS = FS == 'zfs'
 CHOICE = ENV('D6_CHOICE', '0') == '1'
-XDACL = ENV('D6_XDACL', '0') == '1'
+EXTWHO = int(ENV('D6_EXTWHO', '0'), 0)
+XDACL = EXTWHO != 0
 EXCLACL = ENV('D6_EXCLACL', '0') == '1'
 IDNAME = ENV('D6_IDNAME', '')
 STATEID0 = stateid4(0, b'\0' * 12)
@@ -35,11 +36,17 @@ EVERY = nfsace4(ALLOW, 0, 0x00120081, b'EVERYONE@')
 U2 = b'1111'    # env.cred2
 ACLST_POORFIT, ACLST_NOFIT, ACLST_TOOBIG, ACLFT_TOOBIG = \
     10195, 10196, 10197, 10198
-XDACL_ATTR = 95
+# What a session that set the flag reads and sets everything by.
+XDACL_ATTR = FATTR4_DACL
 
 
 def _sess(t, env):
     return env.c1.new_client_session(env.testname(t))
+
+
+def _xsess(t, env):
+    """A session whose EXCHANGE_ID set the flag: it sees every principal."""
+    return env.c1.new_client_session(env.testname(t) + b'-x', flags=EXTWHO)
 
 
 def _aces(acl):
@@ -417,13 +424,14 @@ def testAuthWho(t, env):
     """
     sess = _sess(t, env)
     fh = _file(t, env, sess)
+    xs = _xsess(t, env) if XDACL else None
     for w in AUTHWHO:
         res = _set(sess, fh, {FATTR4_ACL: [OWNER, nfsace4(ALLOW, 0, 1, w)]})
         _status(t, res, [NFS4ERR_BADOWNER], w.decode())
         if XDACL:
-            res = _set(sess, fh, fattr4_xdacl(nfsacl41(0, [OWNER,
+            res = _set(xs, fh, fattr4_xdacl(nfsacl41(0, [OWNER,
                                     nfsace4(ALLOW, 0, 1, w)])))
-            _status(t, res, [NFS4ERR_BADOWNER], w.decode() + " in the xdacl")
+            _status(t, res, [NFS4ERR_BADOWNER], w.decode() + " in the dacl, new session")
 
 
 def fattr4_xdacl(v):
@@ -449,17 +457,18 @@ CG = b'CREATOR_GROUP@'
 
 
 def testCreatorSet(t, env):
-    """CREATOR_OWNER@ and CREATOR_GROUP@: inherit-only, xdacl only
+    """CREATOR_OWNER@ and CREATOR_GROUP@: inherit-only, new sessions only
 
     FLAGS: draft06
     CODE: D6W3
     """
-    _need(t, ZFS and XDACL, "not ZFS with the xdacl")
-    sess = _sess(t, env)
+    _need(t, ZFS and XDACL, "not ZFS with the flag")
+    sess = _xsess(t, env)
+    old = _sess(t, env)
     dh = _dir(t, env, sess)
     for w in (CO, CG):
-        res = _set(sess, dh, {FATTR4_ACL: [OWNER, nfsace4(ALLOW, 0xb, 3, w)]})
-        _status(t, res, [NFS4ERR_BADOWNER], w.decode() + " in the acl")
+        res = _set(old, dh, {FATTR4_ACL: [OWNER, nfsace4(ALLOW, 0xb, 3, w)]})
+        _status(t, res, [NFS4ERR_BADOWNER], w.decode() + " in an old acl")
         res = _set(sess, dh, fattr4_xdacl(nfsacl41(0, [OWNER,
                                           nfsace4(ALLOW, 3, 3, w)])))
         _status(t, res, [NFS4ERR_INVAL], w.decode() + " in effect (L8018)")
@@ -477,8 +486,8 @@ def testCreatorInherit(t, env):
     FLAGS: draft06
     CODE: D6W4
     """
-    _need(t, ZFS and XDACL, "not ZFS with the xdacl")
-    sess = _sess(t, env)
+    _need(t, ZFS and XDACL, "not ZFS with the flag")
+    sess = _xsess(t, env)
     dh = _dir(t, env, sess)
     check(_set(sess, dh, fattr4_xdacl(nfsacl41(0, [OWNER,
         nfsace4(ALLOW, 3, 0x001200a7, b'EVERYONE@'),
@@ -550,8 +559,8 @@ def testExclusive(t, env):
     FLAGS: draft06
     CODE: D6X1
     """
-    _need(t, ZFS and XDACL, "not ZFS with the xdacl")
-    sess = _sess(t, env)
+    _need(t, ZFS and XDACL, "not ZFS with the flag")
+    sess = _xsess(t, env)
     dh = _dir(t, env, sess)
     # OWNER_RIGHTS@ goes down and takes write_acl from the owner.
     check(_set(sess, dh, fattr4_xdacl(nfsacl41(0, [OWNER,

@@ -1,7 +1,7 @@
 #!/bin/sh
 # Teach pynfs the attribute ACL_Choice of draft-ietf-nfsv4-acls-update-06
 # 5.9.1 at its provisional number (the argument, 94 without one), and add
-# the tests.  Run after xdacl-prep.sh, before pynfs is built.
+# the tests.  Run before pynfs is built.
 set -eu
 N=${1:-94}
 X=.pynfs/nfs4.1/xdrdef/nfs4.x

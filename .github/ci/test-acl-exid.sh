@@ -1,18 +1,22 @@
 #!/bin/sh
-# The old ports and the new one on the tmpfs the CI patch has given NFSv4
-# ACLs: on the server itself, over each NFSv4 minor version and through a
-# re-export, with each setting of the two switches; then what a create with
-# an ACL does in a directory that hands OWNER_RIGHTS@ down.
+# The EXCHANGE_ID flag of a client that knows OWNER_RIGHTS@, on the tmpfs the
+# CI patch has given NFSv4 ACLs: on the server itself, over each NFSv4 minor
+# version and through a re-export, with the flag known to both sides, to one,
+# to neither, and with the export overruling the client.
 set -u
 uname -r
+NU=${NU:-$PWD/.nfsutils}
+PATH=$NU/sbin:$NU/usr/sbin:$PATH
+export PATH
 . .github/ci/ownerrights-lib.sh
-. .github/ci/xdacl-lib.sh
+. .github/ci/exid-lib.sh
 if ! grep -qx CONFIG_FS_NFS4_ACL_OWNER_RIGHTS=y .config; then
 	echo "PASS: nothing to test without the option"; exit 0
 fi
 EXPECT=1
 prep
 [ -x $XT/nfs4_getfacl ] || echo "FAIL: no nfs4-acl-tools with --xdacl in $XT"
+command -v exportfs | grep -q "^$NU" || echo "FAIL: exportfs is not the one that knows extwho="
 
 B=/run/xd
 mkdir -p $B
@@ -27,4 +31,4 @@ EX=srv
 
 nfs_suite
 echo "fails=$fails"
-echo "PASS: the xdacl tables were printed"
+echo "PASS: the exid tables were printed"
