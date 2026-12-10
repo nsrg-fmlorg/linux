@@ -327,9 +327,12 @@ const struct header_ops eth_header_ops ____cacheline_aligned = {
  */
 void ether_setup(struct net_device *dev)
 {
-	dev->header_ops		= &eth_header_ops;
-	dev->type		= ARPHRD_ETHER;
-	dev->hard_header_len 	= ETH_HLEN;
+	/* bonding calls this for a device that is registered and up
+	 * (bond_ether_setup()), and af_packet reads these without locks.
+	 */
+	WRITE_ONCE(dev->header_ops, &eth_header_ops);
+	WRITE_ONCE(dev->type, ARPHRD_ETHER);
+	WRITE_ONCE(dev->hard_header_len, ETH_HLEN);
 	dev->min_header_len	= ETH_HLEN;
 	dev->mtu		= ETH_DATA_LEN;
 	dev->min_mtu		= ETH_MIN_MTU;
