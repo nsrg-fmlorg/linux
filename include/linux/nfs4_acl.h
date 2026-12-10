@@ -94,9 +94,11 @@ static inline bool nfs4_acl_who_is_extended(int whotype)
 }
 
 /*
- * NFS4ACL_XDACL is the dacl with the ACEs of extended principals in it.  It
- * is no attribute of RFC 8881: whoever asks for it by this type knows those
- * principals, and whoever uses the others may not.
+ * NFS4ACL_XDACL is the dacl with the ACEs of extended principals in it, and
+ * NFS4ACL_XACL the acl with them.  Whoever asks by these types knows those
+ * principals, and whoever uses the others may not.  NFS4ACL_XACL has no
+ * xattr name of its own: the server uses it for a client that said it
+ * knows them (RFC 8881 18.35.3 has eia_flags for what a client can do).
  */
 enum nfs4_acl_type {
 	NFS4ACL_NONE = 0,
@@ -104,6 +106,7 @@ enum nfs4_acl_type {
 	NFS4ACL_DACL,
 	NFS4ACL_SACL,
 	NFS4ACL_XDACL,
+	NFS4ACL_XACL,
 };
 
 /*
