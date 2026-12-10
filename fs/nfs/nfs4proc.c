@@ -8124,6 +8124,8 @@ static int __nfs4_set_nfs4_acl(struct dentry *dentry, enum nfs4_acl_type type,
 		case NFS4_ACL_WHO_CREATOR_GROUP: {
 			const char *name = nfs4_acl_extended_name(ace->whotype);
 
+			if (!name)	/* not without the option */
+				break;
 			p = xdr_encode_opaque(p, name, strlen(name));
 			continue;
 		}
