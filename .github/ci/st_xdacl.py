@@ -299,18 +299,18 @@ def testExclThenAcl(t, env):
     res = create_file(sess, env.testname(t), mode=EXCLUSIVE4)
     check(res)
     fh = res.resarray[-1].object
-    # The SETATTR after the EXCLUSIVE4 lets the mode through whatever the
-    # file was created with; the ACL is as at any other time.  With nfsd's
-    # excl_create_acl the ACL goes through too (draft-ietf-nfsv4-acls-update-06
-    # 10.10), and gives the owner write_acl back, so the next one does too.
+    # The owner's first SETATTR after the EXCLUSIVE4 sets the mode whatever
+    # the file was created with; an ACL is as at any other time.  With
+    # nfsd's excl_create_acl that SETATTR sets the ACL too
+    # (draft-ietf-nfsv4-acls-update-06 10.10), which gives the owner
+    # write_acl back, so the next one goes through too.
     if EXCLACL:
         want = [NFS4_OK]
     else:
-        want = [NFS4ERR_PERM, NFS4ERR_ACCESS] if DENIED else [NFS4_OK]
-    check(_set(sess, fh, {FATTR4_ACL: PLAIN}), want, "SETATTR of acl")
-    if not EXCLACL:
         check(_set(sess, fh, {FATTR4_MODE: 0o640}), [NFS4_OK],
               "SETATTR of the mode")
+        want = [NFS4ERR_PERM, NFS4ERR_ACCESS] if DENIED else [NFS4_OK]
+    check(_set(sess, fh, {FATTR4_ACL: PLAIN}), want, "SETATTR of acl")
     if A:
         check(_set(sess, fh, {FATTR4_XDACL: nfsacl41(0, PLAIN)}), want,
               "SETATTR of xdacl")
