@@ -494,17 +494,16 @@ static inline bool exchgid4_extwho_valid(u32 flag)
 #define NFS4_MINOR_VERSION 0
 
 /*
- * xdacl is a struct nfsacl41 (RFC 8881 6.4.3.2) and has no number assigned.
- * The provisional one is configured, and has to come after the last
- * attribute decoded, FATTR4_POSIX_ACCESS_ACL, and fit the third bitmap word.
+ * Where a provisional attribute number may be configured: after the last
+ * attribute decoded, FATTR4_POSIX_ACCESS_ACL, in the third bitmap word.
  */
-#define NFS4_XDACL_ATTR_MIN	93
-#define NFS4_XDACL_ATTR_MAX	95
+#define NFS4_PROV_ATTR_MIN	93
+#define NFS4_PROV_ATTR_MAX	95
 
 /*
  * draft-ietf-nfsv4-acls-update-06 5.9: ACL_Choice, read-only.  The draft's
  * number, 89, is acl_trueform of draft-ietf-nfsv4-posix-acls, so this one is
- * provisional too, and taken from the same range as the xdacl's.
+ * provisional.
  */
 #define NFS4_ACL_CHOICE_ATTR_DEFAULT	94
 
@@ -520,10 +519,10 @@ static inline bool exchgid4_extwho_valid(u32 flag)
 #define NFS4ERR_ACLST_TOOBIG	10197
 #define NFS4ERR_ACLFT_TOOBIG	10198
 
-static inline u32 nfs4_xdacl_attr_word2(unsigned int attr)
+static inline u32 nfs4_prov_attr_word2(unsigned int attr)
 {
 	if (!IS_ENABLED(CONFIG_FS_NFS4_ACL_OWNER_RIGHTS) ||
-	    attr < NFS4_XDACL_ATTR_MIN || attr > NFS4_XDACL_ATTR_MAX)
+	    attr < NFS4_PROV_ATTR_MIN || attr > NFS4_PROV_ATTR_MAX)
 		return 0;
 	return BIT(attr - 64);
 }

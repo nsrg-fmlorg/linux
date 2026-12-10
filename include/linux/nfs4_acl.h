@@ -220,6 +220,18 @@ static inline bool nfs4_acl_has_extended(const struct nfs4_acl *acl)
 {
 	return false;
 }
+
+/* Not called: nothing hides an extended principal without the option. */
+static inline void nfs4_acl_hide_extended(struct nfs4_acl *acl)
+{
+}
+
+static inline struct nfs4_acl *
+nfs4_acl_keep_extended(const struct nfs4_acl *stored,
+		       const struct nfs4_acl *acl)
+{
+	return NULL;
+}
 #endif
 
 #endif /* _LINUX_NFS4_ACL_H */
