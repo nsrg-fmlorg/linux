@@ -578,6 +578,7 @@ struct nfs4_client {
 	struct list_head	cl_sessions;
 	struct nfsd4_clid_slot	cl_cs_slot;	/* create_session slot */
 	u32			cl_exchange_flags;
+	u32			cl_extwho;	/* its EXCHANGE_ID flag, if set */
 	/* number of rpc's in progress over an associated session: */
 	atomic_t		cl_rpc_users;
 	struct nfsdfs_client	cl_nfsdfs;
@@ -932,6 +933,16 @@ int nfsd_handle_dir_event(u32 mask, const struct inode *dir, const void *data,
 
 void put_nfs4_file(struct nfs4_file *fi);
 bool nfsd4_excl_create_setattr(const struct svc_fh *fhp);
+struct svc_export;
+#ifdef CONFIG_FS_NFS4_ACL_OWNER_RIGHTS
+bool nfsd4_extwho(struct svc_rqst *rqstp, const struct svc_export *exp);
+#else
+static inline bool nfsd4_extwho(struct svc_rqst *rqstp,
+				const struct svc_export *exp)
+{
+	return false;
+}
+#endif
 extern void nfs4_put_cpntf_state(struct nfsd_net *nn,
 				 struct nfs4_cpntf_state *cps);
 extern __be32 manage_cpntf_state(struct nfsd_net *nn, stateid_t *st,

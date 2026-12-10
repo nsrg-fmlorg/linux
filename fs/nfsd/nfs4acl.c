@@ -130,7 +130,7 @@ static void _posix_to_nfsv4_one(struct posix_acl *, struct nfs4_acl *,
 
 int
 nfsd4_get_nfs4_acl(struct svc_rqst *rqstp, struct dentry *dentry,
-		struct nfs4_acl **acl)
+		enum nfs4_acl_type type, struct nfs4_acl **acl)
 {
 	struct inode *inode = d_inode(dentry);
 	int error = 0;
@@ -139,7 +139,10 @@ nfsd4_get_nfs4_acl(struct svc_rqst *rqstp, struct dentry *dentry,
 	int size = 0;
 
 	if (IS_NFS4ACL(inode)) {
-		struct nfs4_acl *nacl = vfs_get_nfs4_acl(dentry, NFS4ACL_ACL);
+		/* NFS4ACL_XACL where the filesystem has it; nfsd4_extwho() */
+		struct nfs4_acl *nacl = vfs_get_nfs4_acl(dentry,
+							 IS_NFS4XDACL(inode) ?
+							 type : NFS4ACL_ACL);
 
 		if (IS_ERR(nacl))
 			return PTR_ERR(nacl);
@@ -867,13 +870,26 @@ __be32 nfsd4_acl_seterr(struct dentry *dentry, u32 minorversion,
 	if ((err != -E2BIG && err != -EFBIG && err != -ENOSPC) ||
 	    !nfsd4_get_acl_choice(dentry, minorversion, &choice))
 		return nfserrno(err);
-	lim = type == NFS4ACL_ACL ? &choice.acl :
+	lim = type == NFS4ACL_ACL || type == NFS4ACL_XACL ? &choice.acl :
 	      type == NFS4ACL_SACL ? &choice.sacl : &choice.dacl;
 	if (acl->naces > lim->rout)
 		return cpu_to_be32(NFS4ERR_ACLST_TOOBIG);
 	if (acl->naces > lim->guar)
 		return cpu_to_be32(NFS4ERR_ACLST_POORFIT);
 	return nfserrno(err);
+}
+
+/*
+ * A principal RFC 8881 does not have, in the acl or the dacl of a client that
+ * has not said it knows them, is a who this server does not take there:
+ * RFC 8881 15.1.15.2, draft-ietf-nfsv4-acls-update-06 8.4.3.2.
+ */
+static bool nfsd4_acl_extwho_refused(const struct nfsd_attrs *attr,
+				     enum nfs4_acl_type type,
+				     const struct nfs4_acl *acl)
+{
+	return acl && !attr->na_extwho && nfs4_acl_type_hides_extended(type) &&
+	       nfs4_acl_has_extended(acl);
 }
 
 __be32 nfsd4_acl_to_attr(struct inode *inode, enum nfs_ftype4 type,
@@ -895,7 +911,8 @@ __be32 nfsd4_acl_to_attr(struct inode *inode, enum nfs_ftype4 type,
 		 */
 		for (i = 0; i < acl->naces; i++)
 			acl->aces[i].flag &= ~NFS4_ACE_INHERITED_ACE;
-		if (nfsd4_acl_names_nobody(inode, acl))
+		if (nfsd4_acl_names_nobody(inode, acl) ||
+		    nfsd4_acl_extwho_refused(attr, NFS4ACL_ACL, acl))
 			return nfserr_badowner;
 		attr->na_acl = acl;
 		return nfs_ok;
@@ -938,7 +955,8 @@ __be32 nfsd4_acl41_to_attr(struct inode *inode, struct nfs4_acl *dacl,
 	__be32 status = nfs_ok;
 
 	if (nfsd4_acl_names_nobody(inode, dacl) ||
-	    nfsd4_acl_names_nobody(inode, sacl))
+	    nfsd4_acl_names_nobody(inode, sacl) ||
+	    nfsd4_acl_extwho_refused(attr, NFS4ACL_DACL, dacl))
 		return nfserr_badowner;
 
 	if (dacl)

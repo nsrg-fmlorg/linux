@@ -728,11 +728,13 @@ nfsd_setattr(struct svc_rqst *rqstp, struct svc_fh *fhp,
 			attr->na_paclerr = -EINVAL;
 	}
 	if (attr->na_acl)
-		attr->na_paclerr = nfsd_set_nfs4_acl(dentry, NFS4ACL_ACL,
+		attr->na_paclerr = nfsd_set_nfs4_acl(dentry,
+				nfsd_attrs_acl_type(inode, attr, NFS4ACL_ACL),
 						     attr->na_acl,
 						     attr->na_acl_at_create);
 	if (attr->na_dacl)
-		attr->na_daclerr = nfsd_set_nfs4_acl(dentry, NFS4ACL_DACL,
+		attr->na_daclerr = nfsd_set_nfs4_acl(dentry,
+				nfsd_attrs_acl_type(inode, attr, NFS4ACL_DACL),
 						     attr->na_dacl,
 						     attr->na_acl_at_create);
 	if (attr->na_sacl)
