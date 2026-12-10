@@ -3926,11 +3926,8 @@ static int _nfs4_server_capabilities(struct nfs_server *server, struct nfs_fh *f
 	if (minorversion > 1)
 		bitmask[2] |= FATTR4_WORD2_OPEN_ARGUMENTS;
 	/* Not an NFSv4.0 attribute; the number is the one set at mount. */
-	server->xdacl_word2 = minorversion ?
-		nfs4_xdacl_attr_word2(nfs4_xdacl_attr) : 0;
 	server->acl_choice_word2 = minorversion ?
-		nfs4_xdacl_attr_word2(nfs4_acl_choice_attr) &
-		~server->xdacl_word2 : 0;
+		nfs4_prov_attr_word2(nfs4_acl_choice_attr) : 0;
 
 	status = nfs4_call_sync(server->client, server, &msg, &args.seq_args, &res.seq_res, 0);
 	if (status == 0) {
@@ -3950,14 +3947,12 @@ static int _nfs4_server_capabilities(struct nfs_server *server, struct nfs_fh *f
 			break;
 		case 1:
 			res.attr_bitmask[2] &= FATTR4_WORD2_NFS41_MASK |
-					       server->xdacl_word2 |
 					       server->acl_choice_word2;
 			bitmask[2] = FATTR4_WORD2_SUPPATTR_EXCLCREAT &
 				     res.attr_bitmask[2];
 			break;
 		case 2:
 			res.attr_bitmask[2] &= FATTR4_WORD2_NFS42_MASK |
-					       server->xdacl_word2 |
 					       server->acl_choice_word2;
 			bitmask[2] = (FATTR4_WORD2_SUPPATTR_EXCLCREAT |
 				      FATTR4_WORD2_OPEN_ARGUMENTS) &
@@ -5991,6 +5986,28 @@ int nfs4_proc_commit(struct file *dst, __u64 offset, __u32 count, struct nfs_com
 	return status;
 }
 
+/*
+ * Whether the server shows this client every principal in the acl and the
+ * dacl: it answered the flag of our EXCHANGE_ID (nfs4_run_exchange_id()).
+ */
+static bool nfs4_server_extwho(const struct nfs_server *server)
+{
+	return test_bit(NFS_CS_EXTWHO, &server->nfs_client->cl_flags);
+}
+
+/* The attribute an ACL type is carried in: the X types only differ here. */
+static enum nfs4_acl_type nfs4_acl_wire_type(enum nfs4_acl_type type)
+{
+	switch (type) {
+	case NFS4ACL_XACL:
+		return NFS4ACL_ACL;
+	case NFS4ACL_XDACL:
+		return NFS4ACL_DACL;
+	default:
+		return type;
+	}
+}
+
 static bool nfs4_server_supports_acls(const struct nfs_server *server,
 				      enum nfs4_acl_type type)
 {
@@ -6001,8 +6018,12 @@ static bool nfs4_server_supports_acls(const struct nfs_server *server,
 		return server->attr_bitmask[1] & FATTR4_WORD1_DACL;
 	case NFS4ACL_SACL:
 		return server->attr_bitmask[1] & FATTR4_WORD1_SACL;
+	case NFS4ACL_XACL:
+		return nfs4_server_extwho(server) &&
+		       (server->attr_bitmask[0] & FATTR4_WORD0_ACL);
 	case NFS4ACL_XDACL:
-		return server->attr_bitmask[2] & server->xdacl_word2;
+		return nfs4_server_extwho(server) &&
+		       (server->attr_bitmask[1] & FATTR4_WORD1_DACL);
 	}
 }
 
@@ -6127,8 +6148,8 @@ out:
  * the server, this time with the input buf of the required size.
  */
 /*
- * @word2 is the bit of an attribute in the third bitmap word that comes as
- * the xdacl does, or 0 for the ACL of @type.
+ * @word2 is the bit of an attribute of a provisional number in the third
+ * bitmap word, ACL_Choice, or 0 for the ACL of @type.
  */
 static ssize_t __nfs4_get_acl_uncached(struct inode *inode, void *buf,
 				       size_t buflen, enum nfs4_acl_type type,
@@ -6137,13 +6158,13 @@ static ssize_t __nfs4_get_acl_uncached(struct inode *inode, void *buf,
 	struct page **pages;
 	struct nfs_getaclargs args = {
 		.fh = NFS_FH(inode),
-		.acl_type = word2 ? NFS4ACL_XDACL : type,
-		.xdacl_word2 = word2 ?: NFS_SERVER(inode)->xdacl_word2,
+		.acl_type = word2 ? NFS4ACL_NONE : nfs4_acl_wire_type(type),
+		.word2 = word2,
 		.acl_len = buflen,
 	};
 	struct nfs_getaclres res = {
 		.acl_type = args.acl_type,
-		.xdacl_word2 = args.xdacl_word2,
+		.word2 = args.word2,
 		.acl_len = buflen,
 	};
 	struct rpc_message msg = {
@@ -6262,8 +6283,7 @@ static int __nfs4_proc_set_acl(struct inode *inode, const void *buf,
 	struct page *pages[NFS4ACL_MAXPAGES];
 	struct nfs_setaclargs arg = {
 		.fh = NFS_FH(inode),
-		.acl_type = type,
-		.xdacl_word2 = server->xdacl_word2,
+		.acl_type = nfs4_acl_wire_type(type),
 		.acl_len = buflen,
 		.acl_pages = pages,
 	};
@@ -7917,8 +7937,8 @@ static int nfs4_acl_decode_ace(const struct nfs_server *server,
 		ace->whotype = NFS4_ACL_WHO_GROUP;
 	else if (len == 9 && !memcmp(who, "EVERYONE@", 9))
 		ace->whotype = NFS4_ACL_WHO_EVERYONE;
-	else if (nfs4_acl_who_is_owner_rights(who, len))
-		ace->whotype = NFS4_ACL_WHO_OWNER_RIGHTS;
+	else if (nfs4_acl_extended_whotype(who, len) != NFS4_ACL_WHO_NAMED)
+		ace->whotype = nfs4_acl_extended_whotype(who, len);
 	else {
 		ace->whotype = NFS4_ACL_WHO_NAMED;
 		if (ace->flag & NFS4_ACE_IDENTIFIER_GROUP)
@@ -7956,7 +7976,7 @@ static struct nfs4_acl *nfs4_acl_decode(const struct nfs_server *server,
 	u32 i, naces, flag = 0;
 	int ret;
 
-	if (type != NFS4ACL_ACL) {
+	if (nfs4_acl_wire_type(type) != NFS4ACL_ACL) {
 		if (end == p)
 			return ERR_PTR(-EIO);
 		flag = be32_to_cpup(p++);
@@ -8013,12 +8033,50 @@ static struct nfs4_acl *nfs4_get_nfs4_acl(const struct mnt_idmap *idmap,
 	acl = len < 0 ? ERR_PTR(len) :
 		nfs4_acl_decode(NFS_SERVER(inode), buf, len, type);
 	kvfree(buf);
+	/*
+	 * The server shows us every principal; a caller by the acl or dacl
+	 * type, nfsd for a client of its own, may not know them.
+	 */
+	if (!IS_ERR(acl) && nfs4_server_extwho(NFS_SERVER(inode)) &&
+	    nfs4_acl_type_hides_extended(type))
+		nfs4_acl_hide_extended(acl);
 	return acl;
 }
 
+static int __nfs4_set_nfs4_acl(struct dentry *dentry, enum nfs4_acl_type type,
+			       const struct nfs4_acl *acl);
+
+/*
+ * A caller by the acl or dacl type, on a connection where the server shows
+ * every principal, leaves the ones it was not shown where they are, as a
+ * local filesystem does (nfs4_acl_keep_extended()).
+ */
 static int nfs4_set_nfs4_acl(const struct mnt_idmap *idmap,
 			     struct dentry *dentry, enum nfs4_acl_type type,
 			     const struct nfs4_acl *acl)
+{
+	enum nfs4_acl_type xtype = type == NFS4ACL_ACL ? NFS4ACL_XACL :
+				   NFS4ACL_XDACL;
+	struct nfs4_acl *stored, *kept;
+	int ret;
+
+	if (!nfs4_server_extwho(NFS_SERVER(d_inode(dentry))) ||
+	    !nfs4_acl_type_hides_extended(type))
+		return __nfs4_set_nfs4_acl(dentry, type, acl);
+	stored = nfs4_get_nfs4_acl(idmap, dentry, xtype);
+	if (IS_ERR(stored))
+		return PTR_ERR(stored);
+	kept = nfs4_acl_keep_extended(stored, acl);
+	kfree(stored);
+	if (!kept)
+		return -ENOMEM;
+	ret = __nfs4_set_nfs4_acl(dentry, xtype, kept);
+	kfree(kept);
+	return ret;
+}
+
+static int __nfs4_set_nfs4_acl(struct dentry *dentry, enum nfs4_acl_type type,
+			       const struct nfs4_acl *acl)
 {
 	struct inode *inode = d_inode(dentry);
 	const struct nfs_server *server = NFS_SERVER(inode);
@@ -8039,7 +8097,7 @@ static int nfs4_set_nfs4_acl(const struct mnt_idmap *idmap,
 	if (!buf)
 		return -ENOMEM;
 	p = buf;
-	if (type != NFS4ACL_ACL)
+	if (nfs4_acl_wire_type(type) != NFS4ACL_ACL)
 		*p++ = cpu_to_be32(acl->flag);
 	*p++ = cpu_to_be32(acl->naces);
 	for (i = 0; i < acl->naces; i++) {
@@ -8062,9 +8120,13 @@ static int nfs4_set_nfs4_acl(const struct mnt_idmap *idmap,
 			p = xdr_encode_opaque(p, ace->who_str, ace->who_strlen);
 			continue;
 		case NFS4_ACL_WHO_OWNER_RIGHTS:
-			p = xdr_encode_opaque(p, NFS4_ACL_OWNER_RIGHTS_NAME,
-					      sizeof(NFS4_ACL_OWNER_RIGHTS_NAME) - 1);
+		case NFS4_ACL_WHO_CREATOR_OWNER:
+		case NFS4_ACL_WHO_CREATOR_GROUP: {
+			const char *name = nfs4_acl_extended_name(ace->whotype);
+
+			p = xdr_encode_opaque(p, name, strlen(name));
 			continue;
+		}
 		}
 		if (ace->flag & NFS4_ACE_IDENTIFIER_GROUP)
 			ret = nfs_map_gid_to_group(server, ace->who_gid, name,
@@ -8147,6 +8209,10 @@ static bool nfs4_xattr_list_nfs4_sacl(struct dentry *dentry)
 	return nfs4_server_supports_acls(NFS_SB(dentry->d_sb), NFS4ACL_SACL);
 }
 
+/*
+ * system.nfs4_xdacl is the dacl where the server shows every principal, as
+ * it is on a local filesystem.  Elsewhere the server has no such view.
+ */
 static int nfs4_xattr_set_nfs4_xdacl(const struct xattr_handler *handler,
 				     const struct mnt_idmap *idmap,
 				     struct dentry *unused, struct inode *inode,
@@ -9087,6 +9153,12 @@ nfs4_run_exchange_id(struct nfs_client *clp, const struct cred *cred,
 #endif
 	if (test_bit(NFS_CS_PNFS, &clp->cl_flags))
 		calldata->args.flags |= EXCHGID4_FLAG_USE_PNFS_DS;
+	/*
+	 * We know the ACL principals RFC 8881 does not have: the flag of
+	 * nfs4_exchid_extwho says so, unless this server has refused it.
+	 */
+	if (!test_bit(NFS_CS_NO_EXTWHO, &clp->cl_flags))
+		calldata->args.flags |= nfs4_exchid_extwho;
 	msg.rpc_argp = &calldata->args;
 	msg.rpc_resp = &calldata->res;
 	task_setup_data.callback_data = calldata;
@@ -9118,18 +9190,38 @@ static int _nfs4_proc_exchange_id(struct nfs_client *clp, const struct cred *cre
 	struct nfs41_exchange_id_args *argp;
 	struct nfs41_exchange_id_res *resp;
 	unsigned long now = jiffies;
+	u32 extwho;
 	int status;
 
+again:
 	task = nfs4_run_exchange_id(clp, cred, sp4_how, NULL);
 	if (IS_ERR(task))
 		return PTR_ERR(task);
 
 	argp = task->tk_msg.rpc_argp;
 	resp = task->tk_msg.rpc_resp;
+	extwho = argp->flags & ~EXCHGID4_FLAG_ASSIGNED;
 	status = task->tk_status;
+	/*
+	 * A server that does not know the flag refuses the bit (RFC 8881
+	 * 18.35.3), and that is all RFC 8178 4.4.3 lets us conclude: ask
+	 * again without it, and do not ask this server again.
+	 */
+	if (status == -NFS4ERR_INVAL && extwho) {
+		set_bit(NFS_CS_NO_EXTWHO, &clp->cl_flags);
+		trace_nfs4_exchange_id(clp, status);
+		rpc_put_task(task);
+		goto again;
+	}
 	if (status  != 0)
 		goto out;
 
+	/* 18.35.3: it need not answer with the bit; if it does, it shows all */
+	if (resp->flags & extwho)
+		set_bit(NFS_CS_EXTWHO, &clp->cl_flags);
+	else
+		clear_bit(NFS_CS_EXTWHO, &clp->cl_flags);
+	resp->flags &= ~extwho;
 	status = nfs4_check_cl_exchange_flags(resp->flags,
 			clp->cl_mvops->minor_version);
 	if (status  != 0)

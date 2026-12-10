@@ -85,7 +85,7 @@ u32 nfsd4_acl_choice_word2(u32 minorversion)
 {
 	if (!minorversion || !READ_ONCE(nfsd4_acl_choice))
 		return 0;
-	return nfs4_xdacl_attr_word2(READ_ONCE(nfsd4_acl_choice_attr));
+	return nfs4_prov_attr_word2(READ_ONCE(nfsd4_acl_choice_attr));
 }
 #endif
 

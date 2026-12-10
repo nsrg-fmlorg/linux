@@ -1695,7 +1695,7 @@ encode_restorefh(struct xdr_stream *xdr, struct compound_hdr *hdr)
 }
 
 /* Returns the number of words to send. */
-static size_t nfs4_acltype_to_bitmap(enum nfs4_acl_type type, u32 xdacl_word2,
+static size_t nfs4_acltype_to_bitmap(enum nfs4_acl_type type, u32 word2,
 				     __u32 bitmap[3])
 {
 	bitmap[0] = 0;
@@ -1711,8 +1711,8 @@ static size_t nfs4_acltype_to_bitmap(enum nfs4_acl_type type, u32 xdacl_word2,
 	case NFS4ACL_SACL:
 		bitmap[1] = FATTR4_WORD1_SACL;
 		break;
-	case NFS4ACL_XDACL:
-		bitmap[2] = xdacl_word2;
+	case NFS4ACL_NONE:	/* an attribute of a provisional number */
+		bitmap[2] = word2;
 		return 3;
 	}
 	return 2;
@@ -1723,8 +1723,7 @@ static void encode_setacl(struct xdr_stream *xdr,
 			  struct compound_hdr *hdr)
 {
 	__u32 bitmap[3];
-	size_t len = nfs4_acltype_to_bitmap(arg->acl_type, arg->xdacl_word2,
-					    bitmap);
+	size_t len = nfs4_acltype_to_bitmap(arg->acl_type, 0, bitmap);
 
 	encode_op_hdr(xdr, OP_SETATTR, decode_setacl_maxsz, hdr);
 	encode_nfs4_stateid(xdr, &zero_stateid);
@@ -2662,7 +2661,7 @@ static void nfs4_xdr_enc_getacl(struct rpc_rqst *req, struct xdr_stream *xdr,
 	};
 	__u32 nfs4_acl_bitmap[3];
 	uint32_t replen;
-	size_t len = nfs4_acltype_to_bitmap(args->acl_type, args->xdacl_word2,
+	size_t len = nfs4_acltype_to_bitmap(args->acl_type, args->word2,
 					    nfs4_acl_bitmap);
 
 	encode_compound_hdr(xdr, req, &hdr);
@@ -5564,11 +5563,11 @@ static int decode_getacl(struct xdr_stream *xdr, struct rpc_rqst *req,
 		if (!(bitmap[1] & FATTR4_WORD1_SACL))
 			return -EOPNOTSUPP;
 		break;
-	case NFS4ACL_XDACL:
+	case NFS4ACL_NONE:
 		if (unlikely(bitmap[0] || bitmap[1] ||
-			     bitmap[2] & (res->xdacl_word2 - 1U)))
+			     bitmap[2] & (res->word2 - 1U)))
 			return -EIO;
-		if (!(bitmap[2] & res->xdacl_word2))
+		if (!(bitmap[2] & res->word2))
 			return -EOPNOTSUPP;
 	}
 
