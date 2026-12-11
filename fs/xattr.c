@@ -2145,44 +2145,98 @@ void nfs4_acl_hide_extended(struct nfs4_acl *acl)
 }
 EXPORT_SYMBOL(nfs4_acl_hide_extended);
 
+/* Whether two entries are the same, the INHERITED flag aside (RFC 8881
+ * 6.2.1.4.1: the acl attribute does not carry it). */
+static bool nfs4_ace_same(const struct nfs4_ace *a, const struct nfs4_ace *b)
+{
+	if (a->type != b->type || a->access_mask != b->access_mask ||
+	    ((a->flag ^ b->flag) & ~NFS4_ACE_INHERITED_ACE) ||
+	    a->whotype != b->whotype)
+		return false;
+	switch (a->whotype) {
+	case NFS4_ACL_WHO_NAMED:
+		if (a->flag & NFS4_ACE_IDENTIFIER_GROUP)
+			return gid_eq(a->who_gid, b->who_gid);
+		return uid_eq(a->who_uid, b->who_uid);
+	case NFS4_ACL_WHO_STRING:
+		return a->who_strlen == b->who_strlen &&
+		       !memcmp(a->who_str, b->who_str, a->who_strlen);
+	}
+	return true;
+}
+
 /**
  * nfs4_acl_keep_extended - put back what the writer was not shown
  * @stored: the whole ACL the inode has now
  * @acl: the ACL to set, which came by a type that hides them
  *
- * An entry of an extended principal stays behind as many of the other
- * entries as it was behind in @stored, or at the end if @acl has fewer.
- * That is by count and not by content, so writing back what was read gives
- * @stored again, and nothing is inferred from what the caller changed.
+ * An entry of an extended principal that stood before all the others in
+ * @stored goes before all of @acl, and one that stood after all of them
+ * goes after all of @acl.  Either way it is evaluated against the others
+ * as it was.  One that stood between them has no such place: what @acl
+ * changed decides where it would land, so where it is an ALLOW or DENY
+ * that grants or denies anything, @acl is refused unless it is what the
+ * writer was shown.  Written back as read, @stored is set again.
  *
- * Return: the ACL to store, from kmalloc(), or NULL.  A who_str in it is the
- * one in @acl.
+ * Return: the ACL to store, from kmalloc(), ERR_PTR(-EACCES) for the
+ * refusal, or ERR_PTR(-ENOMEM).  A who_str in it is the one in @acl.
  */
 struct nfs4_acl *nfs4_acl_keep_extended(const struct nfs4_acl *stored,
 					const struct nfs4_acl *acl)
 {
+	u32 i, j = 0, n = 0, shown = 0, seen = 0, ext = 0;
+	bool same, mid = false;
 	struct nfs4_acl *new;
-	u32 i, j = 0, n = 0;
 
 	for (i = 0; i < stored->naces; i++)
 		if (nfs4_acl_who_is_extended(stored->aces[i].whotype))
-			n++;
-	new = kmalloc(struct_size(new, aces, size_add(acl->naces, n)),
-		      GFP_KERNEL);
-	if (!new)
-		return NULL;
-	new->flag = acl->flag;
-	n = 0;
+			ext++;
+	shown = stored->naces - ext;
+	same = acl->naces == shown;
 	for (i = 0; i < stored->naces; i++) {
-		if (nfs4_acl_who_is_extended(stored->aces[i].whotype)) {
-			new->aces[n++] = stored->aces[i];
+		const struct nfs4_ace *e = &stored->aces[i];
+
+		if (!nfs4_acl_who_is_extended(e->whotype)) {
+			if (same && !nfs4_ace_same(e, &acl->aces[seen]))
+				same = false;
+			seen++;
 			continue;
 		}
-		if (j < acl->naces)
-			new->aces[n++] = acl->aces[j++];
+		if (seen != 0 && seen != shown &&
+		    e->type <= NFS4_ACE_ACCESS_DENIED_ACE_TYPE && e->access_mask)
+			mid = true;
+	}
+	if (mid && !same)
+		return ERR_PTR(-EACCES);
+
+	new = kmalloc(struct_size(new, aces, size_add(acl->naces, ext)),
+		      GFP_KERNEL);
+	if (!new)
+		return ERR_PTR(-ENOMEM);
+	new->flag = acl->flag;
+	seen = 0;
+	for (i = 0; i < stored->naces; i++) {
+		const struct nfs4_ace *e = &stored->aces[i];
+
+		if (!nfs4_acl_who_is_extended(e->whotype)) {
+			seen++;
+			if (j < acl->naces)
+				new->aces[n++] = acl->aces[j++];
+			continue;
+		}
+		/* After all of the others: after all of @acl, below. */
+		if (seen == shown && shown != 0)
+			continue;
+		new->aces[n++] = *e;
 	}
 	while (j < acl->naces)
 		new->aces[n++] = acl->aces[j++];
+	for (i = 0, seen = 0; i < stored->naces; i++) {
+		if (!nfs4_acl_who_is_extended(stored->aces[i].whotype))
+			seen++;
+		else if (seen == shown && shown != 0)
+			new->aces[n++] = stored->aces[i];
+	}
 	new->naces = n;
 	return new;
 }
