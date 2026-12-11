@@ -30,7 +30,7 @@ NFSCLIENT='*' nfsd_up $B $S 1
 for c in linux4.0 linux4.1 linux4.2 fbsd150 fbsd151 fbsdnew; do
 	mkdir -m 777 $S/$c
 	for f in f1 f2 f3 f4; do
-		echo a > $S/$c/$f; $XS -s "$(shape mid)" $S/$c/$f
+		echo a > $S/$c/$f; $XS -s "$(shape first)" $S/$c/$f
 	done
 done
 : > $F/ready

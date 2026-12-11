@@ -463,8 +463,8 @@ static int shmem_set_nfs4_acl(const struct mnt_idmap *idmap,
 
 		if (stored)
 			kept = nfs4_acl_keep_extended(stored, acl);
-		if (stored && !kept)
-			return -ENOMEM;
+		if (IS_ERR(kept))
+			return PTR_ERR(kept);
 		new = shmem_acl_dup(kept ?: acl);
 		kfree(kept);
 	} else

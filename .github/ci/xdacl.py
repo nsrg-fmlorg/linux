@@ -4,7 +4,8 @@ keep BEFORE NOW AFTER: BEFORE is the whole ACL before an old client wrote,
 NOW what the old port shows after, AFTER the whole ACL after; each a file of
 nfs4_getfacl lines.  Prints "same" if AFTER is NOW with every hidden entry
 of BEFORE put in front of entry number min(k, len(NOW)), k being how many
-shown entries stood in front of it in BEFORE.
+shown entries stood in front of it in BEFORE, or at the end where it
+stood after all of them.
 """
 import sys
 
@@ -15,11 +16,13 @@ def hidden(ace):
     return ace.split(':')[2] == 'OWNER_RIGHTS@'
 
 def keep(before, now):
+    # decisions 2026-12-11 (b): one after all the others goes after all.
+    shown = len([a for a in before if not hidden(a)])
     slots = [[] for _ in range(len(now) + 1)]
     k = 0
     for ace in before:
         if hidden(ace):
-            slots[min(k, len(now))].append(ace)
+            slots[len(now) if k == shown and shown else min(k, len(now))].append(ace)
         else:
             k += 1
     out = []

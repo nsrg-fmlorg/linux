@@ -92,7 +92,7 @@ jobs:
 
       - name: nfs-utils that knows extwho=
         run: |
-          git clone -q -b extwho-exid1 https://github.com/zakinko/nfs-utils .nfsutils-src
+          git clone -q -b extwho-exid1-264 https://github.com/zakinko/nfs-utils .nfsutils-src
           cd .nfsutils-src
           git log -1 --format='%H %s'
           ./autogen.sh >/dev/null 2>&1

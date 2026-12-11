@@ -24,6 +24,9 @@ old() { nfs4_getfacl "$1" 2>/dev/null | grep -v '^#'; }
 # from master have, and know nothing of the principal either.
 oldd() { $XT/nfs4_getfacl --dacl "$1" 2>/dev/null | grep -v '^#'; }
 count() { grep -c "$OR" || true; }
+# The xdacl's value without its flag word: a write by the acl sets
+# ACL_PROTECTED on ZFS (draft-ietf-nfsv4-acls-update 8.2.3).
+noflag() { [ "${FS:-tmpfs}" = zfs ] && echo "${1#0x????????}" || echo "$1"; }
 
 A1="A::OWNER@:$FULL"; A2="A:g:3000:$GRP"; A3='A::EVERYONE@:rtncy'
 E1="A::$OR:c"
@@ -59,23 +62,42 @@ oldport() {
 	want "the old port shows the others" "$(old $c | grep -c .)" 3
 	old $c > $W/t.txt; nfs4_setfacl -S $W/t.txt $c; R=$?
 	want "text read and written back" $R 0
-	want "text copy back changes nothing" "$(raw $s)" "$R0"
+	want "text copy back changes nothing" "$(noflag $(raw $s))" "$(noflag $R0)"
 	reset
 	val=$(getfattr -e hex -n system.nfs4_acl $c 2>/dev/null | sed -n 's/^system.nfs4_acl=//p')
 	setfattr -n system.nfs4_acl -v "$val" $c; R=$?
 	want "raw value read and written back" $R 0
-	want "raw copy back changes nothing" "$(raw $s)" "$R0"
-	reset; nfs4_setfacl -a A::2003:r $c; R=$?
-	want "an entry added in front" $R 0; kept "added in front" $s $c $W/before.txt
-	reset; nfs4_setfacl -a A::2003:r 3 $c; R=$?
-	want "an entry added third" $R 0; kept "added third" $s $c $W/before.txt
-	reset; nfs4_setfacl -x 1 $c; R=$?
-	want "the first entry removed" $R 0; kept "first removed" $s $c $W/before.txt
-	reset; nfs4_setfacl -s A::EVERYONE@:r $c; R=$?
-	want "replaced by one entry" $R 0; kept "replaced" $s $c $W/before.txt
-	reset; setfattr -n system.nfs4_acl -v 0x00000000 $c; R=$?
-	want "an empty ACL written" $R 0; kept "emptied" $s $c $W/before.txt
-	want "emptied: the entry is all there is" "$(full $s | grep -c .)" "$(count < $W/before.txt)"
+	want "raw copy back changes nothing" "$(noflag $(raw $s))" "$(noflag $R0)"
+	# decisions 2026-12-11 (b): an entry between the others refuses a
+	# change; one at the head or the tail stays there.
+	case $shp in mid|two) between=1 ;; *) between=0 ;; esac
+	changed() { # description, rc
+		if [ $between = 1 ]; then
+			want "$1: refused" "$(nz $2)" refused
+			want "$1: the ACL is as it was" "$(noflag $(raw $s))" "$(noflag $R0)"
+		else
+			want "$1" $2 0; kept "$1" $s $c $W/before.txt
+		fi
+	}
+	reset; nfs4_setfacl -a A::2003:r $c 2>/dev/null; changed "an entry added in front" $?
+	reset; nfs4_setfacl -a A::2003:r 3 $c 2>/dev/null; changed "an entry added third" $?
+	reset; nfs4_setfacl -x 1 $c 2>/dev/null; changed "the first entry removed" $?
+	reset; nfs4_setfacl -s A::EVERYONE@:r $c 2>/dev/null; changed "replaced by one entry" $?
+	reset; setfattr -n system.nfs4_acl -v 0x00000000 $c 2>/dev/null; R=$?
+	if [ $between = 1 ]; then
+		want "an empty ACL: refused" "$(nz $R)" refused
+	else
+		want "an empty ACL written" $R 0
+		[ "${FS:-tmpfs}" = zfs ] || kept "emptied" $s $c $W/before.txt
+	fi
+	if [ $between = 1 ]; then
+		want "emptied: the ACL is as it was" "$(noflag $(raw $s))" "$(noflag $R0)"
+	elif [ "${FS:-tmpfs}" = zfs ]; then
+		# draft-ietf-nfsv4-acls-update-06 5.2: the mode's ACEs, and it.
+		want "emptied: the mode's ACEs are there" "$(full $s | grep -c EVERYONE@)" 1
+	else
+		want "emptied: the entry is all there is" "$(full $s | grep -c .)" "$(count < $W/before.txt)"
+	fi
 	reset; nfs4_setfacl -a "$E1" $c 2>$W/err.txt; R=$?
 	echo "  $(head -1 $W/err.txt)"
 	want "the old port refuses the principal" "$(nz $R)" refused
@@ -93,10 +115,10 @@ olddacl() {
 	setfattr -n system.nfs4_dacl -v "$val" $c; R=$?
 	want "dacl read and written back" $R 0
 	want "dacl copy back changes nothing" "$(raw $s)" "$R0"
-	$XT/nfs4_setfacl --dacl -a A::2003:r $c; R=$?
-	want "an entry added by the dacl" $R 0
-	oldd $c > $W/now.txt; full $s > $W/after.txt
-	want "dacl add: kept in place" "$(python3 $XPY keep $W/before.txt $W/now.txt $W/after.txt)" same
+	$XT/nfs4_setfacl --dacl -a A::2003:r $c 2>/dev/null; R=$?
+	# The entry stands between the others: decisions 2026-12-11 (b).
+	want "an entry added by the dacl: refused" "$(nz $R)" refused
+	want "dacl add: the ACL is as it was" "$(raw $s)" "$R0"
 	$XT/nfs4_setfacl --dacl -a "$E1" $c 2>/dev/null; R=$?
 	want "the dacl refuses the principal" "$(nz $R)" refused
 }
@@ -133,7 +155,7 @@ newport() {
 	val=$(getfattr -e hex -n system.nfs4_acl $c 2>/dev/null | sed -n 's/^system.nfs4_acl=//p')
 	setfattr -n system.nfs4_acl -v "$val" $c; R=$?
 	want "raw value read and written back" $R 0
-	want "raw copy back changes nothing" "$(raw $s)" "$R0"
+	want "raw copy back changes nothing" "$(noflag $(raw $s))" "$(noflag $R0)"
 	nfs4_setfacl -s "$(shape last)" $c; R=$?
 	want "the ACL set with it last" $R 0
 	want "is stored with it last" "$(full $s | sed -n 4p | count)" 1
