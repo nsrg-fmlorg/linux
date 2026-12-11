@@ -25,6 +25,13 @@ echo 2 > /sys/module/kernel/parameters/shmem_nfs4acl
 mount -t tmpfs -o mode=0777 tmpfs $B/srv
 echo 0 > /sys/module/kernel/parameters/shmem_nfs4acl
 S=$B/srv
+# The runner reaches port 2049 through qemu's user network.
+for n in $(ls /sys/class/net | grep -v '^lo$'); do
+	ip link set $n up
+	ip addr add 10.0.2.15/24 dev $n
+done
+ip route add default via 10.0.2.2
+ip -br addr
 echo $FLAG > /sys/module/nfsd/parameters/exchid_extwho
 NFSCLIENT='*' nfsd_up $B $S 1
 for c in linux4.0 linux4.1 linux4.2 fbsd150 fbsd151 fbsdnew; do
