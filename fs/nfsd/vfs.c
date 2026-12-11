@@ -514,6 +514,46 @@ static int nfsd_set_nfs4_acl(struct dentry *dentry, enum nfs4_acl_type type,
 }
 
 /*
+ * A client that does not know the extended principals was shown the acl or
+ * the dacl without them.  Where it sets one, the entries it was not shown go
+ * back at the head or the tail, where they stood, and a change around one
+ * that stood between the others is refused (nfs4_acl_keep_extended()), so
+ * that its write does not change silently who may do what.  N leaves it to
+ * the filesystem's own keeping for the old types, by count (decided
+ * 2026-12-11; N is how it was before).
+ */
+static bool nfsd_keep_hidden = true;
+module_param_named(keep_hidden_in_place, nfsd_keep_hidden, bool, 0644);
+MODULE_PARM_DESC(keep_hidden_in_place,
+		 "An old NFSv4 client's ACL keeps hidden entries at the head or tail, or is refused. Default: Y");
+
+static int nfsd_set_old_nfs4_acl(struct dentry *dentry, struct nfsd_attrs *attr,
+				 enum nfs4_acl_type type, struct nfs4_acl *acl)
+{
+	struct inode *inode = d_inode(dentry);
+	enum nfs4_acl_type x = type == NFS4ACL_ACL ? NFS4ACL_XACL :
+			       NFS4ACL_XDACL;
+	struct nfs4_acl *stored, *kept;
+	int err;
+
+	if (attr->na_extwho || !IS_NFS4XDACL(inode) ||
+	    !nfs4_acl_type_hides_extended(type) || !READ_ONCE(nfsd_keep_hidden))
+		return nfsd_set_nfs4_acl(dentry,
+					 nfsd_attrs_acl_type(inode, attr, type),
+					 acl, attr->na_acl_at_create);
+	stored = vfs_get_nfs4_acl(dentry, x);
+	if (IS_ERR(stored))
+		return PTR_ERR(stored);
+	kept = nfs4_acl_keep_extended(stored, acl, true);
+	kfree(stored);
+	if (IS_ERR(kept))
+		return PTR_ERR(kept);
+	err = nfsd_set_nfs4_acl(dentry, x, kept, attr->na_acl_at_create);
+	kfree(kept);
+	return err;
+}
+
+/*
  * mode_set_masked (RFC 8881 6.2.5) sets the bits of the mask and leaves the
  * others, which are read here under the inode lock.
  */
@@ -728,15 +768,13 @@ nfsd_setattr(struct svc_rqst *rqstp, struct svc_fh *fhp,
 			attr->na_paclerr = -EINVAL;
 	}
 	if (attr->na_acl)
-		attr->na_paclerr = nfsd_set_nfs4_acl(dentry,
-				nfsd_attrs_acl_type(inode, attr, NFS4ACL_ACL),
-						     attr->na_acl,
-						     attr->na_acl_at_create);
+		attr->na_paclerr = nfsd_set_old_nfs4_acl(dentry, attr,
+							 NFS4ACL_ACL,
+							 attr->na_acl);
 	if (attr->na_dacl)
-		attr->na_daclerr = nfsd_set_nfs4_acl(dentry,
-				nfsd_attrs_acl_type(inode, attr, NFS4ACL_DACL),
-						     attr->na_dacl,
-						     attr->na_acl_at_create);
+		attr->na_daclerr = nfsd_set_old_nfs4_acl(dentry, attr,
+							 NFS4ACL_DACL,
+							 attr->na_dacl);
 	if (attr->na_sacl)
 		attr->na_saclerr = nfsd_set_nfs4_acl(dentry, NFS4ACL_SACL,
 						     attr->na_sacl,
