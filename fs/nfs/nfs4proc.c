@@ -8068,8 +8068,8 @@ static int nfs4_set_nfs4_acl(const struct mnt_idmap *idmap,
 		return PTR_ERR(stored);
 	kept = nfs4_acl_keep_extended(stored, acl);
 	kfree(stored);
-	if (!kept)
-		return -ENOMEM;
+	if (IS_ERR(kept))
+		return PTR_ERR(kept);
 	ret = __nfs4_set_nfs4_acl(dentry, xtype, kept);
 	kfree(kept);
 	return ret;

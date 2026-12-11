@@ -7,6 +7,7 @@
 #define _LINUX_NFS4_ACL_H
 
 #include <linux/array_size.h>
+#include <linux/err.h>
 #include <linux/kconfig.h>
 #include <linux/string.h>
 #include <linux/types.h>
@@ -230,7 +231,7 @@ static inline struct nfs4_acl *
 nfs4_acl_keep_extended(const struct nfs4_acl *stored,
 		       const struct nfs4_acl *acl)
 {
-	return NULL;
+	return ERR_PTR(-EOPNOTSUPP);
 }
 #endif
 
