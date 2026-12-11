@@ -835,6 +835,10 @@ int xfrm_output(struct sock *sk, struct sk_buff *skb)
 		if (err)
 			goto error;
 	}
+	/* The transformed packet is not what the note describes. */
+	err = skb_checksum_redo(skb);
+	if (err)
+		goto error;
 
 out:
 	return xfrm_output2(net, sk, skb);

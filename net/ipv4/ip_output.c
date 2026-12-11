@@ -778,6 +778,10 @@ int ip_do_fragment(struct net *net, struct sock *sk, struct sk_buff *skb,
 		if (err)
 			goto fail;
 	}
+	/* The fragments are not what the note describes. */
+	err = skb_checksum_redo(skb);
+	if (err)
+		goto fail;
 
 	/*
 	 *	Point into the IP datagram header.
