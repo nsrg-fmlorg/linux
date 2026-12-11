@@ -945,6 +945,10 @@ int ip6_fragment(struct net *net, struct sock *sk, struct sk_buff *skb,
 	if (skb->ip_summed == CHECKSUM_PARTIAL &&
 	    (err = skb_checksum_help(skb)))
 		goto fail;
+	/* The fragments are not what the note describes. */
+	err = skb_checksum_redo(skb);
+	if (err)
+		goto fail;
 
 	prevhdr = skb_network_header(skb) + nexthdr_offset;
 	hroom = LL_RESERVED_SPACE(rt->dst.dev);

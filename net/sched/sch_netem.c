@@ -535,13 +535,16 @@ static int netem_enqueue(struct sk_buff *skb, struct Qdisc *sch,
 			goto finish_segs;
 		}
 		if (skb_linearize(skb) ||
-		    (skb->ip_summed == CHECKSUM_PARTIAL && skb_checksum_help(skb))) {
+		    (skb->ip_summed == CHECKSUM_PARTIAL && skb_checksum_help(skb)) ||
+		    skb_checksum_redo(skb)) {
 			WRITE_ONCE(q->allocation_errors, q->allocation_errors + 1);
 			qdisc_drop(skb, sch, to_free);
 			skb = NULL;
 			goto finish_segs;
 		}
 
+		/* The bit that is flipped next is to reach the receiver. */
+		skb_csum_redo_forget(skb);
 		if (skb->len) {
 			u32 offset = get_random_u32_below(skb->len);
 			skb->data[offset] ^= 1 << get_random_u32_below(8);
