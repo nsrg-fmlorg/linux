@@ -210,7 +210,7 @@ bool nfs4_acl_type_hides_extended(enum nfs4_acl_type type);
 bool nfs4_acl_has_extended(const struct nfs4_acl *acl);
 void nfs4_acl_hide_extended(struct nfs4_acl *acl);
 struct nfs4_acl *nfs4_acl_keep_extended(const struct nfs4_acl *stored,
-					const struct nfs4_acl *acl);
+					const struct nfs4_acl *acl, bool nfs);
 #else
 static inline bool nfs4_acl_type_hides_extended(enum nfs4_acl_type type)
 {
@@ -229,7 +229,7 @@ static inline void nfs4_acl_hide_extended(struct nfs4_acl *acl)
 
 static inline struct nfs4_acl *
 nfs4_acl_keep_extended(const struct nfs4_acl *stored,
-		       const struct nfs4_acl *acl)
+		       const struct nfs4_acl *acl, bool nfs)
 {
 	return ERR_PTR(-EOPNOTSUPP);
 }
