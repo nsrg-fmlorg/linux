@@ -240,28 +240,24 @@ jobs:
           ! grep -q 'FAIL:' $RUNNER_TEMP/fbsd151.log
           grep -q 'COUNT: fbsd' $RUNNER_TEMP/fbsd151.log
 
-      # The FreeBSD tree of the same change, if its kernel has been released.
+      # The FreeBSD tree of the same change: its release, booted in the
+      # 15.1 VM as the NetBSD CI does (exid-freebsd-new-host.sh there).
       - name: The new FreeBSD kernel as client
         if: matrix.opt == 'y'
-        continue-on-error: true
-        timeout-minutes: 15
-        env:
-          GH_TOKEN: ${{ github.token }}
+        timeout-minutes: 20
         run: |
-          if ! gh release view ownerrights-exid1-kernel -R zakinko/freebsd-src > $RUNNER_TEMP/fbsdrel.txt 2>&1; then
-            echo "NOTE: no release ownerrights-exid1-kernel in zakinko/freebsd-src"; cat $RUNNER_TEMP/fbsdrel.txt; exit 0
-          fi
-          cat $RUNNER_TEMP/fbsdrel.txt
-          gh release download ownerrights-exid1-kernel -R zakinko/freebsd-src -D $RUNNER_TEMP/fbk
-          ls -l $RUNNER_TEMP/fbk
-          scp -q $RUNNER_TEMP/fbk/* freebsd:/var/tmp/
-          ssh freebsd 'cd /var/tmp && ls; f=$(ls *.t*z | head -1); mkdir -p /boot/exid && tar -C /boot/exid -xf $f && ls /boot/exid'
-          ssh freebsd 'k=$(find /boot/exid -name kernel -type f | head -1); d=$(dirname $k); echo "kernel=$d"; nextboot -k ../exid/$(basename $(dirname $k)) 2>/dev/null || (rm -rf /boot/kernel.exid && cp -R $d /boot/kernel.exid && nextboot -k kernel.exid); shutdown -r now' || true
+          curl -sSfL -o $RUNNER_TEMP/built.tar.zst \
+            https://github.com/zakinko/freebsd-src/releases/download/ownerrights-exid1-kernel/built.tar.zst
+          scp -q $RUNNER_TEMP/built.tar.zst .github/ci/exid-fbsd-client.sh freebsd:/var/tmp/
+          ssh freebsd 'tar -C / -xf /var/tmp/built.tar.zst && nextboot -k kernel.or && (shutdown -r now >/dev/null 2>&1 &)'
           sleep 60
-          for i in $(seq 30); do ssh -o ConnectTimeout=5 freebsd uname -a && break; sleep 10; done
+          i=0; until ssh -o ConnectTimeout=5 freebsd true 2>/dev/null || [ $i -ge 40 ]; do sleep 10; i=$((i + 1)); done
+          ssh freebsd 'uname -a; sysctl vfs.nfs.exchid_extwho'
           ssh -f -N -o ExitOnForwardFailure=yes -R 12051:127.0.0.1:12049 freebsd
-          ssh freebsd "sysctl vfs.nfs.exchid_extwho; sh /var/tmp/exid-fbsd-client.sh fbsdnew 12051 new 0x800" 2>&1 | tee $RUNNER_TEMP/fbsdnew.log
+          ssh freebsd "sh /var/tmp/exid-fbsd-client.sh fbsdnew 12051 new 0x800" 2>&1 | tee $RUNNER_TEMP/fbsdnew.log
           : > $RUNNER_TEMP/flags/fbsdnew
+          ! grep -q 'FAIL:' $RUNNER_TEMP/fbsdnew.log
+          grep -q 'COUNT: fbsd fbsdnew fails=0' $RUNNER_TEMP/fbsdnew.log
 
       - name: What the server holds after the clients
         if: matrix.opt == 'y'

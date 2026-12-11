@@ -9,7 +9,12 @@ uname -a
 fails=0
 want() { if [ "$2" = "$3" ]; then echo "PASS: fbsd $D: $1"; else echo "FAIL: fbsd $D: $1 (got $2, want $3)"; fails=$((fails+1)); fi; }
 sysctl vfs.nfs.enable_uidtostring=1
-[ $KIND = new ] && sysctl vfs.nfs.exchid_extwho=$FLAG
+if [ $KIND = new ]; then
+	# The kernel and the tools of the work, from its release.
+	export LD_LIBRARY_PATH=/var/tmp/or/lib
+	PATH=/var/tmp/or/bin:$PATH
+	sysctl vfs.nfs.exchid_extwho=$FLAG
+fi
 m=/mnt/x; mkdir -p $m
 mount -t nfs -o nfsv4,minorversion=1,port=$PORT,tcp 127.0.0.1:/srv $m || { echo "FAIL: mount"; exit 1; }
 d=$m/$D
