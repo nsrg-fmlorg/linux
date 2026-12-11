@@ -2210,8 +2210,14 @@ static bool nfs4_ace_same(const struct nfs4_ace *a, const struct nfs4_ace *b)
  * nfs4_acl_keep_extended - put back what the writer was not shown
  * @stored: the whole ACL the inode has now
  * @acl: the ACL to set, which came by a type that hides them
+ * @nfs: the writer is an NFS client that does not know the principals
  *
- * An entry of an extended principal that stood before all the others in
+ * Without @nfs an entry of an extended principal stays behind as many of
+ * the other entries as it was behind in @stored, or at the end if @acl has
+ * fewer: by count and not by content, so nothing is inferred from what the
+ * caller changed.  That is what a local caller of the old types gets.
+ *
+ * With @nfs an entry of an extended principal that stood before all the others in
  * @stored goes before all of @acl, and one that stood after all of them
  * goes after all of @acl.  Either way it is evaluated against the others
  * as it was.  One that stood between them has no such place: what @acl
@@ -2219,11 +2225,13 @@ static bool nfs4_ace_same(const struct nfs4_ace *a, const struct nfs4_ace *b)
  * that grants or denies anything, @acl is refused unless it is what the
  * writer was shown.  Written back as read, @stored is set again.
  *
+ * Either way, written back as read, @stored is set again.
+ *
  * Return: the ACL to store, from kmalloc(), ERR_PTR(-EACCES) for the
  * refusal, or ERR_PTR(-ENOMEM).  A who_str in it is the one in @acl.
  */
 struct nfs4_acl *nfs4_acl_keep_extended(const struct nfs4_acl *stored,
-					const struct nfs4_acl *acl)
+					const struct nfs4_acl *acl, bool nfs)
 {
 	u32 i, j = 0, n = 0, shown = 0, seen = 0, ext = 0;
 	bool same, mid = false;
@@ -2247,7 +2255,7 @@ struct nfs4_acl *nfs4_acl_keep_extended(const struct nfs4_acl *stored,
 		    e->type <= NFS4_ACE_ACCESS_DENIED_ACE_TYPE && e->access_mask)
 			mid = true;
 	}
-	if (mid && !same)
+	if (nfs && mid && !same)
 		return ERR_PTR(-EACCES);
 
 	new = kmalloc(struct_size(new, aces, size_add(acl->naces, ext)),
@@ -2266,7 +2274,7 @@ struct nfs4_acl *nfs4_acl_keep_extended(const struct nfs4_acl *stored,
 			continue;
 		}
 		/* After all of the others: after all of @acl, below. */
-		if (seen == shown && shown != 0)
+		if (nfs && seen == shown && shown != 0)
 			continue;
 		new->aces[n++] = *e;
 	}
@@ -2275,7 +2283,7 @@ struct nfs4_acl *nfs4_acl_keep_extended(const struct nfs4_acl *stored,
 	for (i = 0, seen = 0; i < stored->naces; i++) {
 		if (!nfs4_acl_who_is_extended(stored->aces[i].whotype))
 			seen++;
-		else if (seen == shown && shown != 0)
+		else if (nfs && seen == shown && shown != 0)
 			new->aces[n++] = stored->aces[i];
 	}
 	new->naces = n;

@@ -8066,7 +8066,7 @@ static int nfs4_set_nfs4_acl(const struct mnt_idmap *idmap,
 	stored = nfs4_get_nfs4_acl(idmap, dentry, xtype);
 	if (IS_ERR(stored))
 		return PTR_ERR(stored);
-	kept = nfs4_acl_keep_extended(stored, acl);
+	kept = nfs4_acl_keep_extended(stored, acl, false);
 	kfree(stored);
 	if (IS_ERR(kept))
 		return PTR_ERR(kept);
