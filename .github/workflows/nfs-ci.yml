@@ -233,8 +233,9 @@ jobs:
         timeout-minutes: 10
         run: |
           scp -q .github/ci/exid-fbsd-client.sh freebsd:/var/tmp/
-          ssh -f -N -o ExitOnForwardFailure=yes -R 12049:127.0.0.1:12049 freebsd
-          ssh freebsd "sh /var/tmp/exid-fbsd-client.sh fbsd151 12049 old" 2>&1 | tee $RUNNER_TEMP/fbsd151.log
+          # Another port: the tunnel into 15.0 may still hold 12049 here.
+          ssh -f -N -o ExitOnForwardFailure=yes -R 12050:127.0.0.1:12049 freebsd
+          ssh freebsd "sh /var/tmp/exid-fbsd-client.sh fbsd151 12050 old" 2>&1 | tee $RUNNER_TEMP/fbsd151.log
           : > $RUNNER_TEMP/flags/fbsd151
           ! grep -q 'FAIL:' $RUNNER_TEMP/fbsd151.log
           grep -q 'COUNT: fbsd' $RUNNER_TEMP/fbsd151.log
@@ -258,8 +259,8 @@ jobs:
           ssh freebsd 'k=$(find /boot/exid -name kernel -type f | head -1); d=$(dirname $k); echo "kernel=$d"; nextboot -k ../exid/$(basename $(dirname $k)) 2>/dev/null || (rm -rf /boot/kernel.exid && cp -R $d /boot/kernel.exid && nextboot -k kernel.exid); shutdown -r now' || true
           sleep 60
           for i in $(seq 30); do ssh -o ConnectTimeout=5 freebsd uname -a && break; sleep 10; done
-          ssh -f -N -o ExitOnForwardFailure=yes -R 12049:127.0.0.1:12049 freebsd
-          ssh freebsd "sysctl vfs.nfs.exchid_extwho; sh /var/tmp/exid-fbsd-client.sh fbsdnew 12049 new 0x800" 2>&1 | tee $RUNNER_TEMP/fbsdnew.log
+          ssh -f -N -o ExitOnForwardFailure=yes -R 12051:127.0.0.1:12049 freebsd
+          ssh freebsd "sysctl vfs.nfs.exchid_extwho; sh /var/tmp/exid-fbsd-client.sh fbsdnew 12051 new 0x800" 2>&1 | tee $RUNNER_TEMP/fbsdnew.log
           : > $RUNNER_TEMP/flags/fbsdnew
 
       - name: What the server holds after the clients
