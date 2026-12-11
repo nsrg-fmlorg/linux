@@ -7,7 +7,7 @@ of BEFORE put in front of entry number min(k, len(NOW)), k being how many
 shown entries stood in front of it in BEFORE, or at the end where it
 stood after all of them.
 """
-import sys
+import os, sys
 
 def lines(path):
     return [l.strip() for l in open(path) if l.strip() and l[0] != '#']
@@ -22,7 +22,8 @@ def keep(before, now):
     k = 0
     for ace in before:
         if hidden(ace):
-            slots[len(now) if k == shown and shown else min(k, len(now))].append(ace)
+            tail = k == shown and shown and os.environ.get('XO_LOCAL') != '1'
+            slots[len(now) if tail else min(k, len(now))].append(ace)
         else:
             k += 1
     out = []

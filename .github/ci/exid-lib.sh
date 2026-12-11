@@ -45,7 +45,9 @@ shape() {
 kept() {
 	old "$3" > $W/now.txt; full "$2" > $W/after.txt
 	want "$1: nothing of it is shown" "$(count < $W/now.txt)" 0
-	want "$1: kept in place" "$(python3 $XPY keep "$4" $W/now.txt $W/after.txt)" same
+	# A local write keeps by count; nfsd's rule is for NFS clients.
+	lk=0; [ "$2" != "$3" ] || lk=1
+	want "$1: kept in place" "$(XO_LOCAL=$lk python3 $XPY keep "$4" $W/now.txt $W/after.txt)" same
 }
 
 # oldport <label> <server dir> <view dir> <shape>: every way an old client
@@ -118,9 +120,16 @@ olddacl() {
 	want "dacl read and written back" $R 0
 	want "dacl copy back changes nothing" "$(raw $s)" "$R0"
 	$XT/nfs4_setfacl --dacl -a A::2003:r $c 2>/dev/null; R=$?
-	# The entry stands between the others: decisions 2026-12-11 (b).
-	want "an entry added by the dacl: refused" "$(nz $R)" refused
-	want "dacl add: the ACL is as it was" "$(raw $s)" "$R0"
+	if [ "$2" = "$3" ]; then
+		# Local: kept by count.
+		want "an entry added by the dacl" $R 0
+		oldd $c > $W/now.txt; full $s > $W/after.txt
+		want "dacl add: kept in place" "$(XO_LOCAL=1 python3 $XPY keep $W/before.txt $W/now.txt $W/after.txt)" same
+	else
+		# The entry stands between the others: decisions 2026-12-11 (b).
+		want "an entry added by the dacl: refused" "$(nz $R)" refused
+		want "dacl add: the ACL is as it was" "$(raw $s)" "$R0"
+	fi
 	$XT/nfs4_setfacl --dacl -a "$E1" $c 2>/dev/null; R=$?
 	want "the dacl refuses the principal" "$(nz $R)" refused
 }
