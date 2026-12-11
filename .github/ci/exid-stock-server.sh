@@ -41,7 +41,8 @@ for v in 4.1 4.2 4.0; do
 	fi
 done
 grep nfs4_exchange_id $T/trace | sed 's/^ *//' | cut -c1-200 | head -10
-inval=$(grep nfs4_exchange_id $T/trace | grep -c 'NFS4ERR_INVAL')
+# NFS4ERR_INVAL is 22, which the event prints as EINVAL.
+inval=$(grep nfs4_exchange_id $T/trace | grep -c 'error=-22 ')
 echo "COUNT: EXCHANGE_ID refused with NFS4ERR_INVAL, as the client recorded: $inval"
 [ "$inval" -ge 1 ] && want "the flag was refused and sent again without" 1 1 || want "the flag was refused and sent again without" 0 1
 echo "fails=$fails"

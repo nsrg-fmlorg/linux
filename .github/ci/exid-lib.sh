@@ -274,8 +274,11 @@ mounts() {	# [options of the re-export]
 		echo "FAIL: mount of the re-export"
 }
 umounts() {
-	umount $B/up; exportfs -u 127.0.0.1:$B/lo
-	umount $B/lo $B/m4.0 $B/m4.1 $B/m4.2
+	umount $B/up; exportfs -u 127.0.0.1:$B/lo; exportfs -f
+	# nfsd lets go of the re-exported mount a moment after.
+	for i in 1 2 3 4 5 6 7 8 9 10; do umount $B/lo 2>/dev/null && break; sleep 2; done
+	mountpoint -q $B/lo && echo "FAIL: $B/lo stays mounted"
+	umount $B/m4.0 $B/m4.1 $B/m4.2
 }
 
 # pynfs <directory of the export> <minor version>, with EX_* in the
