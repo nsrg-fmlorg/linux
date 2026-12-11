@@ -71,6 +71,8 @@ oldport() {
 	# decisions 2026-12-11 (b): an entry between the others refuses a
 	# change; one at the head or the tail stays there.
 	case $shp in mid|two) between=1 ;; *) between=0 ;; esac
+	# Only an NFS client's write; a local one keeps by count.
+	[ "$2" != "$3" ] || between=0
 	changed() { # description, rc
 		if [ $between = 1 ]; then
 			want "$1: refused" "$(nz $2)" refused
