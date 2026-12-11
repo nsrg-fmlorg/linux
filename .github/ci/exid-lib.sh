@@ -148,7 +148,12 @@ newport() {
 	rm -f $s; echo a > $s; $XS -s "$(shape mid)" $s; R0=$(raw $s)
 	want "the acl shows it" "$(old $c | count)" 1
 	want "where it is" "$(old $c | sed -n 2p | count)" 1
-	if [ $DACL != 0 ]; then
+	# The dacl is not in NFSv4.0, and system.nfs4_xdacl is the client's
+	# view only where it set the flag; extwho=new shows all to the others.
+	xview=$DACL
+	[ "${CLIF:-0}" != 0 ] || xview=0
+	case $3 in *m4.0*) xview=0 ;; esac
+	if [ $xview != 0 ]; then
 		want "the dacl shows it" "$(oldd $c | count)" 1
 		want "system.nfs4_xdacl shows it" "$($XG $c | count)" 1
 	fi
@@ -167,7 +172,7 @@ newport() {
 	nfs4_setfacl -a "$E1" 2 $c; R=$?
 	want "the entry added second" $R 0
 	want "it is where it was put" "$(full $s | sed -n 2p | count)" 1
-	if [ $DACL != 0 ]; then
+	if [ $xview != 0 ]; then
 		$XS -s "$(shape first)" $c; R=$?
 		want "set by system.nfs4_xdacl" $R 0
 		want "first" "$(full $s | sed -n 1p | count)" 1
@@ -269,7 +274,7 @@ pynfs() {
 	d=$1; mv=$2; shift 2
 	mkdir -p $S/$d; chmod 777 $S/$d
 	(cd .pynfs/nfs4.1 && EX_DACL=$DACL EX_FLAG=$FLAG timeout 300 ./testserver.py \
-	    127.0.0.1:/$EX/$d --nocleanup --minorversion=$mv "$@" exid) > $W/pynfs.txt 2>&1
+	    127.0.0.1:/$EX/$d --maketree --nocleanup --minorversion=$mv "$@" exid) > $W/pynfs.txt 2>&1
 	grep -E '^EX[0-9]+ ' -A1 $W/pynfs.txt | grep -v '^--' | paste - - | cut -c1-170 |
 	    sed "s/^/  $LABEL v4.$mv: /"
 	n=$(grep -c ': PASS$' $W/pynfs.txt); x=$(grep -Ec ': FAILURE$' $W/pynfs.txt)
