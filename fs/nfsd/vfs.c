@@ -569,7 +569,7 @@ static int nfsd_set_old_nfs4_acl(struct dentry *dentry, struct nfsd_attrs *attr,
 	struct inode *inode = d_inode(dentry);
 	enum nfs4_acl_type x = type == NFS4ACL_ACL ? NFS4ACL_XACL :
 			       NFS4ACL_XDACL;
-	struct nfs4_acl *stored, *kept;
+	struct nfs4_acl *stored, *kept, *shown = NULL;
 	int err;
 
 	if (attr->na_extwho || !IS_NFS4XDACL(inode) ||
@@ -580,12 +580,39 @@ static int nfsd_set_old_nfs4_acl(struct dentry *dentry, struct nfsd_attrs *attr,
 	stored = vfs_get_nfs4_acl(&nop_mnt_idmap, dentry, x);
 	if (IS_ERR(stored))
 		return PTR_ERR(stored);
+	/*
+	 * An empty ACL is no ACL (draft-ietf-nfsv4-acls-update-06 5.2): the
+	 * filesystem makes the entries of the mode, and those are what the
+	 * hidden entries go around.
+	 */
+	if (acl->naces == 0) {
+		kept = nfs4_acl_keep_extended(stored, acl, true);
+		err = PTR_ERR_OR_ZERO(kept);
+		if (err)
+			goto out;
+		kfree(kept);
+		err = nfsd_set_nfs4_acl(dentry, type, acl,
+					attr->na_acl_at_create);
+		if (err)
+			goto out;
+		shown = vfs_get_nfs4_acl(&nop_mnt_idmap, dentry, type);
+		err = PTR_ERR_OR_ZERO(shown);
+		if (err) {
+			shown = NULL;
+			goto out;
+		}
+		acl = shown;
+	}
 	kept = nfs4_acl_keep_extended(stored, acl, true);
+	err = PTR_ERR_OR_ZERO(kept);
+	if (!err) {
+		err = nfsd_set_nfs4_acl(dentry, x, kept,
+					attr->na_acl_at_create);
+		kfree(kept);
+	}
+out:
+	kfree(shown);
 	kfree(stored);
-	if (IS_ERR(kept))
-		return PTR_ERR(kept);
-	err = nfsd_set_nfs4_acl(dentry, x, kept, attr->na_acl_at_create);
-	kfree(kept);
 	return err;
 }
 
