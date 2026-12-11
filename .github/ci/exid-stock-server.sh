@@ -18,6 +18,11 @@ ip link set $dev up
 ip addr add 10.0.2.15/24 dev $dev
 ip route add default via 10.0.2.2
 echo "$1" > /sys/module/nfs/parameters/exchid_extwho
+# The client's own record of each EXCHANGE_ID: the refusal of the flag,
+# then the one without it.
+T=/sys/kernel/tracing
+[ -d $T/events ] || T=/sys/kernel/debug/tracing
+echo 1 > $T/events/nfs4/nfs4_exchange_id/enable 2>/dev/null || echo "NOTE: no trace event"
 echo "client flag: $(cat /sys/module/nfs/parameters/exchid_extwho)"
 for v in 4.1 4.2 4.0; do
 	m=/run/st$v; mkdir -p $m
@@ -35,5 +40,9 @@ for v in 4.1 4.2 4.0; do
 		want "v$v mounted" 1 0
 	fi
 done
+grep nfs4_exchange_id $T/trace | sed 's/^ *//' | cut -c1-200 | head -10
+inval=$(grep nfs4_exchange_id $T/trace | grep -c 'NFS4ERR_INVAL')
+echo "COUNT: EXCHANGE_ID refused with NFS4ERR_INVAL, as the client recorded: $inval"
+[ "$inval" -ge 1 ] && want "the flag was refused and sent again without" 1 1 || want "the flag was refused and sent again without" 0 1
 echo "fails=$fails"
 echo "PASS: stock server done"
