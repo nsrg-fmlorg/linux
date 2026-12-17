@@ -1,0 +1,62 @@
+#!/bin/sh
+# NFSv4.2 re-export, AUTH_SYS.  The re-exporting client sends ids as numbers
+# (NFS_CAP_UIDGID_NOMAP) until the server refuses one with NFS4ERR_BADOWNER;
+# then it must turn the idmapper back on and send the names, for an ACL it
+# encodes as for an owner.  nfsd refuses numbers once idmapping is enabled.
+set -u
+uname -r
+
+B=/run/nfsbo
+mkdir -p $B
+mount -t tmpfs tmpfs $B
+mkdir $B/srv $B/a $B/b
+mount -t tmpfs -o mode=0777 tmpfs $B/srv
+: > $B/srv/g
+chmod 0640 $B/srv/g
+
+mount -t tmpfs tmpfs /var/lib/nfs
+mkdir -p /var/lib/nfs/rpc_pipefs /var/lib/nfs/v4recovery
+touch /var/lib/nfs/etab /var/lib/nfs/rmtab
+mount -t rpc_pipefs sunrpc /var/lib/nfs/rpc_pipefs
+mount -t nfsd nfsd /proc/fs/nfsd
+echo N > /sys/module/nfsd/parameters/nfs4_disable_idmapping
+cat /sys/module/nfsd/parameters/nfs4_disable_idmapping
+cat /sys/module/nfs/parameters/nfs4_disable_idmapping
+# One domain for nfsd, rpc.idmapd and the client's nfsidmap.
+printf '[General]\nDomain = ci.invalid\n' > /run/idmapd.conf
+mount --bind /run/idmapd.conf /etc/idmapd.conf || echo "no /etc/idmapd.conf"
+rpc.idmapd || echo "rpc.idmapd failed to start"
+ls /etc/request-key.d/ 2>&1
+rpcbind -w 2>/dev/null || true
+opts=rw,sync,no_root_squash,no_subtree_check
+exportfs -o $opts,fsid=0,crossmnt 127.0.0.1:$B
+exportfs -o $opts,fsid=1 127.0.0.1:$B/srv
+rpc.mountd
+rpc.nfsd 4
+mount -t nfs -o vers=4.2,nolock,sec=sys 127.0.0.1:/srv $B/a || { echo "FAIL: mount a"; exit 1; }
+exportfs -o $opts,fsid=2 127.0.0.1:$B/a
+mount -t nfs -o vers=4.2,nolock,sec=sys 127.0.0.1:/a $B/b || { echo "FAIL: mount b"; exit 1; }
+
+# daemon is uid 1 in every Debian-derived passwd.
+nfsidmap -d 2>/dev/null
+ls -l $B/a/g $B/b/g
+dmesg -c > /dev/null
+nfs4_setfacl -a A::daemon@ci.invalid:r $B/b/g
+rc=$?
+echo "rc=$rc"
+dmesg | grep -i 'idmapper'
+getfacl -n $B/srv/g
+if getfacl -n $B/srv/g | grep -q '^user:1:r'; then
+	echo "PASS: the ACE set through the re-export reached the server"
+else
+	echo "FAIL: the ACE set through the re-export did not reach the server"
+fi
+if dmesg | grep -q 'Reenabling the idmapper'; then
+	echo "PASS: BADOWNER turned the idmapper back on"
+else
+	echo "FAIL: BADOWNER did not turn the idmapper back on"
+fi
+
+exportfs -u 127.0.0.1:$B/a
+umount $B/b
+umount $B/a
