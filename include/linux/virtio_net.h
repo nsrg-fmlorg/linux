@@ -2,6 +2,7 @@
 #ifndef _LINUX_VIRTIO_NET_H
 #define _LINUX_VIRTIO_NET_H
 
+#include <linux/if_tunnel.h>
 #include <linux/if_vlan.h>
 #include <linux/ip.h>
 #include <linux/ipv6.h>
@@ -273,17 +274,13 @@ virtio_net_l4_start(struct sk_buff *skb, unsigned int nhoff, __be16 proto,
 	return false;
 }
 
-/* Does checksum metadata match a known TCP or UDP header? */
+/* Does checksum metadata match the TCP or UDP header that
+ * virtio_net_l4_start() found at @thoff?
+ */
 static inline bool
-virtio_net_csum_partial_ok_at_offset(struct sk_buff *skb, u8 hdr_gso_type,
-				     unsigned int nhoff, __be16 proto)
+virtio_net_csum_partial_ok_l4(struct sk_buff *skb, u8 hdr_gso_type,
+			      __be16 proto, unsigned int thoff, int ip_proto)
 {
-	unsigned int thoff;
-	int ip_proto;
-
-	if (!virtio_net_l4_start(skb, nhoff, proto, &thoff, &ip_proto))
-		return false;
-
 	if (skb_checksum_start_offset(skb) != thoff)
 		return false;
 
@@ -321,6 +318,21 @@ virtio_net_csum_partial_ok_at_offset(struct sk_buff *skb, u8 hdr_gso_type,
 	}
 }
 
+/* Does checksum metadata match a known TCP or UDP header? */
+static inline bool
+virtio_net_csum_partial_ok_at_offset(struct sk_buff *skb, u8 hdr_gso_type,
+				     unsigned int nhoff, __be16 proto)
+{
+	unsigned int thoff;
+	int ip_proto;
+
+	if (!virtio_net_l4_start(skb, nhoff, proto, &thoff, &ip_proto))
+		return false;
+
+	return virtio_net_csum_partial_ok_l4(skb, hdr_gso_type, proto, thoff,
+					     ip_proto);
+}
+
 /* Skip an inner Ethernet header and its VLAN tags at *@off. */
 static inline bool virtio_net_skip_teb(struct sk_buff *skb, unsigned int *off,
 				       __be16 *proto)
@@ -344,19 +356,32 @@ static inline bool virtio_net_skip_teb(struct sk_buff *skb, unsigned int *off,
 	return true;
 }
 
+/* How many encapsulations deep the inner headers are followed.  The
+ * stack itself goes no deeper: GRO takes one UDP tunnel (encap_mark in
+ * udp_gro_receive()), and the GENEVE GRO hint describes the one tunnel
+ * nested in it (struct geneve_opt_gro_hint has a single nested network
+ * and transport header).  Neither bound is from a specification.
+ */
+#define VIRTIO_NET_ENCAP_MAX_DEPTH	2
+
 /* Where does the VXLAN header at *@off put the inner network header?
  *
- * RFC 7348 5: the I flag, the other bits reserved.  The two extensions
- * that leave the inner packet where the header itself says are followed
- * too, as laid out in <net/vxlan.h>: GBP (an inner Ethernet frame as
- * before; a device with GBP takes the I flag with any of
- * VXLAN_GBP_USED_BITS set, the G flag or not) and GPE (the P flag and a
- * next protocol of IPv4, IPv6 or Ethernet, version 0 and no OAM, as
- * vxlan_parse_gpe_proto() takes).  Remote checksum offload is not: it
- * has a GSO type of its own, which the virtio header cannot carry.
+ * RFC 7348 5: the I flag, the other bits reserved.  With any of them
+ * set this is an extension, or not VXLAN at all: vxlan_rcv() drops what
+ * it has no extension enabled for.
+ *
+ * With @ext the two extensions that leave the inner packet where the
+ * header itself says are followed too, as laid out in <net/vxlan.h>:
+ * GBP (an inner Ethernet frame as before; a device with GBP takes the I
+ * flag with any of VXLAN_GBP_USED_BITS, the G flag or not) and GPE (the P
+ * flag and a next protocol of IPv4, IPv6 or Ethernet, version 0 and no
+ * OAM, as vxlan_parse_gpe_proto() takes).  Remote checksum offload is
+ * not: it has a GSO type of its own, which the virtio header cannot
+ * carry.
  */
 static inline bool virtio_net_vxlan_inner(struct sk_buff *skb,
-					  unsigned int *off, __be16 *proto)
+					  unsigned int *off, __be16 *proto,
+					  bool ext)
 {
 	const struct vxlanhdr_gpe *gpe;
 	const struct vxlanhdr *vxh;
@@ -371,10 +396,10 @@ static inline bool virtio_net_vxlan_inner(struct sk_buff *skb,
 
 	if (flags == VXLAN_HF_VNI) {
 		*proto = htons(ETH_P_TEB);
-	} else if ((flags & ~VXLAN_GBP_USED_BITS) == VXLAN_HF_VNI) {
+	} else if (ext && (flags & ~VXLAN_GBP_USED_BITS) == VXLAN_HF_VNI) {
 		*proto = htons(ETH_P_TEB);
-	} else if ((flags & ~cpu_to_be32(0xff)) ==
-		   (VXLAN_HF_VNI | VXLAN_HF_NP)) {
+	} else if (ext && (flags & ~cpu_to_be32(0xff)) ==
+			  (VXLAN_HF_VNI | VXLAN_HF_NP)) {
 		/* The low byte is the next protocol. */
 		gpe = (const void *)vxh;
 		*proto = tun_p_to_eth_p(gpe->next_protocol);
@@ -411,8 +436,42 @@ static inline bool virtio_net_geneve_inner(struct sk_buff *skb,
 }
 
 /* Where does the tunnel header behind the UDP header at @th put the
- * inner network header of a packet the sender says is a UDP tunnel (a
- * tunnel GSO type in the virtio header)?  The port does not say what
+ * inner network header?  Only the IANA ports of VXLAN and GENEVE are
+ * known.  Returns 1 with *@off and *@proto set, 0 for another port,
+ * -EINVAL if the tunnel header is truncated or not one that is followed
+ * here.
+ */
+static inline int virtio_net_udp_tnl_inner(struct sk_buff *skb,
+					   unsigned int th, unsigned int *off,
+					   __be16 *proto)
+{
+	const struct udphdr *uh;
+
+	*off = th + sizeof(*uh);
+	if (!pskb_may_pull(skb, *off))
+		return -EINVAL;
+	uh = (const void *)(skb->data + th);
+
+	switch (ntohs(uh->dest)) {
+	case IANA_VXLAN_UDP_PORT:
+		if (!virtio_net_vxlan_inner(skb, off, proto, false))
+			return -EINVAL;
+		break;
+	case GENEVE_UDP_PORT:
+		if (!virtio_net_geneve_inner(skb, off, proto, false))
+			return -EINVAL;
+		break;
+	default:
+		return 0;
+	}
+
+	if (*proto == htons(ETH_P_TEB) && !virtio_net_skip_teb(skb, off, proto))
+		return -EINVAL;
+	return 1;
+}
+
+/* The same for a packet the sender says is a UDP tunnel (a tunnel GSO
+ * type in the virtio header), on any port: the port does not say what
  * the tunnel is, the header does.  Followed are VXLAN with the
  * extensions above, GENEVE, and bareudp, which puts the IP header right
  * behind the UDP header.
@@ -454,7 +513,7 @@ static inline int virtio_net_udp_tnl_hdr_inner(struct sk_buff *skb,
 			*proto = htons(ETH_P_IPV6);
 			return true;
 		}
-		if (!virtio_net_vxlan_inner(skb, off, proto))
+		if (!virtio_net_vxlan_inner(skb, off, proto, true))
 			return false;
 	}
 	if (*proto == htons(ETH_P_TEB) &&
@@ -470,11 +529,96 @@ static inline int virtio_net_udp_tnl_hdr_inner(struct sk_buff *skb,
 	return *proto == htons(ETH_P_IP) || *proto == htons(ETH_P_IPV6);
 }
 
+/* Where is the inner network header of an IPIP, IPv6-in-IP, GRE, or
+ * VXLAN or GENEVE (IANA port) packet whose transport header is at
+ * @th?  Each is worked out from the headers in the packet, not from
+ * anything the sender claims.
+ */
+static inline bool virtio_net_encap_inner(struct sk_buff *skb,
+					  unsigned int th, int ip_proto,
+					  unsigned int *off, __be16 *proto,
+					  unsigned int *end)
+{
+	const struct udphdr *uh;
+	const __be16 *greh;
+	unsigned int ulen;
+	__be16 flags;
+
+	*end = skb->len;
+	switch (ip_proto) {
+	case IPPROTO_IPIP:
+		*off = th;
+		*proto = htons(ETH_P_IP);
+		return true;
+	case IPPROTO_IPV6:
+		*off = th;
+		*proto = htons(ETH_P_IPV6);
+		return true;
+	case IPPROTO_GRE:
+		if (!pskb_may_pull(skb, th + 4))
+			return false;
+		greh = (const void *)(skb->data + th);
+		flags = greh[0];
+		/* As gre_parse_header(): no routing, version 0
+		 * (RFC 2784 2.1); checksum, key and sequence number
+		 * (RFC 2890) are 4 bytes each.
+		 */
+		if (flags & (GRE_VERSION | GRE_ROUTING))
+			return false;
+		*proto = greh[1];
+		*off = th + 4 + (flags & GRE_CSUM ? 4 : 0) +
+		       (flags & GRE_KEY ? 4 : 0) + (flags & GRE_SEQ ? 4 : 0);
+		if (*proto == htons(ETH_P_TEB))
+			return virtio_net_skip_teb(skb, off, proto);
+		return true;
+	case IPPROTO_UDP:
+		if (virtio_net_udp_tnl_inner(skb, th, off, proto) <= 0)
+			return false;
+		/* The length is from the frame: the datagram can end
+		 * before the frame does, and what is behind it is not
+		 * the inner packet.
+		 */
+		uh = (const void *)(skb->data + th);
+		ulen = ntohs(uh->len);
+		if (ulen < sizeof(*uh) || ulen > skb->len - th)
+			return false;
+		*end = th + ulen;
+		return true;
+	default:
+		return false;
+	}
+}
+
+/* Where does the IP packet at @nhoff end, by its own header?  The frame
+ * can go on behind it: ip_rcv_core() and ip6_rcv_core() trim that.  The
+ * header has been walked by virtio_net_l4_start().
+ */
+static inline unsigned int virtio_net_ip_end(struct sk_buff *skb,
+					     unsigned int nhoff, __be16 proto)
+{
+	unsigned int len;
+
+	if (proto == htons(ETH_P_IP))
+		len = ntohs(((const struct iphdr *)(skb->data + nhoff))->tot_len);
+	else if (proto == htons(ETH_P_IPV6))
+		len = ntohs(((const struct ipv6hdr *)
+			     (skb->data + nhoff))->payload_len) +
+		      sizeof(struct ipv6hdr);
+	else
+		return skb->len;
+	/* 0: a jumbo payload, or a GSO packet whose length wrapped */
+	if (!len || (proto == htons(ETH_P_IPV6) &&
+		     len == sizeof(struct ipv6hdr)))
+		return skb->len;
+	return min(skb->len, nhoff + len);
+}
+
 static inline bool
 virtio_net_csum_partial_ok(struct sk_buff *skb, bool has_eth,
 			   u8 hdr_gso_type)
 {
-	int nhoff;
+	unsigned int thoff, inner, end, min_end = skb->len;
+	int nhoff, ip_proto, depth;
 	__be16 proto;
 
 	if (!virtio_net_l3_start(skb, has_eth, &nhoff, &proto))
@@ -488,8 +632,45 @@ virtio_net_csum_partial_ok(struct sk_buff *skb, bool has_eth,
 	    !virtio_net_nsh_l3_start(skb, &nhoff, &proto))
 		return false;
 
-	return virtio_net_csum_partial_ok_at_offset(skb, hdr_gso_type, nhoff,
-						   proto);
+	/* The outer headers are walked once, for both cases below. */
+	if (!virtio_net_l4_start(skb, nhoff, proto, &thoff, &ip_proto))
+		return false;
+
+	if (skb_checksum_start_offset(skb) <= thoff)
+		return virtio_net_csum_partial_ok_l4(skb, hdr_gso_type, proto,
+						     thoff, ip_proto);
+
+	/* A guest without tunnel offload, but with NETIF_F_HW_CSUM, leaves
+	 * the inner checksum of IPIP, GRE or UDP tunnel packets partial:
+	 * csum_start is at the inner transport header, behind the outer
+	 * one.  That is not a mismatch, so look inside, and inside that
+	 * once more: a tunnel in a GENEVE tunnel with the GRO hint is
+	 * merged by GRO only while its inner checksum is still partial.
+	 * Not for GSO, where segmentation would need the tunnel GSO type.
+	 */
+	if ((hdr_gso_type & ~VIRTIO_NET_HDR_GSO_ECN) != VIRTIO_NET_HDR_GSO_NONE)
+		return false;
+
+	min_end = virtio_net_ip_end(skb, nhoff, proto);
+	for (depth = 0; depth < VIRTIO_NET_ENCAP_MAX_DEPTH; depth++) {
+		if (!virtio_net_encap_inner(skb, thoff, ip_proto, &inner,
+					    &proto, &end) ||
+		    !virtio_net_l4_start(skb, inner, proto, &thoff, &ip_proto))
+			return false;
+		min_end = min3(min_end, end,
+			       virtio_net_ip_end(skb, inner, proto));
+		if (skb_checksum_start_offset(skb) > thoff)
+			continue;
+		/* The transport header is in the inner packet the outer
+		 * headers describe, not behind it.
+		 */
+		return virtio_net_csum_partial_ok_l4(skb, hdr_gso_type, proto,
+						     thoff, ip_proto) &&
+		       thoff + (ip_proto == IPPROTO_TCP ?
+				sizeof(struct tcphdr) :
+				sizeof(struct udphdr)) <= min_end;
+	}
+	return false;
 }
 
 /*
