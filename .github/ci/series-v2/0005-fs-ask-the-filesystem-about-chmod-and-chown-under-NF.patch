@@ -1,0 +1,115 @@
+From 4cfc8a04ccfb858bd493e474106592eafb27ce48 Mon Sep 17 00:00:00 2001
+From: Showta Ishizaki <zakinko@snowrabbit.org>
+Date: Thu, 5 Nov 2026 05:17:49 +0900
+Subject: [PATCH 5/6] fs: ask the filesystem about chmod and chown under NFSv4
+ ACLs
+
+RFC 8881 6.2.1.3.1 gives ACE4_WRITE_ACL the right to set the mode, and
+ACE4_WRITE_OWNER the right to take ownership.  setattr_prepare() refuses
+both to anyone but the owner before the filesystem has seen the request, so
+such an ACL cannot be honoured.
+
+Where the inode has an NFSv4 ACL, ask ->permission after the existing
+checks have failed.  This only adds to them.  chown stays limited to
+one's own uid or a group one is in, and a chmod granted this way cannot
+set S_ISUID or S_ISGID.
+
+Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
+---
+ fs/attr.c          | 30 ++++++++++++++++++++++++++----
+ include/linux/fs.h |  3 +++
+ 2 files changed, 29 insertions(+), 4 deletions(-)
+
+diff --git a/fs/attr.c b/fs/attr.c
+index 9706d370f..50bbe14f6 100644
+--- a/fs/attr.c
++++ b/fs/attr.c
+@@ -79,6 +79,17 @@ int setattr_should_drop_suidgid(const struct mnt_idmap *idmap,
+ }
+ EXPORT_SYMBOL(setattr_should_drop_suidgid);
+ 
++/*
++ * An NFSv4 ACL can give a right to someone other than the owner.  Ask the
++ * filesystem, on top of the checks below: this only ever grants.
++ */
++static bool nfs4_acl_grants(const struct mnt_idmap *idmap, struct inode *inode,
++			    int mask)
++{
++	return IS_NFS4ACL(inode) && inode->i_op->permission &&
++	       inode->i_op->permission(idmap, inode, mask) == 0;
++}
++
+ /**
+  * chown_ok - verify permissions to chown inode
+  * @idmap:	idmap of the mount @inode was found from
+@@ -92,7 +103,7 @@ EXPORT_SYMBOL(setattr_should_drop_suidgid);
+  * performed on the raw inode simply pass @nop_mnt_idmap.
+  */
+ static bool chown_ok(const struct mnt_idmap *idmap,
+-		     const struct inode *inode, vfsuid_t ia_vfsuid)
++		     struct inode *inode, vfsuid_t ia_vfsuid)
+ {
+ 	vfsuid_t vfsuid = i_uid_into_vfsuid(idmap, inode);
+ 	if (vfsuid_eq_kuid(vfsuid, current_fsuid()) &&
+@@ -103,6 +114,10 @@ static bool chown_ok(const struct mnt_idmap *idmap,
+ 	if (!vfsuid_valid(vfsuid) &&
+ 	    ns_capable(inode->i_sb->s_user_ns, CAP_CHOWN))
+ 		return true;
++	/* RFC 8881 6.2.1.3.1: ACE4_WRITE_OWNER takes ownership for oneself. */
++	if (vfsuid_eq_kuid(ia_vfsuid, current_fsuid()) &&
++	    nfs4_acl_grants(idmap, inode, MAY_WRITE_OWNER))
++		return true;
+ 	return false;
+ }
+ 
+@@ -119,7 +134,7 @@ static bool chown_ok(const struct mnt_idmap *idmap,
+  * performed on the raw inode simply pass @nop_mnt_idmap.
+  */
+ static bool chgrp_ok(const struct mnt_idmap *idmap,
+-		     const struct inode *inode, vfsgid_t ia_vfsgid)
++		     struct inode *inode, vfsgid_t ia_vfsgid)
+ {
+ 	vfsgid_t vfsgid = i_gid_into_vfsgid(idmap, inode);
+ 	vfsuid_t vfsuid = i_uid_into_vfsuid(idmap, inode);
+@@ -134,6 +149,9 @@ static bool chgrp_ok(const struct mnt_idmap *idmap,
+ 	if (!vfsgid_valid(vfsgid) &&
+ 	    ns_capable(inode->i_sb->s_user_ns, CAP_CHOWN))
+ 		return true;
++	if (vfsgid_in_group_p(ia_vfsgid) &&
++	    nfs4_acl_grants(idmap, inode, MAY_WRITE_OWNER))
++		return true;
+ 	return false;
+ }
+ 
+@@ -202,8 +220,12 @@ int setattr_prepare(const struct mnt_idmap *idmap, struct dentry *dentry,
+ 	if (ia_valid & ATTR_MODE) {
+ 		vfsgid_t vfsgid;
+ 
+-		if (!inode_owner_or_capable(idmap, inode))
+-			return -EPERM;
++		if (!inode_owner_or_capable(idmap, inode)) {
++			if (!nfs4_acl_grants(idmap, inode, MAY_WRITE_ACL))
++				return -EPERM;
++			/* The ACL gives the mode, not what runs as the owner. */
++			attr->ia_mode &= ~(S_ISUID | S_ISGID);
++		}
+ 
+ 		if (ia_valid & ATTR_GID)
+ 			vfsgid = attr->ia_vfsgid;
+diff --git a/include/linux/fs.h b/include/linux/fs.h
+index 1d881e148..25d56e81b 100644
+--- a/include/linux/fs.h
++++ b/include/linux/fs.h
+@@ -101,6 +101,9 @@ typedef int (dio_iodone_t)(struct kiocb *iocb, loff_t offset,
+ #define MAY_CHDIR		0x00000040
+ /* called from RCU mode, don't block */
+ #define MAY_NOT_BLOCK		0x00000080
++/* Asked of ->permission only, and only where IS_NFS4ACL(). */
++#define MAY_WRITE_ACL		0x00000100
++#define MAY_WRITE_OWNER		0x00000200
+ 
+ /*
+  * flags in file.f_mode.  Note that FMODE_READ and FMODE_WRITE must correspond
+-- 
+2.54.0 (Apple Git-157)
+

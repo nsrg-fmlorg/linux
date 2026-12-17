@@ -1,0 +1,121 @@
+name: warn
+
+on:
+  push:
+    branches-ignore: [master]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  warn:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    env:
+      CCACHE_DIR: /home/runner/.cache/ccache
+      CCACHE_MAXSIZE: 3G
+      CCACHE_COMPILERCHECK: content
+      CCACHE_SLOPPINESS: time_macros,include_file_mtime,include_file_ctime
+      KBUILD_BUILD_TIMESTAMP: '2026-01-01'
+      KBUILD_BUILD_HOST: ci
+      KBUILD_BUILD_USER: ci
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Fetch nfsd-testing
+        run: |
+          cp -r .github "$RUNNER_TEMP/gh"
+          git fetch -q --depth 1 https://git.kernel.org/pub/scm/linux/kernel/git/cel/linux.git nfsd-testing
+          test "$(git rev-parse FETCH_HEAD)" = c0d208377dfa1ac4710202dcbc8891f3ac49e305
+          git checkout -q FETCH_HEAD
+
+      - name: Restore the compiler cache
+        uses: actions/cache@v4
+        with:
+          path: /home/runner/.cache/ccache
+          # Caches are visible only to the branch that saved them and to the
+          # default branch, so CI branch names are reused rather than made
+          # fresh for each run; the run id keeps each save distinct.
+          key: ccache-${{ github.workflow }}-${{ hashFiles('.github/ci/kconfig') }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-${{ github.workflow }}-${{ hashFiles('.github/ci/kconfig') }}-
+            ccache-${{ github.workflow }}-
+
+      - name: Install packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends \
+            build-essential ccache bc bison flex libelf-dev libssl-dev sparse python3-pip
+          sudo pip3 install --break-system-packages virtme-ng
+
+      - name: Configure
+        run: |
+          vng --kconfig $(sed -e '/^#/d' -e '/^$/d' -e 's/^/--configitem /' "$RUNNER_TEMP/gh/ci/kconfig")
+          scripts/config -d WERROR
+          make -s CC='ccache gcc' olddefconfig
+          make CC='ccache gcc' -s -j$(nproc) prepare
+
+      - name: Warnings before and after the series
+        run: |
+          T="$RUNNER_TEMP"
+          # Every object that includes what the series changes most closely;
+          # fs.h and xattr.h reach the whole tree, which W=2 cannot afford.
+          dirs="fs/nfs/ fs/nfsd/ fs/nfs_common/"
+          objs="fs/xattr.o fs/posix_acl.o fs/attr.o fs/inode.o mm/shmem.o"
+          clean() { find $dirs -name '*.o' -delete; rm -f $objs; }
+          run() {
+            tag=$1
+            for w in 1 2 3; do
+              clean
+              make CC='ccache gcc' -k -j$(nproc) W=$w $dirs $objs > "$T/$tag-W$w.log" 2>&1 || true
+              ls fs/xattr.o fs/nfsd/nfs4xdr.o fs/nfs/nfs4proc.o > /dev/null || { tail -20 "$T/$tag-W$w.log"; exit 1; }
+            done
+            clean
+            make CC='ccache gcc' -k -j$(nproc) C=2 $dirs $objs > "$T/$tag-sparse.log" 2>&1 || true
+            ls fs/xattr.o fs/nfsd/nfs4xdr.o fs/nfs/nfs4proc.o > /dev/null || { tail -20 "$T/$tag-sparse.log"; exit 1; }
+            scripts/kernel-doc -none -Wall fs/xattr.c include/linux/xattr.h include/linux/nfs4_acl.h \
+              fs/nfsd/nfs4acl.c fs/nfsd/nfs4xdr.c fs/nfsd/vfs.c fs/nfs/nfs4proc.c > "$T/$tag-kdoc.log" 2>&1 || true
+          }
+          run base
+          git -c user.name=ci -c user.email=ci@invalid am -q "$T"/gh/ci/series-v2/000[123]-*.patch
+          git log --oneline -4
+          run new
+          fail=0
+          for k in W1 W2 W3 sparse kdoc; do
+            # Line numbers move with the series; compare the rest.
+            for t in base new; do
+              grep -E 'warning:|error:' "$T/$t-$k.log" |
+                sed -E 's/:[0-9]+:[0-9]+:/:/; s/:[0-9]+:/:/' | sort -u > "$T/$t-$k"
+            done
+            n=$(comm -13 "$T/base-$k" "$T/new-$k" | wc -l)
+            echo "== $k: base $(wc -l < "$T/base-$k") new $(wc -l < "$T/new-$k") added $n"
+            comm -13 "$T/base-$k" "$T/new-$k" | sed 's/^/ADDED: /'
+            comm -13 "$T/base-$k" "$T/new-$k" | while IFS= read -r w; do
+              f=${w%%:*}; m=${w#*warning: }; m=${m#*error: }
+              grep -F -- "$f:" "$T/new-$k.log" | grep -F -- "$m" | sed 's/^/  AT: /'
+            done | sort -u
+            [ "$n" = 0 ] || fail=1
+          done
+          exit $fail
+
+      - name: Build with CONFIG_NFS_V4=n, v1 and v2
+        if: always()
+        run: |
+          T="$RUNNER_TEMP"
+          scripts/config -d NFS_V4 -d NFSD
+          make -s CC='ccache gcc' olddefconfig
+          grep -E '^CONFIG_NFS_V4=|^CONFIG_NFS_FS=' .config || true
+          for v in v1 v2; do
+            git checkout -q -f c0d208377dfa1ac4710202dcbc8891f3ac49e305
+            git -c user.name=ci -c user.email=ci@invalid am -q "$T"/gh/ci/series-$v/000[123]-*.patch
+            if make CC='ccache gcc' -s -j$(nproc) fs/nfs/ > "$T/nov4-$v.log" 2>&1; then
+              echo "RESULT: $v builds fs/nfs with NFS_V4=n"
+            else
+              grep -E 'error' "$T/nov4-$v.log" | head -5
+              echo "RESULT: $v does not build fs/nfs with NFS_V4=n"
+            fi
+          done
