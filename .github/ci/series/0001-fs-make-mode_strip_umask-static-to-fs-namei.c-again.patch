@@ -1,0 +1,91 @@
+From adabf5112676bdecbb878fb5e585140721a274b5 Mon Sep 17 00:00:00 2001
+From: Showta Ishizaki <zakinko@snowrabbit.org>
+Date: Fri, 18 Dec 2026 01:25:56 +0900
+Subject: [PATCH] fs: make mode_strip_umask() static to fs/namei.c again
+
+Commit 5aa8fd9cea2e ("fs: add a new SB_I_NOUMASK flag") moved
+mode_strip_umask() into <linux/namei.h> so that init_mknod() and
+init_mkdir() could use it.  Commits 4bfe0692d698 and b0f27ace0812 made
+those two wrappers for the fs/namei.c helpers, so fs/namei.c has been
+the only user since.  Move it back there.
+
+Suggested-by: Andreas Gruenbacher <agruenba@redhat.com>
+Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
+---
+ fs/namei.c            | 24 ++++++++++++++++++++++++
+ include/linux/namei.h | 24 ------------------------
+ 2 files changed, 24 insertions(+), 24 deletions(-)
+
+diff --git a/fs/namei.c b/fs/namei.c
+index 6ad8f23f27ec7..66946b7f6ad90 100644
+--- a/fs/namei.c
++++ b/fs/namei.c
+@@ -4130,6 +4130,30 @@ void end_renaming(struct renamedata *rd)
+ }
+ EXPORT_SYMBOL(end_renaming);
+ 
++/**
++ * mode_strip_umask - handle vfs umask stripping
++ * @dir:	parent directory of the new inode
++ * @mode:	mode of the new inode to be created in @dir
++ *
++ * In most filesystems, umask stripping depends on whether or not the
++ * filesystem supports POSIX ACLs. If the filesystem doesn't support it umask
++ * stripping is done directly in here. If the filesystem does support POSIX
++ * ACLs umask stripping is deferred until the filesystem calls
++ * posix_acl_create().
++ *
++ * Some filesystems (like NFSv4) also want to avoid umask stripping by the
++ * VFS, but don't support POSIX ACLs. Those filesystems can set SB_I_NOUMASK
++ * to get this effect without declaring that they support POSIX ACLs.
++ *
++ * Returns: mode
++ */
++static inline umode_t __must_check mode_strip_umask(const struct inode *dir, umode_t mode)
++{
++	if (!IS_POSIXACL(dir) && !(dir->i_sb->s_iflags & SB_I_NOUMASK))
++		mode &= ~current_umask();
++	return mode;
++}
++
+ /**
+  * vfs_prepare_mode - prepare the mode to be used for a new inode
+  * @idmap:	idmap of the mount the inode was found from
+diff --git a/include/linux/namei.h b/include/linux/namei.h
+index 09868fda71ab6..2c3b410b8a3b8 100644
+--- a/include/linux/namei.h
++++ b/include/linux/namei.h
+@@ -170,30 +170,6 @@ int start_renaming_two_dentries(struct renamedata *rd,
+ 				struct dentry *old_dentry, struct dentry *new_dentry);
+ void end_renaming(struct renamedata *rd);
+ 
+-/**
+- * mode_strip_umask - handle vfs umask stripping
+- * @dir:	parent directory of the new inode
+- * @mode:	mode of the new inode to be created in @dir
+- *
+- * In most filesystems, umask stripping depends on whether or not the
+- * filesystem supports POSIX ACLs. If the filesystem doesn't support it umask
+- * stripping is done directly in here. If the filesystem does support POSIX
+- * ACLs umask stripping is deferred until the filesystem calls
+- * posix_acl_create().
+- *
+- * Some filesystems (like NFSv4) also want to avoid umask stripping by the
+- * VFS, but don't support POSIX ACLs. Those filesystems can set SB_I_NOUMASK
+- * to get this effect without declaring that they support POSIX ACLs.
+- *
+- * Returns: mode
+- */
+-static inline umode_t __must_check mode_strip_umask(const struct inode *dir, umode_t mode)
+-{
+-	if (!IS_POSIXACL(dir) && !(dir->i_sb->s_iflags & SB_I_NOUMASK))
+-		mode &= ~current_umask();
+-	return mode;
+-}
+-
+ extern int __must_check nd_jump_link(const struct path *path);
+ 
+ static inline void nd_terminate_link(void *name, size_t len, size_t maxlen)
+-- 
+2.54.0 (Apple Git-157)
+

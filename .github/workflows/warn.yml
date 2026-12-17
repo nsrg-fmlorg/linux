@@ -1,0 +1,79 @@
+name: warn
+
+on:
+  push:
+    branches-ignore: [master]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  warn:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 70
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Fetch vfs-7.5.misc
+        run: |
+          cp -r .github "$RUNNER_TEMP/gh"
+          git fetch -q --depth 1 https://git.kernel.org/pub/scm/linux/kernel/git/vfs/vfs.git vfs-7.5.misc
+          test "$(git rev-parse FETCH_HEAD)" = 60739405d8244b22f4d693791daae6bca1bd028f
+          git checkout -q FETCH_HEAD
+
+      - name: Install packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends \
+            build-essential bc bison flex libelf-dev libssl-dev sparse python3-pip
+          sudo pip3 install --break-system-packages virtme-ng
+
+      - name: Configure
+        run: |
+          vng --kconfig $(sed -e '/^#/d' -e '/^$/d' -e 's/^/--configitem /' "$RUNNER_TEMP/gh/ci/kconfig")
+          scripts/config -d WERROR
+          make -s olddefconfig
+          make -s -j$(nproc) prepare
+
+      - name: Warnings before and after the series
+        run: |
+          T="$RUNNER_TEMP"
+          objs="fs/9p/vfs_dentry.o fs/9p/vfs_inode.o fs/9p/vfs_inode_dotl.o fs/afs/cell.o fs/afs/dir.o fs/afs/dir_edit.o fs/afs/dir_search.o fs/afs/dir_silly.o fs/afs/dynroot.o fs/afs/inode.o fs/afs/mntpt.o fs/afs/symlink.o fs/afs/vl_alias.o fs/bad_inode.o fs/befs/linuxvfs.o fs/btrfs/ioctl.o fs/btrfs/super.o fs/btrfs/volumes.o fs/cachefiles/cache.o fs/cachefiles/daemon.o fs/cachefiles/interface.o fs/cachefiles/main.o fs/cachefiles/namei.o fs/cachefiles/volume.o fs/ceph/dir.o fs/ceph/file.o fs/ceph/locks.o fs/coda/dir.o fs/coda/pioctl.o fs/configfs/inode.o fs/configfs/symlink.o fs/coredump.o fs/crypto/fname.o fs/dcache.o fs/debugfs/inode.o fs/devpts/inode.o fs/ecryptfs/crypto.o fs/ecryptfs/dentry.o fs/ecryptfs/inode.o fs/ecryptfs/main.o fs/efivarfs/super.o fs/exec.o fs/exfat/namei.o fs/exportfs/expfs.o fs/ext2/inode.o fs/ext4/block_validity.o fs/ext4/inline.o fs/ext4/inode.o fs/ext4/page-io.o fs/ext4/super.o fs/ext4/symlink.o fs/f2fs/namei.o fs/fat/namei_vfat.o fs/fhandle.o fs/file_attr.o fs/fs_parser.o fs/fsopen.o fs/fuse/control.o fs/fuse/dir.o fs/gfs2/dentry.o fs/gfs2/inode.o fs/gfs2/ops_fstype.o fs/hfs/sysdep.o fs/hostfs/hostfs_kern.o fs/init.o fs/jffs2/super.o fs/jfs/namei.o fs/kernfs/dir.o fs/kernfs/mount.o fs/kernfs/symlink.o fs/libfs.o fs/namei.o fs/namespace.o fs/nfs/blocklayout/blocklayout.o fs/nfs/cache_lib.o fs/nfs/dir.o fs/nfs/getroot.o fs/nfs/namespace.o fs/nfs/nfs4namespace.o fs/nfs/nfs4proc.o fs/nfs/nfstrace.o fs/nfs/super.o fs/nfs/unlink.o fs/nfs_common/localio_trace.o fs/nfsd/export.o fs/nfsd/nfs3proc.o fs/nfsd/nfs3xdr.o fs/nfsd/nfs4proc.o fs/nfsd/nfs4recover.o fs/nfsd/nfs4state.o fs/nfsd/nfs4xdr.o fs/nfsd/nfsctl.o fs/nfsd/nfsproc.o fs/nfsd/vfs.o fs/notify/fanotify/fanotify_user.o fs/notify/fdinfo.o fs/notify/inotify/inotify_user.o fs/notify/notification.o fs/ntfs/named_stream.o fs/ntfs/namei.o fs/ntfs3/inode.o fs/ocfs2/dcache.o fs/ocfs2/refcounttree.o fs/ocfs2/symlink.o fs/open.o fs/overlayfs/copy_up.o fs/overlayfs/dir.o fs/overlayfs/export.o fs/overlayfs/inode.o fs/overlayfs/namei.o fs/overlayfs/params.o fs/overlayfs/readdir.o fs/overlayfs/super.o fs/overlayfs/util.o fs/posix_acl.o fs/proc/base.o fs/proc/fd.o fs/proc/generic.o fs/proc/namespaces.o fs/proc/proc_sysctl.o fs/pstore/zone.o fs/quota/dquot.o fs/quota/quota.o fs/romfs/super.o fs/smb/client/cached_dir.o fs/smb/client/cifsfs.o fs/smb/client/connect.o fs/smb/client/dir.o fs/smb/client/link.o fs/smb/client/namespace.o fs/smb/client/readdir.o fs/smb/server/mgmt/share_config.o fs/smb/server/smb2pdu.o fs/stat.o fs/statfs.o fs/sync.o fs/sysfs/group.o fs/tracefs/event_inode.o fs/tracefs/inode.o fs/utimes.o fs/vboxsf/dir.o fs/vboxsf/utils.o fs/xattr.o fs/xfs/scrub/orphanage.o fs/xfs/xfs_handle.o"
+          run() {
+            tag=$1
+            for w in 1 2 3; do
+              rm -f $objs
+              make -k -j$(nproc) W=$w $objs > "$T/$tag-W$w.log" 2>&1 || true
+              ls fs/namei.o fs/init.o > /dev/null || { tail -20 "$T/$tag-W$w.log"; exit 1; }
+            done
+            rm -f $objs
+            make -k -j$(nproc) C=2 $objs > "$T/$tag-sparse.log" 2>&1 || true
+            ls fs/namei.o fs/init.o > /dev/null || { tail -20 "$T/$tag-sparse.log"; exit 1; }
+            scripts/kernel-doc -none -Wall include/linux/namei.h fs/namei.c > "$T/$tag-kdoc.log" 2>&1 || true
+          }
+          run base
+          git -c user.name=ci -c user.email=ci@invalid am -q "$T"/gh/ci/series/*.patch
+          git log --oneline -3
+          run new
+          fail=0
+          for k in W1 W2 W3 sparse kdoc; do
+            # Line numbers move with the series; compare the rest.
+            for t in base new; do
+              grep -E 'warning:|error:' "$T/$t-$k.log" |
+                sed -E 's/:[0-9]+:[0-9]+:/:/; s/:[0-9]+:/:/' | sort -u > "$T/$t-$k"
+            done
+            n=$(comm -13 "$T/base-$k" "$T/new-$k" | wc -l)
+            echo "== $k: base $(wc -l < "$T/base-$k") new $(wc -l < "$T/new-$k") added $n"
+            comm -13 "$T/base-$k" "$T/new-$k" | sed 's/^/ADDED: /'
+            # The same, with line numbers, from the patched tree.
+            comm -13 "$T/base-$k" "$T/new-$k" | while IFS= read -r w; do
+              f=${w%%:*}; m=${w#*warning: }; m=${m#*error: }
+              grep -F -- "$f:" "$T/new-$k.log" | grep -F -- "$m" | sed 's/^/  AT: /'
+            done | sort -u
+            [ "$n" = 0 ] || fail=1
+          done
+          exit $fail
