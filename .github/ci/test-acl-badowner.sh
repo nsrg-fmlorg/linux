@@ -25,7 +25,10 @@ cat /sys/module/nfs/parameters/nfs4_disable_idmapping
 # One domain for nfsd, rpc.idmapd and the client's nfsidmap.
 printf '[General]\nDomain = ci.invalid\nPipefs-Directory = /var/lib/nfs/rpc_pipefs\n' > /run/idmapd.conf
 mount --bind /run/idmapd.conf /etc/idmapd.conf || echo "no /etc/idmapd.conf"
-rpc.idmapd -v || echo "rpc.idmapd failed to start"
+ls /var/lib/nfs/rpc_pipefs; command -v rpc.idmapd
+rpc.idmapd -f -vvv > /run/idmapd.log 2>&1 &
+sleep 2
+cat /run/idmapd.log
 ls /etc/request-key.d/ 2>&1
 rpcbind -w 2>/dev/null || true
 opts=rw,sync,no_root_squash,no_subtree_check
@@ -70,6 +73,7 @@ else
 	echo "FAIL: BADOWNER did not turn the idmapper back on"
 fi
 
+cat /run/idmapd.log
 exportfs -u 127.0.0.1:$B/a
 umount $B/b
 umount $B/a

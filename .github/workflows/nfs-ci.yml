@@ -92,6 +92,8 @@ jobs:
             # pynfs ran on 1f6fec2a8..3b2651f53; nfsd has not changed since.
             tests=$(ls .github/ci/test-*.sh | grep -v pynfs)
           fi
+          # This round: only the rig for the BADOWNER test changed.
+          tests=.github/ci/test-acl-badowner.sh
           for t in $tests; do
             echo "::group::$t"
             vng --run . --user root --cpus 4 --memory 4G \
