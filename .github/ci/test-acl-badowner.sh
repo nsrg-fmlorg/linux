@@ -43,6 +43,11 @@ exportfs -o $opts,fsid=2 127.0.0.1:$B/a
 mount -t nfs -o vers=4.2,nolock,sec=sys 127.0.0.1:/a $B/b || { echo "FAIL: mount b"; exit 1; }
 
 # daemon is uid 1 in every Debian-derived passwd.
+getent passwd daemon
+echo "--- nfsd maps a name: chown through a by name"
+: > $B/srv/o
+nfs4_setfacl -a A::daemon@ci.invalid:r $B/a/g && echo "direct set through a: ok" || echo "direct set through a: refused"
+cat /proc/net/rpc/nfs4.nametoid/content
 nfsidmap -d 2>/dev/null
 ls -l $B/a/g $B/b/g
 dmesg -c > /dev/null
@@ -63,6 +68,14 @@ nfs4_setfacl -a A::daemon@ci.invalid:r $B/b/g
 rc=$?
 echo "rc=$rc"
 dmesg | grep -i 'idmapper'
+echo "--- server nametoid/idtoname caches"
+cat /proc/net/rpc/nfs4.nametoid/content /proc/net/rpc/nfs4.idtoname/content
+echo "--- client id_resolver keys"
+grep -i id_resolver /proc/keys
+cat /etc/request-key.d/id_resolver.conf
+echo "--- caps of the mounts"
+grep -E '^device|caps:' /proc/self/mountstats
+dmesg | tail -20
 getfacl -n $B/srv/g
 if getfacl -n $B/srv/g | grep -q '^user:1:r'; then
 	echo "PASS: the ACE set through the re-export reached the server"
