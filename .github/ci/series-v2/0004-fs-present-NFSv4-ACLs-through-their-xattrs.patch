@@ -1,4 +1,4 @@
-From 6e0d96c22ac5196424f99a305e9107ede7e8521a Mon Sep 17 00:00:00 2001
+From e6cfc58092e9762b5eff05dc779a5123b08bfb48 Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Thu, 5 Nov 2026 05:17:49 +0900
 Subject: [PATCH 4/6] fs: present NFSv4 ACLs through their xattrs

@@ -23,9 +23,9 @@ echo N > /sys/module/nfsd/parameters/nfs4_disable_idmapping
 cat /sys/module/nfsd/parameters/nfs4_disable_idmapping
 cat /sys/module/nfs/parameters/nfs4_disable_idmapping
 # One domain for nfsd, rpc.idmapd and the client's nfsidmap.
-printf '[General]\nDomain = ci.invalid\n' > /run/idmapd.conf
+printf '[General]\nDomain = ci.invalid\nPipefs-Directory = /var/lib/nfs/rpc_pipefs\n' > /run/idmapd.conf
 mount --bind /run/idmapd.conf /etc/idmapd.conf || echo "no /etc/idmapd.conf"
-rpc.idmapd || echo "rpc.idmapd failed to start"
+rpc.idmapd -v || echo "rpc.idmapd failed to start"
 ls /etc/request-key.d/ 2>&1
 rpcbind -w 2>/dev/null || true
 opts=rw,sync,no_root_squash,no_subtree_check
@@ -40,6 +40,19 @@ mount -t nfs -o vers=4.2,nolock,sec=sys 127.0.0.1:/a $B/b || { echo "FAIL: mount
 # daemon is uid 1 in every Debian-derived passwd.
 nfsidmap -d 2>/dev/null
 ls -l $B/a/g $B/b/g
+dmesg -c > /dev/null
+# A name nfsd cannot map reaches the server as the client sent it.  Its
+# refusal must not change how the re-exporting mount sends ids.
+if nfs4_setfacl -a A::nosuch@nowhere.invalid:r $B/b/g; then
+	echo "FAIL: an unknown name was accepted"
+else
+	echo "PASS: an unknown name is refused"
+fi
+if dmesg | grep -q 'Reenabling the idmapper'; then
+	echo "FAIL: a client's unknown name turned the idmapper back on"
+else
+	echo "PASS: a client's unknown name left the mount as it was"
+fi
 dmesg -c > /dev/null
 nfs4_setfacl -a A::daemon@ci.invalid:r $B/b/g
 rc=$?

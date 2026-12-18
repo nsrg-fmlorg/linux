@@ -1,4 +1,4 @@
-From 4cfc8a04ccfb858bd493e474106592eafb27ce48 Mon Sep 17 00:00:00 2001
+From 1b34f87cd2e88451091d9d76b1d4a0865646d3fd Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Thu, 5 Nov 2026 05:17:49 +0900
 Subject: [PATCH 5/6] fs: ask the filesystem about chmod and chown under NFSv4
