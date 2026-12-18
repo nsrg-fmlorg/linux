@@ -26,9 +26,6 @@ cat /sys/module/nfs/parameters/nfs4_disable_idmapping
 printf '[General]\nDomain = ci.invalid\nPipefs-Directory = /var/lib/nfs/rpc_pipefs\n[Mapping]\nNobody-User = nobody\nNobody-Group = nogroup\n' > /run/idmapd.conf
 mount --bind /run/idmapd.conf /etc/idmapd.conf || echo "no /etc/idmapd.conf"
 ls /var/lib/nfs/rpc_pipefs; command -v rpc.idmapd
-rpc.idmapd -f -vvv > /run/idmapd.log 2>&1 &
-sleep 2
-cat /run/idmapd.log
 ls /etc/request-key.d/ 2>&1
 rpcbind -w 2>/dev/null || true
 opts=rw,sync,no_root_squash,no_subtree_check
@@ -36,6 +33,11 @@ exportfs -o $opts,fsid=0,crossmnt 127.0.0.1:$B
 exportfs -o $opts,fsid=1 127.0.0.1:$B/srv
 rpc.mountd
 rpc.nfsd 4
+# After nfsd, whose nametoid and idtoname channels idmapd opens at start.
+ls /proc/net/rpc | grep nfs4
+rpc.idmapd -f -vvv > /run/idmapd.log 2>&1 &
+sleep 2
+cat /run/idmapd.log
 mount -t nfs -o vers=4.2,nolock,sec=sys 127.0.0.1:/srv $B/a || { echo "FAIL: mount a"; exit 1; }
 exportfs -o $opts,fsid=2 127.0.0.1:$B/a
 mount -t nfs -o vers=4.2,nolock,sec=sys 127.0.0.1:/a $B/b || { echo "FAIL: mount b"; exit 1; }
