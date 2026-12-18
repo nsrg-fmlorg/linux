@@ -34,10 +34,17 @@ exportfs -o $opts,fsid=1 127.0.0.1:$B/srv
 rpc.mountd
 rpc.nfsd 4
 # After nfsd, whose nametoid and idtoname channels idmapd opens at start.
-ls /proc/net/rpc | grep nfs4
+# Ubuntu's rpc.idmapd takes the pipefs path from nfs.conf, which defaults
+# to /run/rpc_pipefs, so mount it there too and say so in nfs.conf.
+mkdir -p /run/rpc_pipefs
+mount -t rpc_pipefs sunrpc /run/rpc_pipefs
+printf '[general]\npipefs-directory = /run/rpc_pipefs\n[nfsd]\n[mapping]\nDomain = ci.invalid\n' > /run/nfs.conf
+mount --bind /run/nfs.conf /etc/nfs.conf || echo "no /etc/nfs.conf"
 rpc.idmapd -f -vvv > /run/idmapd.log 2>&1 &
 sleep 2
 cat /run/idmapd.log
+# Drop anything nfsd cached before idmapd was there.
+for c in nametoid idtoname; do date +%s > /proc/net/rpc/nfs4.$c/flush; done
 mount -t nfs -o vers=4.2,nolock,sec=sys 127.0.0.1:/srv $B/a || { echo "FAIL: mount a"; exit 1; }
 exportfs -o $opts,fsid=2 127.0.0.1:$B/a
 mount -t nfs -o vers=4.2,nolock,sec=sys 127.0.0.1:/a $B/b || { echo "FAIL: mount b"; exit 1; }
@@ -48,6 +55,11 @@ echo "--- nfsd maps a name: chown through a by name"
 : > $B/srv/o
 nfs4_setfacl -a A::daemon@ci.invalid:r $B/a/g && echo "direct set through a: ok" || echo "direct set through a: refused"
 cat /proc/net/rpc/nfs4.nametoid/content
+sleep 1
+echo "--- idmapd log after the first lookup"
+cat /run/idmapd.log
+grep -q 'daemon@ci.invalid 1$' /proc/net/rpc/nfs4.nametoid/content &&
+	echo "PASS: idmapd answers nfsd" || echo "FAIL: idmapd does not answer nfsd"
 nfsidmap -d 2>/dev/null
 ls -l $B/a/g $B/b/g
 dmesg -c > /dev/null
