@@ -1,4 +1,4 @@
-From 1f6fec2a8c513e9bf2eb6871150cae392ba1a541 Mon Sep 17 00:00:00 2001
+From 5c7a89a6f39f9f4e1d320eea5ae322c2d8a56475 Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Thu, 5 Nov 2026 05:17:48 +0900
 Subject: [PATCH 1/6] fs: add inode operations for NFSv4 ACLs
@@ -20,7 +20,8 @@ so the operations alone cannot say it.
 
 LSMs are asked about the xattr that presents the same object, so that a
 policy does not depend on the route taken.  The set side expects the inode
-lock held because nfsd_setattr() holds it.
+lock held because nfsd_setattr() holds it, and breaks delegations as
+__vfs_setxattr_locked() does.
 
 Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
 ---

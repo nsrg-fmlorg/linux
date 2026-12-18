@@ -1,4 +1,4 @@
-From ce9b920f46bc3c2ebbed5db99c25377f8970c7f3 Mon Sep 17 00:00:00 2001
+From ae630e9dbb37419e6d17b905afb1e9e79061b7ff Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Thu, 5 Nov 2026 14:55:13 +0900
 Subject: [PATCH 6/6] ci: run the checks, with NFSv4 ACLs on tmpfs

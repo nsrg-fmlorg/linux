@@ -1,4 +1,4 @@
-From f0a53f2c5e0ffb1f6f65a625002fac516a115c41 Mon Sep 17 00:00:00 2001
+From e003bd7e2ff0403672309ca4bb82f4d5155b6770 Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Thu, 5 Nov 2026 05:17:48 +0900
 Subject: [PATCH 2/6] NFSv4: implement the NFSv4 ACL inode operations
@@ -11,17 +11,22 @@ A principal the client cannot map is kept as the string it arrived as.
 nfsidmap answers an unknown name with nobody, so that counts as no mapping.
 
 The cached ACL is one per inode, whoever read it, and nfsd reads on
-behalf of many users, so ->get_nfs4_acl always asks the server.  An ACL
-over XATTR_SIZE_MAX gets -E2BIG, as getxattr(2) and setxattr(2) give.
+behalf of many users, so ->get_nfs4_acl always asks the server and does
+not fill the cache, from which getxattr(2) would hand the ACL to anyone.
+
+->set_nfs4_acl encodes the names itself, so unlike system.nfs4_acl it
+takes the NFS4ERR_BADOWNER retry that turns the idmapper back on, unless
+the ACL carries a name kept as a string.  An ACL over XATTR_SIZE_MAX
+gets -E2BIG, as getxattr(2) and setxattr(2) give.
 
 Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
 ---
- fs/nfs/nfs4proc.c | 262 ++++++++++++++++++++++++++++++++++++++++++++--
+ fs/nfs/nfs4proc.c | 273 ++++++++++++++++++++++++++++++++++++++++++++--
  fs/nfs/super.c    |   7 ++
- 2 files changed, 260 insertions(+), 9 deletions(-)
+ 2 files changed, 271 insertions(+), 9 deletions(-)
 
 diff --git a/fs/nfs/nfs4proc.c b/fs/nfs/nfs4proc.c
-index 6759fa61b..d811f90cf 100644
+index 6759fa61b..bdf64e2fe 100644
 --- a/fs/nfs/nfs4proc.c
 +++ b/fs/nfs/nfs4proc.c
 @@ -6120,7 +6120,8 @@ static void nfs4_write_cached_acl(struct inode *inode, struct page **pages,
@@ -73,7 +78,7 @@ index 6759fa61b..d811f90cf 100644
  }
  
  static int __nfs4_proc_set_acl(struct inode *inode, const void *buf,
-@@ -7886,7 +7889,246 @@ int nfs4_lock_delegation_recall(struct file_lock *fl, struct nfs4_state *state,
+@@ -7886,7 +7889,257 @@ int nfs4_lock_delegation_recall(struct file_lock *fl, struct nfs4_state *state,
  	return nfs4_handle_delegation_recall_error(server, state, stateid, fl, err);
  }
  
@@ -192,7 +197,7 @@ index 6759fa61b..d811f90cf 100644
 +	void *buf;
 +
 +	if (unlikely(NFS_FH(inode)->size == 0))
-+		return ERR_PTR(-ENODATA);
++		return ERR_PTR(-EOPNOTSUPP);
 +	if (!nfs4_server_supports_acls(NFS_SERVER(inode), type))
 +		return ERR_PTR(-EOPNOTSUPP);
 +	/*
@@ -279,6 +284,7 @@ index 6759fa61b..d811f90cf 100644
 +	struct inode *inode = d_inode(dentry);
 +	struct nfs_server *server = NFS_SERVER(inode);
 +	struct nfs4_exception exception = { };
++	bool strings = false;
 +	ssize_t len;
 +	__be32 *buf;
 +	size_t size;
@@ -286,24 +292,29 @@ index 6759fa61b..d811f90cf 100644
 +	u32 i;
 +
 +	if (unlikely(NFS_FH(inode)->size == 0))
-+		return -ENODATA;
++		return -EOPNOTSUPP;
 +	/*
 +	 * Names looked up through idmap are only known one at a time, so
 +	 * allocate for the worst case but refuse only what does not fit.
 +	 */
 +	size = 2 * XDR_UNIT + acl->naces * (4 * XDR_UNIT +
 +					    XDR_QUADLEN(IDMAP_NAMESZ) * XDR_UNIT);
-+	for (i = 0; i < acl->naces; i++)
-+		if (acl->aces[i].whotype == NFS4_ACL_WHO_STRING)
-+			size += XDR_QUADLEN(acl->aces[i].who_strlen) * XDR_UNIT;
++	for (i = 0; i < acl->naces; i++) {
++		if (acl->aces[i].whotype != NFS4_ACL_WHO_STRING)
++			continue;
++		size += XDR_QUADLEN(acl->aces[i].who_strlen) * XDR_UNIT;
++		strings = true;
++	}
 +	size = min_t(size_t, size, NFS4ACL_MAXPAGES * PAGE_SIZE);
 +	buf = kvmalloc(size, GFP_KERNEL);
 +	if (!buf)
 +		return -ENOMEM;
 +	/*
-+	 * Unlike nfs4_proc_set_acl(), the names here are the kernel's.  A
-+	 * server that refuses a numeric one clears NFS_CAP_UIDGID_NOMAP,
-+	 * so encode them again before trying once more.
++	 * Where the kernel encodes every name, a server that refuses a
++	 * numeric one clears NFS_CAP_UIDGID_NOMAP, so encode them again
++	 * and try once more.  A name kept as a string is the caller's, as
++	 * in nfs4_proc_set_acl(), and its refusal must not change how the
++	 * mount sends ids.
 +	 */
 +	do {
 +		len = nfs4_acl_encode(server, acl, type, buf, size);
@@ -313,6 +324,11 @@ index 6759fa61b..d811f90cf 100644
 +		}
 +		ret = __nfs4_proc_set_acl(inode, buf, len, type);
 +		trace_nfs4_set_acl(inode, ret);
++		if (strings && (ret == -NFS4ERR_BADOWNER ||
++				ret == -NFS4ERR_BADNAME)) {
++			ret = -EINVAL;
++			break;
++		}
 +		ret = nfs4_handle_exception(server, ret, &exception);
 +	} while (exception.retry);
 +	kvfree(buf);
@@ -321,7 +337,7 @@ index 6759fa61b..d811f90cf 100644
  
  static int nfs4_xattr_set_nfs4_acl(const struct xattr_handler *handler,
  				   const struct mnt_idmap *idmap,
-@@ -7909,7 +8151,6 @@ static bool nfs4_xattr_list_nfs4_acl(struct dentry *dentry)
+@@ -7909,7 +8162,6 @@ static bool nfs4_xattr_list_nfs4_acl(struct dentry *dentry)
  	return nfs4_server_supports_acls(NFS_SB(dentry->d_sb), NFS4ACL_ACL);
  }
  
@@ -329,7 +345,7 @@ index 6759fa61b..d811f90cf 100644
  
  static int nfs4_xattr_set_nfs4_dacl(const struct xattr_handler *handler,
  				    const struct mnt_idmap *idmap,
-@@ -7932,7 +8173,6 @@ static bool nfs4_xattr_list_nfs4_dacl(struct dentry *dentry)
+@@ -7932,7 +8184,6 @@ static bool nfs4_xattr_list_nfs4_dacl(struct dentry *dentry)
  	return nfs4_server_supports_acls(NFS_SB(dentry->d_sb), NFS4ACL_DACL);
  }
  
@@ -337,7 +353,7 @@ index 6759fa61b..d811f90cf 100644
  
  static int nfs4_xattr_set_nfs4_sacl(const struct xattr_handler *handler,
  				    const struct mnt_idmap *idmap,
-@@ -10879,6 +11119,8 @@ static const struct inode_operations nfs4_dir_inode_operations = {
+@@ -10879,6 +11130,8 @@ static const struct inode_operations nfs4_dir_inode_operations = {
  	.setattr	= nfs_setattr,
  	.listxattr	= nfs4_listxattr,
  	.fileattr_get	= nfs_fileattr_get,
@@ -346,7 +362,7 @@ index 6759fa61b..d811f90cf 100644
  };
  
  static const struct inode_operations nfs4_file_inode_operations = {
-@@ -10887,6 +11129,8 @@ static const struct inode_operations nfs4_file_inode_operations = {
+@@ -10887,6 +11140,8 @@ static const struct inode_operations nfs4_file_inode_operations = {
  	.setattr	= nfs_setattr,
  	.listxattr	= nfs4_listxattr,
  	.fileattr_get	= nfs_fileattr_get,

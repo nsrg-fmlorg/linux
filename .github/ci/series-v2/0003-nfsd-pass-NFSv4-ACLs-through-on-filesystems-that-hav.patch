@@ -1,4 +1,4 @@
-From 3b2651f53058ded766212d8694f2b4bf012993fd Mon Sep 17 00:00:00 2001
+From 22cad50646efa2af6e9910d3bb5b128b72edddc7 Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Thu, 5 Nov 2026 05:17:48 +0900
 Subject: [PATCH 3/6] nfsd: pass NFSv4 ACLs through on filesystems that have
@@ -24,6 +24,10 @@ Serve the dacl and sacl attributes of NFSv4.1 where the filesystem has
 them.  RFC 8881 6.4.1 requires a request setting acl with either of them
 to fail with NFS4ERR_ATTRNOTSUPP, and 6.2.1.1 limits the ACE types of
 each.
+
+aclsupport, supported_attrs and acl_trueform are per file system (RFC 8881
+5.6), so they follow the superblock; a symlink there has no ACL rather
+than one made from its mode.
 
 Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
 ---
