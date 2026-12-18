@@ -23,7 +23,7 @@ echo N > /sys/module/nfsd/parameters/nfs4_disable_idmapping
 cat /sys/module/nfsd/parameters/nfs4_disable_idmapping
 cat /sys/module/nfs/parameters/nfs4_disable_idmapping
 # One domain for nfsd, rpc.idmapd and the client's nfsidmap.
-printf '[General]\nDomain = ci.invalid\nPipefs-Directory = /var/lib/nfs/rpc_pipefs\n' > /run/idmapd.conf
+printf '[General]\nDomain = ci.invalid\nPipefs-Directory = /var/lib/nfs/rpc_pipefs\n[Mapping]\nNobody-User = nobody\nNobody-Group = nogroup\n' > /run/idmapd.conf
 mount --bind /run/idmapd.conf /etc/idmapd.conf || echo "no /etc/idmapd.conf"
 ls /var/lib/nfs/rpc_pipefs; command -v rpc.idmapd
 rpc.idmapd -f -vvv > /run/idmapd.log 2>&1 &
