@@ -1,4 +1,4 @@
-From e6cfc58092e9762b5eff05dc779a5123b08bfb48 Mon Sep 17 00:00:00 2001
+From 0c3fa7ca895bba83476bef39fbffc4d6a7825bb0 Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Thu, 5 Nov 2026 05:17:49 +0900
 Subject: [PATCH 4/6] fs: present NFSv4 ACLs through their xattrs
@@ -19,7 +19,7 @@ Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
  1 file changed, 245 insertions(+)
 
 diff --git a/fs/xattr.c b/fs/xattr.c
-index 9c67efa96..d3ce7227c 100644
+index 9c67efa966..d3ce7227cc 100644
 --- a/fs/xattr.c
 +++ b/fs/xattr.c
 @@ -14,6 +14,7 @@

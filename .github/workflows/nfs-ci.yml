@@ -17,7 +17,7 @@ jobs:
       fail-fast: false
       matrix:
         # v1 runs only the tests for the review findings, to show them fail.
-        series: [v1, v2]
+        series: [v2]
     env:
       CCACHE_DIR: /home/runner/.cache/ccache
       CCACHE_MAXSIZE: 3G
@@ -35,7 +35,7 @@ jobs:
         run: |
           cp -r .github "$RUNNER_TEMP/gh"
           git fetch -q --depth 1 https://git.kernel.org/pub/scm/linux/kernel/git/cel/linux.git nfsd-testing
-          test "$(git rev-parse FETCH_HEAD)" = c0d208377dfa1ac4710202dcbc8891f3ac49e305
+          test "$(git rev-parse FETCH_HEAD)" = 9eeac3cd2d0fb992dad333f5d4d1fc683c807ef1
           git checkout -q FETCH_HEAD
           git -c user.name=ci -c user.email=ci@invalid am -q "$RUNNER_TEMP"/gh/ci/series-${{ matrix.series }}/*.patch
           mkdir -p .github && cp -r "$RUNNER_TEMP"/gh/. .github/

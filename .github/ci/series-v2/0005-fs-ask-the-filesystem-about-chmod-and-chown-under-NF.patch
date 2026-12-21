@@ -1,4 +1,4 @@
-From 1b34f87cd2e88451091d9d76b1d4a0865646d3fd Mon Sep 17 00:00:00 2001
+From 35ea5f26b245c747ca10d386a9c0b86dff5a6bb4 Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Thu, 5 Nov 2026 05:17:49 +0900
 Subject: [PATCH 5/6] fs: ask the filesystem about chmod and chown under NFSv4
@@ -21,7 +21,7 @@ Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
  2 files changed, 29 insertions(+), 4 deletions(-)
 
 diff --git a/fs/attr.c b/fs/attr.c
-index 9706d370f..50bbe14f6 100644
+index 9706d370f3..50bbe14f66 100644
 --- a/fs/attr.c
 +++ b/fs/attr.c
 @@ -79,6 +79,17 @@ int setattr_should_drop_suidgid(const struct mnt_idmap *idmap,
@@ -97,7 +97,7 @@ index 9706d370f..50bbe14f6 100644
  		if (ia_valid & ATTR_GID)
  			vfsgid = attr->ia_vfsgid;
 diff --git a/include/linux/fs.h b/include/linux/fs.h
-index 1d881e148..25d56e81b 100644
+index 1d881e148f..25d56e81be 100644
 --- a/include/linux/fs.h
 +++ b/include/linux/fs.h
 @@ -101,6 +101,9 @@ typedef int (dio_iodone_t)(struct kiocb *iocb, loff_t offset,

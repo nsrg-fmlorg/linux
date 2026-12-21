@@ -1,4 +1,4 @@
-From e003bd7e2ff0403672309ca4bb82f4d5155b6770 Mon Sep 17 00:00:00 2001
+From 11dcc5cd3a55d5be3904c2842fc63c1d781ba3ad Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Thu, 5 Nov 2026 05:17:48 +0900
 Subject: [PATCH 2/6] NFSv4: implement the NFSv4 ACL inode operations
@@ -26,7 +26,7 @@ Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
  2 files changed, 271 insertions(+), 9 deletions(-)
 
 diff --git a/fs/nfs/nfs4proc.c b/fs/nfs/nfs4proc.c
-index 6759fa61b..bdf64e2fe 100644
+index 6759fa61b9..bdf64e2fef 100644
 --- a/fs/nfs/nfs4proc.c
 +++ b/fs/nfs/nfs4proc.c
 @@ -6120,7 +6120,8 @@ static void nfs4_write_cached_acl(struct inode *inode, struct page **pages,
@@ -372,7 +372,7 @@ index 6759fa61b..bdf64e2fe 100644
  
  static struct nfs_server *nfs4_clone_server(struct nfs_server *source,
 diff --git a/fs/nfs/super.c b/fs/nfs/super.c
-index 99e883e7a..99d9030db 100644
+index 99e883e7a4..99d9030db3 100644
 --- a/fs/nfs/super.c
 +++ b/fs/nfs/super.c
 @@ -1075,6 +1075,13 @@ static void nfs_fill_super(struct super_block *sb, struct nfs_fs_context *ctx)

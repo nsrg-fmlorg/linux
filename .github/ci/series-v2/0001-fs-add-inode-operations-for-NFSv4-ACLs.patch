@@ -1,4 +1,4 @@
-From 5c7a89a6f39f9f4e1d320eea5ae322c2d8a56475 Mon Sep 17 00:00:00 2001
+From 8b24aadae324e0e249b6ec83c2868fd619380fef Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Thu, 5 Nov 2026 05:17:48 +0900
 Subject: [PATCH 1/6] fs: add inode operations for NFSv4 ACLs
@@ -39,7 +39,7 @@ Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
  create mode 100644 include/linux/nfs4_acl.h
 
 diff --git a/Documentation/filesystems/locking.rst b/Documentation/filesystems/locking.rst
-index f7363ad77..3dcd5dfc2 100644
+index f7363ad770..3dcd5dfc27 100644
 --- a/Documentation/filesystems/locking.rst
 +++ b/Documentation/filesystems/locking.rst
 @@ -115,6 +115,8 @@ setattr:	exclusive
@@ -52,7 +52,7 @@ index f7363ad77..3dcd5dfc2 100644
  listxattr:	no
  fiemap:		no
 diff --git a/Documentation/filesystems/vfs.rst b/Documentation/filesystems/vfs.rst
-index 1824462a4..665e5d812 100644
+index 1824462a43..665e5d812a 100644
 --- a/Documentation/filesystems/vfs.rst
 +++ b/Documentation/filesystems/vfs.rst
 @@ -441,6 +441,8 @@ As of kernel 2.6.22, the following members are defined:
@@ -87,7 +87,7 @@ index 1824462a4..665e5d812 100644
  ========================
  
 diff --git a/fs/nfsd/nfs4xdr.c b/fs/nfsd/nfs4xdr.c
-index 8681d96f4..46ab57bde 100644
+index 86fee595f4..19a27fe014 100644
 --- a/fs/nfsd/nfs4xdr.c
 +++ b/fs/nfsd/nfs4xdr.c
 @@ -340,6 +340,13 @@ nfsd4_decode_acl(struct nfsd4_compoundargs *argp, struct nfs4_acl **acl)
@@ -105,7 +105,7 @@ index 8681d96f4..46ab57bde 100644
  	*acl = svcxdr_tmpalloc(argp, nfs4_acl_bytes(count));
  	if (*acl == NULL)
 diff --git a/fs/xattr.c b/fs/xattr.c
-index 0acea1ad7..9c67efa96 100644
+index 0acea1ad77..9c67efa966 100644
 --- a/fs/xattr.c
 +++ b/fs/xattr.c
 @@ -13,6 +13,7 @@
@@ -248,7 +248,7 @@ index 0acea1ad7..9c67efa96 100644
  xattr_getsecurity(const struct mnt_idmap *idmap, struct inode *inode,
  		  const char *name, void *value, size_t size)
 diff --git a/include/linux/fs.h b/include/linux/fs.h
-index 016eeea5d..1d881e148 100644
+index 016eeea5da..1d881e148f 100644
 --- a/include/linux/fs.h
 +++ b/include/linux/fs.h
 @@ -52,6 +52,8 @@
@@ -290,7 +290,7 @@ index 016eeea5d..1d881e148 100644
  #define IS_NOCMTIME(inode)	((inode)->i_flags & S_NOCMTIME)
  
 diff --git a/include/linux/fs/super_types.h b/include/linux/fs/super_types.h
-index b09e8b208..193972144 100644
+index b09e8b2087..193972144b 100644
 --- a/include/linux/fs/super_types.h
 +++ b/include/linux/fs/super_types.h
 @@ -360,5 +360,7 @@ struct super_block {
@@ -302,7 +302,7 @@ index b09e8b208..193972144 100644
  
  #endif /* _LINUX_FS_SUPER_TYPES_H */
 diff --git a/include/linux/nfs4.h b/include/linux/nfs4.h
-index 41b7cdcc6..d01e769b6 100644
+index 41b7cdcc67..d01e769b6b 100644
 --- a/include/linux/nfs4.h
 +++ b/include/linux/nfs4.h
 @@ -16,32 +16,10 @@
@@ -341,7 +341,7 @@ index 41b7cdcc6..d01e769b6 100644
  struct nfs4_label {
 diff --git a/include/linux/nfs4_acl.h b/include/linux/nfs4_acl.h
 new file mode 100644
-index 000000000..1157c051f
+index 0000000000..1157c051f1
 --- /dev/null
 +++ b/include/linux/nfs4_acl.h
 @@ -0,0 +1,53 @@
@@ -399,7 +399,7 @@ index 000000000..1157c051f
 +
 +#endif /* _LINUX_NFS4_ACL_H */
 diff --git a/include/linux/nfs_xdr.h b/include/linux/nfs_xdr.h
-index c0e29b4df..163f0d36c 100644
+index c0e29b4dfa..163f0d36cc 100644
 --- a/include/linux/nfs_xdr.h
 +++ b/include/linux/nfs_xdr.h
 @@ -835,13 +835,6 @@ struct nfs_setattrargs {
@@ -417,7 +417,7 @@ index c0e29b4df..163f0d36c 100644
  	struct nfs4_sequence_args	seq_args;
  	struct nfs_fh *			fh;
 diff --git a/include/linux/xattr.h b/include/linux/xattr.h
-index 4cc4257de..60ef922ad 100644
+index 4cc4257de0..60ef922adf 100644
 --- a/include/linux/xattr.h
 +++ b/include/linux/xattr.h
 @@ -76,6 +76,20 @@ struct xattr {
