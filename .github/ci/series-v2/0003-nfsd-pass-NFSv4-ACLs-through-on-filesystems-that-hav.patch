@@ -1,4 +1,4 @@
-From 22cad50646efa2af6e9910d3bb5b128b72edddc7 Mon Sep 17 00:00:00 2001
+From df4cf8ec463809445edc763cef00fe545218718b Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Thu, 5 Nov 2026 05:17:48 +0900
 Subject: [PATCH 3/6] nfsd: pass NFSv4 ACLs through on filesystems that have
@@ -42,7 +42,7 @@ Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
  8 files changed, 306 insertions(+), 30 deletions(-)
 
 diff --git a/fs/nfsd/acl.h b/fs/nfsd/acl.h
-index 2003523d0..ece1ec174 100644
+index 2003523d0e..ece1ec1743 100644
 --- a/fs/nfsd/acl.h
 +++ b/fs/nfsd/acl.h
 @@ -47,8 +47,36 @@ __be32 nfs4_acl_write_who(struct xdr_stream *xdr, int who);
@@ -85,7 +85,7 @@ index 2003523d0..ece1ec174 100644
  
  #endif /* LINUX_NFS4_ACL_H */
 diff --git a/fs/nfsd/attr4.h b/fs/nfsd/attr4.h
-index f942831bb..4460ee8e3 100644
+index f942831bbd..4460ee8e3b 100644
 --- a/fs/nfsd/attr4.h
 +++ b/fs/nfsd/attr4.h
 @@ -54,7 +54,8 @@
@@ -108,7 +108,7 @@ index f942831bb..4460ee8e3 100644
  #define MAYBE_FATTR4_WORD2_SECURITY_LABEL \
  	FATTR4_WORD2_SECURITY_LABEL
 diff --git a/fs/nfsd/nfs4acl.c b/fs/nfsd/nfs4acl.c
-index a0cf16410..4e3b6fd43 100644
+index a0cf164109..4e3b6fd430 100644
 --- a/fs/nfsd/nfs4acl.c
 +++ b/fs/nfsd/nfs4acl.c
 @@ -41,6 +41,8 @@
@@ -213,7 +213,7 @@ index a0cf16410..4e3b6fd43 100644
  ace2type(struct nfs4_ace *ace)
  {
 diff --git a/fs/nfsd/nfs4proc.c b/fs/nfsd/nfs4proc.c
-index e396245b8..79457acbb 100644
+index e396245b8f..79457acbb7 100644
 --- a/fs/nfsd/nfs4proc.c
 +++ b/fs/nfsd/nfs4proc.c
 @@ -145,8 +145,16 @@ check_attr_support(struct nfsd4_compound_state *cstate, u32 *bmval,
@@ -333,7 +333,7 @@ index e396245b8..79457acbb 100644
  		return nfsd4_max_payload(rqstp);
  
 diff --git a/fs/nfsd/nfs4xdr.c b/fs/nfsd/nfs4xdr.c
-index 46ab57bde..85a66b5a1 100644
+index 19a27fe014..af379068b3 100644
 --- a/fs/nfsd/nfs4xdr.c
 +++ b/fs/nfsd/nfs4xdr.c
 @@ -310,21 +310,36 @@ nfsd4_decode_nfsace4(struct nfsd4_compoundargs *argp, struct nfs4_ace *ace)
@@ -661,7 +661,7 @@ index 46ab57bde..85a66b5a1 100644
  		fh_put(tempfh);
  		kfree(tempfh);
 diff --git a/fs/nfsd/vfs.c b/fs/nfsd/vfs.c
-index 929f3c0ec..96c145c41 100644
+index 929f3c0ec4..96c145c41d 100644
 --- a/fs/nfsd/vfs.c
 +++ b/fs/nfsd/vfs.c
 @@ -692,6 +692,22 @@ nfsd_setattr(struct svc_rqst *rqstp, struct svc_fh *fhp,
@@ -688,7 +688,7 @@ index 929f3c0ec..96c145c41 100644
  	/*
  	 * RFC 1813 Section 3.3.2 does not mandate that an NFS server
 diff --git a/fs/nfsd/vfs.h b/fs/nfsd/vfs.h
-index 9054f002d..e367806d0 100644
+index 9054f002df..e367806d09 100644
 --- a/fs/nfsd/vfs.h
 +++ b/fs/nfsd/vfs.h
 @@ -102,10 +102,15 @@ struct nfsd_attrs {
@@ -718,7 +718,7 @@ index 9054f002d..e367806d0 100644
  
  struct nfsd_net;
 diff --git a/fs/nfsd/xdr4.h b/fs/nfsd/xdr4.h
-index ecd65f763..53b803f64 100644
+index ecd65f7639..53b803f64b 100644
 --- a/fs/nfsd/xdr4.h
 +++ b/fs/nfsd/xdr4.h
 @@ -119,6 +119,8 @@ struct nfsd4_create {

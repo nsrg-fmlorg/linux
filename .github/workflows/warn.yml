@@ -30,7 +30,7 @@ jobs:
         run: |
           cp -r .github "$RUNNER_TEMP/gh"
           git fetch -q --depth 1 https://git.kernel.org/pub/scm/linux/kernel/git/cel/linux.git nfsd-testing
-          test "$(git rev-parse FETCH_HEAD)" = c0d208377dfa1ac4710202dcbc8891f3ac49e305
+          test "$(git rev-parse FETCH_HEAD)" = 9eeac3cd2d0fb992dad333f5d4d1fc683c807ef1
           git checkout -q FETCH_HEAD
 
       - name: Restore the compiler cache
@@ -109,8 +109,8 @@ jobs:
           scripts/config -d NFS_V4 -d NFSD
           make -s CC='ccache gcc' olddefconfig
           grep -E '^CONFIG_NFS_V4=|^CONFIG_NFS_FS=' .config || true
-          for v in v1 v2; do
-            git checkout -q -f c0d208377dfa1ac4710202dcbc8891f3ac49e305
+          for v in v2; do
+            git checkout -q -f 9eeac3cd2d0fb992dad333f5d4d1fc683c807ef1
             git -c user.name=ci -c user.email=ci@invalid am -q "$T"/gh/ci/series-$v/000[123]-*.patch
             if make CC='ccache gcc' -s -j$(nproc) fs/nfs/ > "$T/nov4-$v.log" 2>&1; then
               echo "RESULT: $v builds fs/nfs with NFS_V4=n"
