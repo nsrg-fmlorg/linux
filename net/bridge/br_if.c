@@ -631,6 +631,12 @@ int br_add_if(struct net_bridge *br, struct net_device *dev,
 
 	dev_disable_lro(dev);
 
+	/* A sender on the bridge that found every port building an
+	 * Ethernet header must not reach one that builds none.
+	 */
+	if (!netdev_frames_start_eth(dev))
+		netdev_flush_senders(br->dev);
+
 	list_add_rcu(&p->list, &br->port_list);
 
 	nbp_update_port_count(br);
