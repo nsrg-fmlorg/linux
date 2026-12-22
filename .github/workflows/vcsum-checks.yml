@@ -1,0 +1,121 @@
+name: vcsum-checks
+
+on:
+  push:
+    branches: [virtio-csum-v15-checks, virtio-csum-v15-checks2]
+  workflow_dispatch:
+    inputs:
+      base:
+        description: the commit the series sits on
+        default: 6902a2bb708c
+      head:
+        description: the last commit of the series (empty, the last that is not ci)
+        default: ""
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  checks:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 40
+
+      - name: Install packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends \
+            build-essential bc bison flex libelf-dev libssl-dev dwarves ccache \
+            sparse python3-ply python3-git codespell
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: vcsum-checks-ccache-${{ github.sha }}
+          restore-keys: vcsum-checks-ccache-
+
+      - name: Range
+        run: |
+          base="${{ inputs.base }}"; head="${{ inputs.head }}"
+          [ -n "$base" ] || base=6902a2bb708c
+          [ -n "$head" ] || head=$(git log --format=%H --invert-grep --grep='^ci:' -1)
+          echo "BASE=$base" >> $GITHUB_ENV
+          echo "HEAD_C=$head" >> $GITHUB_ENV
+          git log --oneline $base..$head
+
+      - name: Configure
+        run: |
+          cp -r .github/vcsum ${{ runner.temp }}/vcsum
+          make -s defconfig
+          scripts/config $(cat .github/vcsum/kconfig)
+          make -s olddefconfig
+
+      - name: checkpatch --strict
+        run: |
+          mkdir -p ${{ runner.temp }}/out/patches
+          git format-patch -q -o ${{ runner.temp }}/out/patches $BASE..$HEAD_C
+          for p in ${{ runner.temp }}/out/patches/*.patch; do
+            echo "== $(basename $p)"
+            scripts/checkpatch.pl --strict --no-tree -q $p || true
+          done 2>&1 | tee ${{ runner.temp }}/out/checkpatch.txt
+
+      - name: UML vector and NET_CSUM_REDO (Sashiko 14-10)
+        run: |
+          git fetch -q --depth 1 origin virtio-csum-v14r3
+          for ref in FETCH_HEAD $HEAD_C; do
+            git checkout -q $ref
+            make -s O=${{ runner.temp }}/um ARCH=um defconfig > /dev/null
+            scripts/config --file ${{ runner.temp }}/um/.config -e UML_NET_VECTOR -d PACKET -d TUN -d TAP -d VIRTIO_NET -d MACVTAP -d IPVTAP
+            make -s O=${{ runner.temp }}/um ARCH=um olddefconfig > /dev/null
+            echo "$(git log -1 --format=%h $ref): $(grep -E 'CONFIG_UML_NET_VECTOR|CONFIG_NET_CSUM_REDO' ${{ runner.temp }}/um/.config | tr '\n' ' ')"
+          done | tee ${{ runner.temp }}/out/um-redo.txt
+          git checkout -q $HEAD_C
+
+      - name: Every patch builds
+        run: |
+          for c in $(git rev-list --reverse $BASE..$HEAD_C); do
+            git checkout -q $c
+            if make -s -j$(nproc) CC="ccache gcc" > ${{ runner.temp }}/out/b.log 2>&1; then r=ok; else r=FAIL; fi
+            echo "$r $(git log -1 --format='%h %s' $c) warnings $(grep -c 'warning:' ${{ runner.temp }}/out/b.log)"
+            [ $r = ok ] || tail -30 ${{ runner.temp }}/out/b.log
+          done | tee ${{ runner.temp }}/out/each.txt
+          ! grep -q '^FAIL' ${{ runner.temp }}/out/each.txt
+
+      - name: Warnings of the touched files, base and head
+        run: |
+          files=$(git diff --name-only $BASE $HEAD_C -- '*.c' | grep -v '^tools/' | tr '\n' ' ')
+          objs=""
+          for f in $files; do objs="$objs ${f%.c}.o"; done
+          # headers: every .c that includes a touched header is compiled too
+          for h in $(git diff --name-only $BASE $HEAD_C -- 'include/*.h' | sed 's|^include/||'); do
+            for f in net/core/dev.c drivers/net/tun.c drivers/net/tap.c drivers/net/virtio_net.c net/packet/af_packet.c drivers/vhost/net.c net/openvswitch/datapath.c net/netfilter/core.c net/core/skbuff.c drivers/net/team/team_core.c drivers/net/bonding/bond_main.c; do
+              objs="$objs ${f%.c}.o"
+            done
+          done
+          objs=$(echo $objs | tr ' ' '\n' | sort -u | tr '\n' ' ')
+          echo "objects: $objs"
+          for side in base head; do
+            ref=$BASE; [ $side = head ] && ref=$HEAD_C
+            git checkout -q $ref
+            make -s -j$(nproc) CC="ccache gcc" prepare scripts > /dev/null 2>&1 || true
+            for lvl in W=1 W=2 W=3 C=2; do
+              rm -f $objs
+              make -k -j$(nproc) $lvl $objs > ${{ runner.temp }}/out/$side-$lvl.log 2>&1 || true
+              grep -E 'warning:|error:' ${{ runner.temp }}/out/$side-$lvl.log | sed -E 's/:[0-9]+:[0-9]+:/:/; s/:[0-9]+:/:/' | sort -u > ${{ runner.temp }}/out/$side-$lvl.txt
+            done
+          done
+          for lvl in W=1 W=2 W=3 C=2; do
+            echo "== new with $lvl"
+            comm -13 ${{ runner.temp }}/out/base-$lvl.txt ${{ runner.temp }}/out/head-$lvl.txt
+          done | tee ${{ runner.temp }}/out/new-warnings.txt
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: vcsum-checks
+          path: ${{ runner.temp }}/out
+          retention-days: 30
