@@ -1,0 +1,488 @@
+From 0e3ed9ffd1075521c864ef808c6fa6a3f9d95f9b Mon Sep 17 00:00:00 2001
+From: Showta Ishizaki <zakinko@snowrabbit.org>
+Date: Wed, 23 Dec 2026 00:52:38 +0900
+Subject: [PATCH 2/4] NFSv4: hand ACLs to nfsd on a re-export
+
+Register the operations that nfsd uses on an NFSv4 client mount, and
+translate between the server's ACL attributes and struct nfs4_acl.  The
+xattr handlers stay as they are.
+
+nfsidmap answers an unknown name with nobody, so a name that maps there is
+treated as having no local id and kept as a string.
+
+The cached ACL is one per inode and does not record who read it, and nfsd
+reads on behalf of many users.  What nfsd reads therefore stays out of the
+cache.
+
+On a mount whose idmapper is on, as with sec=krb5, setting an ACL asks the
+idmapper for the name of each id in it.
+
+Unlike nfs4_proc_set_acl(), this path encodes the names itself, so it
+takes the NFS4ERR_BADOWNER retry that turns the idmapper back on, unless
+the ACL carries a name kept as a string.  An ordinary user can already
+turn it on with a chown of their own file to themself.  A chown can only
+send ids of their own, though, whereas an ACL can name any id.
+
+Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
+---
+ fs/nfs/Makefile    |   1 +
+ fs/nfs/nfs4_fs.h   |  11 ++
+ fs/nfs/nfs4acl.c   | 288 +++++++++++++++++++++++++++++++++++++++++++++
+ fs/nfs/nfs4proc.c  |  24 ++--
+ fs/nfs/nfs4super.c |   5 +-
+ 5 files changed, 317 insertions(+), 12 deletions(-)
+ create mode 100644 fs/nfs/nfs4acl.c
+
+diff --git a/fs/nfs/Makefile b/fs/nfs/Makefile
+index c895521f27f3..bd78d3e0cfe2 100644
+--- a/fs/nfs/Makefile
++++ b/fs/nfs/Makefile
+@@ -32,6 +32,7 @@ nfsv4-$(CONFIG_NFS_USE_LEGACY_DNS) += cache_lib.o
+ nfsv4-$(CONFIG_SYSCTL)	+= nfs4sysctl.o
+ nfsv4-$(CONFIG_NFS_V4_0)	+= nfs40client.o nfs40proc.o
+ nfsv4-$(CONFIG_NFS_V4_2)	+= nfs42proc.o nfs42xattr.o
++nfsv4-$(CONFIG_NFS_V4_ACL_REEXPORT) += nfs4acl.o
+ 
+ obj-$(CONFIG_PNFS_FILE_LAYOUT) += filelayout/
+ obj-$(CONFIG_PNFS_BLOCK) += blocklayout/
+diff --git a/fs/nfs/nfs4_fs.h b/fs/nfs/nfs4_fs.h
+index 2ad2efc43bb9..15a740f206ce 100644
+--- a/fs/nfs/nfs4_fs.h
++++ b/fs/nfs/nfs4_fs.h
+@@ -289,6 +289,9 @@ int nfs_atomic_open(struct inode *, struct dentry *, struct file *,
+ /* fs_context.c */
+ extern struct file_system_type nfs4_fs_type;
+ 
++/* nfs4acl.c */
++extern const struct nfs_reexport_ops nfs4_reexport_ops;
++
+ /* nfs4client.c */
+ struct nfs_net;
+ int nfs4_match_client(struct nfs_client *pos, struct nfs_client *new,
+@@ -369,6 +372,13 @@ extern void nfs4_update_changeattr(struct inode *dir,
+ 				   unsigned long cache_validity);
+ extern int nfs4_buf_to_pages_noslab(const void *buf, size_t buflen,
+ 				    struct page **pages);
++extern bool nfs4_server_supports_acls(const struct nfs_server *server,
++				      enum nfs4_acl_type type);
++extern ssize_t nfs4_get_acl_uncached(struct inode *inode, void *buf,
++				     size_t buflen, enum nfs4_acl_type type,
++				     bool cache);
++extern int __nfs4_proc_set_acl(struct inode *inode, const void *buf,
++			       size_t buflen, enum nfs4_acl_type type);
+ extern int nfs4_open_reclaim(struct nfs4_state_owner *, struct nfs4_state *);
+ extern int nfs4_open_expired(struct nfs4_state_owner *, struct nfs4_state *);
+ extern int nfs4_lock_reclaim(struct nfs4_state *state, struct file_lock *request);
+@@ -551,6 +561,7 @@ extern const nfs4_stateid zero_stateid;
+ extern const nfs4_stateid invalid_stateid;
+ 
+ /* nfs4super.c */
++extern const struct super_operations nfs4_sops;
+ struct nfs_mount_info;
+ extern struct nfs_subversion nfs_v4;
+ extern bool nfs4_disable_idmapping;
+diff --git a/fs/nfs/nfs4acl.c b/fs/nfs/nfs4acl.c
+new file mode 100644
+index 000000000000..1004a20abe61
+--- /dev/null
++++ b/fs/nfs/nfs4acl.c
+@@ -0,0 +1,288 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * NFSv4 ACLs of a client mount, for nfsd to re-export.
++ *
++ * The system.nfs4_acl xattrs pass the server's XDR through unparsed.  nfsd
++ * maps ids for its own clients, so it gets a struct nfs4_acl instead.
++ */
++
++#include <linux/cred.h>
++#include <linux/highuid.h>
++#include <linux/nfs_fs.h>
++#include <linux/nfs_reexport.h>
++#include <linux/sunrpc/clnt.h>
++#include <linux/xattr.h>
++
++#include "internal.h"
++#include "nfs4_fs.h"
++#include "nfs4idmap.h"
++#include "nfs4trace.h"
++
++/* RFC 8881 6.2.1.5; the other special identifiers are kept as strings. */
++static const char * const nfs4_acl_special_who[] = {
++	[NFS4_ACL_WHO_OWNER]	= "OWNER@",
++	[NFS4_ACL_WHO_GROUP]	= "GROUP@",
++	[NFS4_ACL_WHO_EVERYONE]	= "EVERYONE@",
++};
++
++/* The namespace that the idmapper makes ids in. */
++static struct user_namespace *nfs4_acl_userns(const struct nfs_server *server)
++{
++	return server->nfs_client->cl_rpcclient->cl_cred->user_ns;
++}
++
++static bool nfs4_acl_map_special(struct nfs4_ace *ace, const char *who, u32 len)
++{
++	int i;
++
++	for (i = NFS4_ACL_WHO_OWNER; i <= NFS4_ACL_WHO_EVERYONE; i++) {
++		if (len != strlen(nfs4_acl_special_who[i]) ||
++		    memcmp(who, nfs4_acl_special_who[i], len))
++			continue;
++		ace->whotype = i;
++		/* RFC 8881 6.2.1.5: not a group, whatever the flag says. */
++		ace->flag &= ~NFS4_ACE_IDENTIFIER_GROUP;
++		return true;
++	}
++	return false;
++}
++
++/*
++ * nfsidmap answers an unknown name with nobody, which is not who the ACL
++ * names, so nobody counts as no mapping.
++ */
++static bool nfs4_acl_map_name(const struct nfs_server *server,
++			      struct nfs4_ace *ace, const char *who, u32 len)
++{
++	struct user_namespace *ns = nfs4_acl_userns(server);
++
++	ace->whotype = NFS4_ACL_WHO_NAMED;
++	if (ace->flag & NFS4_ACE_IDENTIFIER_GROUP)
++		return !nfs_map_group_to_gid(server, who, len, &ace->who_gid) &&
++		       from_kgid(ns, ace->who_gid) != overflowgid;
++	return !nfs_map_name_to_uid(server, who, len, &ace->who_uid) &&
++	       from_kuid(ns, ace->who_uid) != overflowuid;
++}
++
++/* Copies to @strs, and advances it past, a name that has no local id. */
++static const __be32 *nfs4_acl_decode_ace(const struct nfs_server *server,
++					 const __be32 *p, const __be32 *end,
++					 struct nfs4_ace *ace, char **strs)
++{
++	const char *who;
++	u32 len;
++
++	if (end - p < 4)
++		return NULL;
++	ace->type = be32_to_cpup(p++);
++	ace->flag = be32_to_cpup(p++);
++	ace->access_mask = be32_to_cpup(p++);
++	len = be32_to_cpup(p++);
++	if (len == 0 || len > (end - p) * XDR_UNIT)
++		return NULL;
++	who = (const char *)p;
++
++	if (!nfs4_acl_map_special(ace, who, len) &&
++	    !nfs4_acl_map_name(server, ace, who, len)) {
++		ace->whotype = NFS4_ACL_WHO_STRING;
++		ace->who_str = memcpy(*strs, who, len);
++		ace->who_strlen = len;
++		*strs += len;
++	}
++	return p + XDR_QUADLEN(len);
++}
++
++static struct nfs4_acl *nfs4_acl_decode(const struct nfs_server *server,
++					const void *buf, size_t buflen,
++					enum nfs4_acl_type type)
++{
++	const __be32 *p = buf, *end = p + buflen / XDR_UNIT;
++	u32 i, naces, flag = 0;
++	struct nfs4_acl *acl;
++	char *strs;
++
++	/* struct nfsacl41, RFC 8881 6.4.3.2, begins with a flag word. */
++	if (buflen % XDR_UNIT || end - p < (type == NFS4ACL_ACL ? 1 : 2))
++		return ERR_PTR(-EIO);
++	if (type != NFS4ACL_ACL)
++		flag = be32_to_cpup(p++);
++	naces = be32_to_cpup(p++);
++	/* An ACE is at least five words. */
++	if (naces > (end - p) / 5)
++		return ERR_PTR(-EIO);
++
++	/* The names kept follow the array.  Together they fit in @buflen. */
++	acl = kvmalloc(struct_size(acl, aces, naces) + buflen, GFP_KERNEL);
++	if (!acl)
++		return ERR_PTR(-ENOMEM);
++	acl->flag = flag;
++	acl->naces = naces;
++	strs = (char *)&acl->aces[naces];
++	for (i = 0; i < naces && p; i++)
++		p = nfs4_acl_decode_ace(server, p, end, &acl->aces[i], &strs);
++	if (p != end) {
++		kvfree(acl);
++		return ERR_PTR(-EIO);
++	}
++	return acl;
++}
++
++/*
++ * Points @who at the name to send for @ace, which may be in @name.
++ * Returns its length or a negative errno, or -NFS4ERR_BADOWNER for an id that
++ * has no name to send.
++ */
++static int nfs4_acl_who(const struct nfs_server *server,
++			const struct nfs4_ace *ace, char *name, size_t namelen,
++			const char **who)
++{
++	struct user_namespace *ns = nfs4_acl_userns(server);
++
++	switch (ace->whotype) {
++	case NFS4_ACL_WHO_NAMED:
++		*who = name;
++		/* The idmapper would send an id it cannot map as nobody. */
++		if (ace->flag & NFS4_ACE_IDENTIFIER_GROUP) {
++			if (!kgid_has_mapping(ns, ace->who_gid))
++				return -NFS4ERR_BADOWNER;
++			return nfs_map_gid_to_group(server, ace->who_gid, name,
++						    namelen);
++		}
++		if (!kuid_has_mapping(ns, ace->who_uid))
++			return -NFS4ERR_BADOWNER;
++		return nfs_map_uid_to_name(server, ace->who_uid, name, namelen);
++	case NFS4_ACL_WHO_STRING:
++		*who = ace->who_str;
++		return ace->who_strlen;
++	default:
++		*who = nfs4_acl_special_who[ace->whotype];
++		return strlen(*who);
++	}
++}
++
++static ssize_t nfs4_acl_encode(const struct nfs_server *server,
++			       const struct nfs4_acl *acl,
++			       enum nfs4_acl_type type, void *buf, size_t buflen)
++{
++	__be32 *p = buf, *end = p + buflen / XDR_UNIT;
++	const struct nfs4_ace *ace;
++	char name[IDMAP_NAMESZ];
++	const char *who;
++	int len;
++
++	if (type != NFS4ACL_ACL)
++		*p++ = cpu_to_be32(acl->flag);
++	*p++ = cpu_to_be32(acl->naces);
++	for (ace = acl->aces; ace < acl->aces + acl->naces; ace++) {
++		len = nfs4_acl_who(server, ace, name, sizeof(name), &who);
++		if (len < 0)
++			return len;
++		if (end - p < 4 + XDR_QUADLEN(len))
++			return -E2BIG;
++		*p++ = cpu_to_be32(ace->type);
++		*p++ = cpu_to_be32(ace->flag);
++		*p++ = cpu_to_be32(ace->access_mask);
++		p = xdr_encode_opaque(p, who, len);
++	}
++	return (void *)p - buf;
++}
++
++static bool nfs4_acl_has_string(const struct nfs4_acl *acl)
++{
++	u32 i;
++
++	for (i = 0; i < acl->naces; i++)
++		if (acl->aces[i].whotype == NFS4_ACL_WHO_STRING)
++			return true;
++	return false;
++}
++
++static bool nfs4_reexport_supports_acl(const struct super_block *sb,
++				       enum nfs4_acl_type type)
++{
++	return sb->s_op == &nfs4_sops &&
++	       nfs4_server_supports_acls(NFS_SB(sb), type);
++}
++
++static u32 nfs4_reexport_aclsupport(const struct super_block *sb)
++{
++	return NFS_SB(sb)->acl_bitmask;
++}
++
++/*
++ * The ACL cache is one per inode and does not record who read it, and nfsd
++ * reads on behalf of many users.  So ask the server each time, and do not
++ * fill the cache.
++ */
++static struct nfs4_acl *nfs4_reexport_get_acl(struct dentry *dentry,
++					      enum nfs4_acl_type type)
++{
++	struct inode *inode = d_inode(dentry);
++	struct nfs4_acl *acl;
++	ssize_t len;
++	void *buf;
++
++	/* A referral has no filehandle to ask about. */
++	if (NFS_FH(inode)->size == 0)
++		return ERR_PTR(-EOPNOTSUPP);
++	/* The limit on an ACL is the one that the xattrs have. */
++	buf = kvmalloc(XATTR_SIZE_MAX, GFP_KERNEL);
++	if (!buf)
++		return ERR_PTR(-ENOMEM);
++	len = nfs4_get_acl_uncached(inode, buf, XATTR_SIZE_MAX, type, false);
++	if (len == -ERANGE)
++		len = -ESERVERFAULT;
++	acl = len < 0 ? ERR_PTR(len) :
++			nfs4_acl_decode(NFS_SERVER(inode), buf, len, type);
++	kvfree(buf);
++	return acl;
++}
++
++/*
++ * A server that refuses a numeric id turns the idmapper back on, in
++ * nfs4_handle_exception(), so each attempt encodes the ids again.  A name
++ * kept as a string is a remote user's, and its refusal must not change how
++ * the mount sends ids.
++ */
++static int nfs4_reexport_set_acl(struct dentry *dentry, enum nfs4_acl_type type,
++				 const struct nfs4_acl *acl)
++{
++	struct inode *inode = d_inode(dentry);
++	struct nfs_server *server = NFS_SERVER(inode);
++	bool has_string = nfs4_acl_has_string(acl);
++	struct nfs4_exception exception = { };
++	ssize_t len;
++	void *buf;
++	int err;
++
++	if (NFS_FH(inode)->size == 0)
++		return -EOPNOTSUPP;
++	buf = kvmalloc(XATTR_SIZE_MAX, GFP_KERNEL);
++	if (!buf)
++		return -ENOMEM;
++	do {
++		len = nfs4_acl_encode(server, acl, type, buf, XATTR_SIZE_MAX);
++		if (len < 0) {
++			err = len;
++			break;
++		}
++		err = __nfs4_proc_set_acl(inode, buf, len, type);
++		trace_nfs4_set_acl(inode, err);
++		if ((err == -NFS4ERR_BADOWNER || err == -NFS4ERR_BADNAME) &&
++		    (has_string || !(server->caps & NFS_CAP_UIDGID_NOMAP))) {
++			err = -NFS4ERR_BADOWNER;
++			break;
++		}
++		err = nfs4_handle_exception(server, err, &exception);
++	} while (exception.retry);
++	kvfree(buf);
++	return err;
++}
++
++const struct nfs_reexport_ops nfs4_reexport_ops = {
++	.owner		= THIS_MODULE,
++	.supports_acl	= nfs4_reexport_supports_acl,
++	.aclsupport	= nfs4_reexport_aclsupport,
++	.get_acl	= nfs4_reexport_get_acl,
++	.set_acl	= nfs4_reexport_set_acl,
++};
+diff --git a/fs/nfs/nfs4proc.c b/fs/nfs/nfs4proc.c
+index 6759fa61b9b4..267109206a7c 100644
+--- a/fs/nfs/nfs4proc.c
++++ b/fs/nfs/nfs4proc.c
+@@ -5986,8 +5986,8 @@ int nfs4_proc_commit(struct file *dst, __u64 offset, __u32 count, struct nfs_com
+ 	return status;
+ }
+ 
+-static bool nfs4_server_supports_acls(const struct nfs_server *server,
+-				      enum nfs4_acl_type type)
++bool nfs4_server_supports_acls(const struct nfs_server *server,
++			       enum nfs4_acl_type type)
+ {
+ 	switch (type) {
+ 	default:
+@@ -6120,7 +6120,8 @@ static void nfs4_write_cached_acl(struct inode *inode, struct page **pages,
+  * the server, this time with the input buf of the required size.
+  */
+ static ssize_t __nfs4_get_acl_uncached(struct inode *inode, void *buf,
+-				       size_t buflen, enum nfs4_acl_type type)
++				       size_t buflen, enum nfs4_acl_type type,
++				       bool cache)
+ {
+ 	struct page **pages;
+ 	struct nfs_getaclargs args = {
+@@ -6179,8 +6180,9 @@ static ssize_t __nfs4_get_acl_uncached(struct inode *inode, void *buf,
+ 		ret = -ERANGE;
+ 		goto out_free;
+ 	}
+-	nfs4_write_cached_acl(inode, pages, res.acl_data_offset, res.acl_len,
+-			      type);
++	if (cache)
++		nfs4_write_cached_acl(inode, pages, res.acl_data_offset,
++				      res.acl_len, type);
+ 	if (buf) {
+ 		if (res.acl_len > buflen) {
+ 			ret = -ERANGE;
+@@ -6199,15 +6201,15 @@ static ssize_t __nfs4_get_acl_uncached(struct inode *inode, void *buf,
+ 	return ret;
+ }
+ 
+-static ssize_t nfs4_get_acl_uncached(struct inode *inode, void *buf,
+-				     size_t buflen, enum nfs4_acl_type type)
++ssize_t nfs4_get_acl_uncached(struct inode *inode, void *buf, size_t buflen,
++			      enum nfs4_acl_type type, bool cache)
+ {
+ 	struct nfs4_exception exception = {
+ 		.interruptible = true,
+ 	};
+ 	ssize_t ret;
+ 	do {
+-		ret = __nfs4_get_acl_uncached(inode, buf, buflen, type);
++		ret = __nfs4_get_acl_uncached(inode, buf, buflen, type, cache);
+ 		trace_nfs4_get_acl(inode, ret);
+ 		if (ret >= 0)
+ 			break;
+@@ -6236,11 +6238,11 @@ static ssize_t nfs4_proc_get_acl(struct inode *inode, void *buf, size_t buflen,
+ 		/* -ENOENT is returned if there is no ACL or if there is an ACL
+ 		 * but no cached acl data, just the acl length */
+ 		return ret;
+-	return nfs4_get_acl_uncached(inode, buf, buflen, type);
++	return nfs4_get_acl_uncached(inode, buf, buflen, type, true);
+ }
+ 
+-static int __nfs4_proc_set_acl(struct inode *inode, const void *buf,
+-			       size_t buflen, enum nfs4_acl_type type)
++int __nfs4_proc_set_acl(struct inode *inode, const void *buf,
++			size_t buflen, enum nfs4_acl_type type)
+ {
+ 	struct nfs_server *server = NFS_SERVER(inode);
+ 	struct page *pages[NFS4ACL_MAXPAGES];
+diff --git a/fs/nfs/nfs4super.c b/fs/nfs/nfs4super.c
+index 9c5895b551a1..9c0c1ffa2749 100644
+--- a/fs/nfs/nfs4super.c
++++ b/fs/nfs/nfs4super.c
+@@ -7,6 +7,7 @@
+ #include <linux/mount.h>
+ #include <linux/nfs4_mount.h>
+ #include <linux/nfs_fs.h>
++#include <linux/nfs_reexport.h>
+ #include <linux/nfs_ssc.h>
+ #include "delegation.h"
+ #include "internal.h"
+@@ -21,7 +22,7 @@
+ static int nfs4_write_inode(struct inode *inode, struct writeback_control *wbc);
+ static void nfs4_evict_inode(struct inode *inode);
+ 
+-static const struct super_operations nfs4_sops = {
++const struct super_operations nfs4_sops = {
+ 	.alloc_inode	= nfs_alloc_inode,
+ 	.free_inode	= nfs_free_inode,
+ 	.write_inode	= nfs4_write_inode,
+@@ -285,6 +286,7 @@ static int __init init_nfs_v4(void)
+ #ifdef CONFIG_NFS_V4_2
+ 	nfs42_ssc_register_ops();
+ #endif
++	nfs_reexport_register(&nfs4_reexport_ops);
+ 	register_nfs_version(&nfs_v4);
+ 	return 0;
+ out2:
+@@ -301,6 +303,7 @@ static void __exit exit_nfs_v4(void)
+ 	nfs4_pnfs_v3_ds_connect_unload();
+ 
+ 	unregister_nfs_version(&nfs_v4);
++	nfs_reexport_unregister();
+ #ifdef CONFIG_NFS_V4_2
+ 	nfs4_xattr_cache_exit();
+ 	nfs42_ssc_unregister_ops();
+-- 
+2.54.0 (Apple Git-157)
+

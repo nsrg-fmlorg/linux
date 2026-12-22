@@ -1,0 +1,546 @@
+From fd1c39b99912428dd8ac63b85c031c4215e9b56a Mon Sep 17 00:00:00 2001
+From: Showta Ishizaki <zakinko@snowrabbit.org>
+Date: Wed, 23 Dec 2026 00:55:22 +0900
+Subject: [PATCH 4/4] nfsd: serve dacl and sacl on a re-export
+
+The dacl and sacl attributes of NFSv4.1 carry what acl cannot: the flags
+that automatic inheritance works with.  The NFSv4 client reads and writes
+them, but a client of a re-export is told that they do not exist.
+
+Pass them through where the server underneath has them, each on its own,
+since RFC 8881 6.4.3.2 allows a server to have one without the other.
+Every other filesystem still refuses them with NFS4ERR_ATTRNOTSUPP, but
+when the operation runs, no longer while it is decoded.
+
+What RFC 8881 has the server check is checked here: acl and either of the
+two may not be set in one request (6.4.1), each holds only its own ACE
+types (6.2.2, 6.2.3), and only three flags are defined (6.4.3.2).  The
+first two are NFS4ERR_ATTRNOTSUPP, and the client turns that error from
+the server underneath into -EIO.
+
+Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
+---
+ fs/nfsd/acl.h      |   2 +
+ fs/nfsd/attr4.h    |   5 +-
+ fs/nfsd/nfs4acl.c  |  64 ++++++++++++++++++++++++++
+ fs/nfsd/nfs4proc.c |  38 +++++++++++++++
+ fs/nfsd/nfs4xdr.c  | 112 +++++++++++++++++++++++++++++++++++++++++----
+ fs/nfsd/vfs.h      |   7 ++-
+ fs/nfsd/xdr4.h     |   6 +++
+ 7 files changed, 222 insertions(+), 12 deletions(-)
+
+diff --git a/fs/nfsd/acl.h b/fs/nfsd/acl.h
+index 20032cf07c06..67ddd78544c7 100644
+--- a/fs/nfsd/acl.h
++++ b/fs/nfsd/acl.h
+@@ -58,6 +58,8 @@ void nfsd4_set_passthrough_acls(struct dentry *dentry, struct nfsd_attrs *attr);
+ __be32 nfsd4_acl_to_attr(struct svc_rqst *rqstp, struct inode *inode,
+ 			 enum nfs_ftype4 type, struct nfs4_acl *acl,
+ 			 struct nfsd_attrs *attr);
++__be32 nfsd4_acl41_to_attr(struct svc_rqst *rqstp, struct nfs4_acl *dacl,
++			   struct nfs4_acl *sacl, struct nfsd_attrs *attr);
+ 
+ /* A re-exported NFSv4 mount: its server's ACLs are passed through as they are. */
+ static inline bool nfsd4_acl_passthrough(const struct inode *inode,
+diff --git a/fs/nfsd/attr4.h b/fs/nfsd/attr4.h
+index f942831bbdc7..4460ee8e3bdb 100644
+--- a/fs/nfsd/attr4.h
++++ b/fs/nfsd/attr4.h
+@@ -54,7 +54,8 @@
+ 	NFSD4_SUPPORTED_ATTRS_WORD0
+ 
+ #define NFSD4_1_SUPPORTED_ATTRS_WORD1 \
+-	(NFSD4_SUPPORTED_ATTRS_WORD1	| PNFSD_SUPPORTED_ATTRS_WORD1)
++	(NFSD4_SUPPORTED_ATTRS_WORD1	| PNFSD_SUPPORTED_ATTRS_WORD1 | \
++	 FATTR4_WORD1_DACL | FATTR4_WORD1_SACL)
+ 
+ #define NFSD4_1_SUPPORTED_ATTRS_WORD2 \
+ 	(NFSD4_SUPPORTED_ATTRS_WORD2	| PNFSD_SUPPORTED_ATTRS_WORD2 | \
+@@ -104,7 +105,7 @@
+ #define NFSD_WRITEABLE_ATTRS_WORD1 \
+ 	(FATTR4_WORD1_MODE | FATTR4_WORD1_OWNER | FATTR4_WORD1_OWNER_GROUP \
+ 	| FATTR4_WORD1_TIME_ACCESS_SET | FATTR4_WORD1_TIME_CREATE \
+-	| FATTR4_WORD1_TIME_MODIFY_SET)
++	| FATTR4_WORD1_TIME_MODIFY_SET | FATTR4_WORD1_DACL | FATTR4_WORD1_SACL)
+ #ifdef CONFIG_NFSD_V4_SECURITY_LABEL
+ #define MAYBE_FATTR4_WORD2_SECURITY_LABEL \
+ 	FATTR4_WORD2_SECURITY_LABEL
+diff --git a/fs/nfsd/nfs4acl.c b/fs/nfsd/nfs4acl.c
+index 21db680f46b0..ec46703b8bf6 100644
+--- a/fs/nfsd/nfs4acl.c
++++ b/fs/nfsd/nfs4acl.c
+@@ -202,6 +202,12 @@ void nfsd4_set_passthrough_acls(struct dentry *dentry, struct nfsd_attrs *attr)
+ 	if (attr->na_acl)
+ 		attr->na_paclerr = nfsd4_set_passthrough_acl(dentry, NFS4ACL_ACL,
+ 							     attr->na_acl);
++	if (attr->na_dacl)
++		attr->na_daclerr = nfsd4_set_passthrough_acl(dentry, NFS4ACL_DACL,
++							     attr->na_dacl);
++	if (attr->na_sacl)
++		attr->na_saclerr = nfsd4_set_passthrough_acl(dentry, NFS4ACL_SACL,
++							     attr->na_sacl);
+ }
+ 
+ int
+@@ -963,6 +969,64 @@ __be32 nfsd4_acl_to_attr(struct svc_rqst *rqstp, struct inode *inode,
+ 		return nfserrno(host_error);
+ }
+ 
++static __be32 nfsd4_check_acl41(const struct nfs4_acl *acl, u32 type0,
++				u32 type1)
++{
++	u32 i;
++
++	/* RFC 8881 6.4.3.2 */
++	if (acl->flag & ~(NFS4_ACL_AUTO_INHERIT | NFS4_ACL_PROTECTED |
++			  NFS4_ACL_DEFAULTED))
++		return nfserr_inval;
++	for (i = 0; i < acl->naces; i++)
++		if (acl->aces[i].type != type0 && acl->aces[i].type != type1)
++			return nfserr_attrnotsupp;
++	return nfs_ok;
++}
++
++/**
++ * nfsd4_acl41_to_attr - check the dacl and sacl of a request and take them
++ * @rqstp: RPC execution context
++ * @dacl: the dacl to set, or NULL
++ * @sacl: the sacl to set, or NULL
++ * @attr: where they go; it does not own them
++ *
++ * check_attr_support() has made sure that the filesystem has them.
++ *
++ * Return: nfs_ok or an NFS status in network byte order.
++ */
++__be32 nfsd4_acl41_to_attr(struct svc_rqst *rqstp, struct nfs4_acl *dacl,
++			   struct nfs4_acl *sacl, struct nfsd_attrs *attr)
++{
++	__be32 status;
++
++	if (dacl) {
++		/* RFC 8881 6.2.2 */
++		status = nfsd4_check_acl41(dacl,
++					   NFS4_ACE_ACCESS_ALLOWED_ACE_TYPE,
++					   NFS4_ACE_ACCESS_DENIED_ACE_TYPE);
++		if (status)
++			return status;
++		status = nfsd4_acl_map_names(rqstp, dacl, true);
++		if (status)
++			return status;
++	}
++	if (sacl) {
++		/* RFC 8881 6.2.3 */
++		status = nfsd4_check_acl41(sacl,
++					   NFS4_ACE_SYSTEM_AUDIT_ACE_TYPE,
++					   NFS4_ACE_SYSTEM_ALARM_ACE_TYPE);
++		if (status)
++			return status;
++		status = nfsd4_acl_map_names(rqstp, sacl, true);
++		if (status)
++			return status;
++	}
++	attr->na_dacl = dacl;
++	attr->na_sacl = sacl;
++	return nfs_ok;
++}
++
+ static short
+ ace2type(struct nfs4_ace *ace)
+ {
+diff --git a/fs/nfsd/nfs4proc.c b/fs/nfsd/nfs4proc.c
+index 2021a140cf9d..515a21faacbb 100644
+--- a/fs/nfsd/nfs4proc.c
++++ b/fs/nfsd/nfs4proc.c
+@@ -148,6 +148,16 @@ check_attr_support(struct nfsd4_compound_state *cstate, u32 *bmval,
+ 	if ((bmval[0] & FATTR4_WORD0_ACL) &&
+ 	    !nfsd4_acl_supported(d_inode(dentry)))
+ 		return nfserr_attrnotsupp;
++	if ((bmval[1] & FATTR4_WORD1_DACL) &&
++	    !nfsd4_acl_passthrough(d_inode(dentry), NFS4ACL_DACL))
++		return nfserr_attrnotsupp;
++	if ((bmval[1] & FATTR4_WORD1_SACL) &&
++	    !nfsd4_acl_passthrough(d_inode(dentry), NFS4ACL_SACL))
++		return nfserr_attrnotsupp;
++	/* RFC 8881 6.4.1 forbids setting them together, not verifying them. */
++	if (writable && (bmval[0] & FATTR4_WORD0_ACL) &&
++	    (bmval[1] & (FATTR4_WORD1_DACL | FATTR4_WORD1_SACL)))
++		return nfserr_attrnotsupp;
+ 	if ((bmval[2] & (FATTR4_WORD2_POSIX_DEFAULT_ACL |
+ 					FATTR4_WORD2_POSIX_ACCESS_ACL)) &&
+ 					!IS_POSIXACL(d_inode(dentry)))
+@@ -411,6 +421,12 @@ nfsd4_create_file(struct svc_rqst *rqstp, struct svc_fh *fhp,
+ 		attrs.na_dpacl = posix_acl_dup(open->op_dpacl);
+ 		attrs.na_pacl = posix_acl_dup(open->op_pacl);
+ 	}
++	if (is_create_with_attrs(open)) {
++		status = nfsd4_acl41_to_attr(rqstp, open->op_dacl,
++					     open->op_sacl, &attrs);
++		if (status)
++			goto out;
++	}
+ 
+ 	if (nfsd4_create_is_exclusive(open->op_createmode)) {
+ 		u32 *verifier = (u32 *)open->op_verf.data;
+@@ -522,6 +538,10 @@ nfsd4_create_file(struct svc_rqst *rqstp, struct svc_fh *fhp,
+ 		open->op_bmval[2] &= ~FATTR4_WORD2_POSIX_DEFAULT_ACL;
+ 	if (attrs.na_paclerr)
+ 		open->op_bmval[2] &= ~FATTR4_WORD2_POSIX_ACCESS_ACL;
++	if (attrs.na_daclerr)
++		open->op_bmval[1] &= ~FATTR4_WORD1_DACL;
++	if (attrs.na_saclerr)
++		open->op_bmval[1] &= ~FATTR4_WORD1_SACL;
+ out:
+ 	nfsd_attrs_free(&attrs);
+ 	return status;
+@@ -998,6 +1018,10 @@ nfsd4_create(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
+ 		if (status != nfs_ok)
+ 			goto out_aftermask;
+ 	}
++	status = nfsd4_acl41_to_attr(rqstp, create->cr_dacl, create->cr_sacl,
++				     &attrs);
++	if (status != nfs_ok)
++		goto out_aftermask;
+ 	current->fs->umask = create->cr_umask;
+ 	switch (create->cr_type) {
+ 	case NF4LNK:
+@@ -1062,6 +1086,10 @@ nfsd4_create(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
+ 		create->cr_bmval[2] &= ~FATTR4_WORD2_POSIX_DEFAULT_ACL;
+ 	if (attrs.na_paclerr)
+ 		create->cr_bmval[2] &= ~FATTR4_WORD2_POSIX_ACCESS_ACL;
++	if (attrs.na_daclerr)
++		create->cr_bmval[1] &= ~FATTR4_WORD1_DACL;
++	if (attrs.na_saclerr)
++		create->cr_bmval[1] &= ~FATTR4_WORD1_SACL;
+ 	set_change_info(&create->cr_cinfo, &cstate->current_fh);
+ 	fh_dup2(&cstate->current_fh, &resfh);
+ out:
+@@ -1522,6 +1550,10 @@ nfsd4_setattr(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
+ 					   setattr->sa_acl, &attrs);
+ 		if (status)
+ 			goto out;
++		status = nfsd4_acl41_to_attr(rqstp, setattr->sa_dacl,
++					     setattr->sa_sacl, &attrs);
++		if (status)
++			goto out;
+ 		save_no_wcc = cstate->current_fh.fh_no_wcc;
+ 		cstate->current_fh.fh_no_wcc = true;
+ 		status = nfsd_setattr(rqstp, &cstate->current_fh, &attrs, NULL);
+@@ -1532,6 +1564,10 @@ nfsd4_setattr(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
+ 			status = nfserrno(attrs.na_dpaclerr);
+ 		if (!status)
+ 			status = nfserrno(attrs.na_paclerr);
++		if (!status)
++			status = nfserrno(attrs.na_daclerr);
++		if (!status)
++			status = nfserrno(attrs.na_saclerr);
+ 		if (status)
+ 			goto out;
+ 		/*
+@@ -3824,6 +3860,8 @@ static u32 nfsd4_getattr_rsize(const struct svc_rqst *rqstp,
+ 
+ 	if (bmap0 & FATTR4_WORD0_ACL)
+ 		return nfsd4_max_payload(rqstp);
++	if (bmap1 & (FATTR4_WORD1_DACL | FATTR4_WORD1_SACL))
++		return nfsd4_max_payload(rqstp);
+ 	if (bmap0 & FATTR4_WORD0_FS_LOCATIONS)
+ 		return nfsd4_max_payload(rqstp);
+ 
+diff --git a/fs/nfsd/nfs4xdr.c b/fs/nfsd/nfs4xdr.c
+index 467e3bcbca56..e6b1a7c819e2 100644
+--- a/fs/nfsd/nfs4xdr.c
++++ b/fs/nfsd/nfs4xdr.c
+@@ -367,6 +367,21 @@ nfsd4_decode_acl(struct nfsd4_compoundargs *argp, struct nfs4_acl **acl)
+ 	return nfs_ok;
+ }
+ 
++/* struct nfsacl41, RFC 8881 6.4.3.2 */
++static noinline __be32
++nfsd4_decode_acl41(struct nfsd4_compoundargs *argp, struct nfs4_acl **acl)
++{
++	__be32 status;
++	u32 flag;
++
++	if (xdr_stream_decode_u32(argp->xdr, &flag) < 0)
++		return nfserr_bad_xdr;
++	status = nfsd4_decode_acl(argp, acl);
++	if (status == nfs_ok)
++		(*acl)->flag = flag;
++	return status;
++}
++
+ static noinline __be32
+ nfsd4_decode_security_label(struct nfsd4_compoundargs *argp,
+ 			    struct xdr_netobj *label)
+@@ -521,6 +536,7 @@ nfsd4_decode_posixacl(struct nfsd4_compoundargs *argp, struct posix_acl **acl)
+ static __be32
+ nfsd4_decode_fattr4(struct nfsd4_compoundargs *argp, u32 *bmval, u32 bmlen,
+ 		    struct iattr *iattr, struct nfs4_acl **acl,
++		    struct nfs4_acl **dacl, struct nfs4_acl **sacl,
+ 		    struct xdr_netobj *label, int *umask,
+ 		    struct posix_acl **dpaclp, struct posix_acl **paclp,
+ 		    struct timespec64 *deleg_atime,
+@@ -655,6 +671,20 @@ nfsd4_decode_fattr4(struct nfsd4_compoundargs *argp, u32 *bmval, u32 bmlen,
+ 			return nfserr_bad_xdr;
+ 		}
+ 	}
++	if (bmval[1] & FATTR4_WORD1_DACL) {
++		status = nfsd4_decode_acl41(argp, dacl);
++		if (status)
++			return status;
++	} else {
++		*dacl = NULL;
++	}
++	if (bmval[1] & FATTR4_WORD1_SACL) {
++		status = nfsd4_decode_acl41(argp, sacl);
++		if (status)
++			return status;
++	} else {
++		*sacl = NULL;
++	}
+ 	label->len = 0;
+ 	if (IS_ENABLED(CONFIG_NFSD_V4_SECURITY_LABEL) &&
+ 	    bmval[2] & FATTR4_WORD2_SECURITY_LABEL) {
+@@ -1036,6 +1066,7 @@ nfsd4_decode_create(struct nfsd4_compoundargs *argp, union nfsd4_op_u *u)
+ 	status = nfsd4_decode_fattr4(argp, create->cr_bmval,
+ 				    ARRAY_SIZE(create->cr_bmval),
+ 				    &create->cr_iattr, &create->cr_acl,
++				    &create->cr_dacl, &create->cr_sacl,
+ 				    &create->cr_label, &create->cr_umask,
+ 				    &create->cr_dpacl, &create->cr_pacl,
+ 				    NULL, NULL);
+@@ -1189,6 +1220,7 @@ nfsd4_decode_createhow4(struct nfsd4_compoundargs *argp, struct nfsd4_open *open
+ 		status = nfsd4_decode_fattr4(argp, open->op_bmval,
+ 					     ARRAY_SIZE(open->op_bmval),
+ 					     &open->op_iattr, &open->op_acl,
++					     &open->op_dacl, &open->op_sacl,
+ 					     &open->op_label, &open->op_umask,
+ 					     &open->op_dpacl, &open->op_pacl,
+ 					     NULL, NULL);
+@@ -1209,6 +1241,7 @@ nfsd4_decode_createhow4(struct nfsd4_compoundargs *argp, struct nfsd4_open *open
+ 		status = nfsd4_decode_fattr4(argp, open->op_bmval,
+ 					     ARRAY_SIZE(open->op_bmval),
+ 					     &open->op_iattr, &open->op_acl,
++					     &open->op_dacl, &open->op_sacl,
+ 					     &open->op_label, &open->op_umask,
+ 					     &open->op_dpacl, &open->op_pacl,
+ 					     NULL, NULL);
+@@ -1538,6 +1571,7 @@ nfsd4_decode_setattr(struct nfsd4_compoundargs *argp, union nfsd4_op_u *u)
+ 	return nfsd4_decode_fattr4(argp, setattr->sa_bmval,
+ 				   ARRAY_SIZE(setattr->sa_bmval),
+ 				   &setattr->sa_iattr, &setattr->sa_acl,
++				   &setattr->sa_dacl, &setattr->sa_sacl,
+ 				   &setattr->sa_label, NULL, &setattr->sa_dpacl,
+ 				   &setattr->sa_pacl, &setattr->sa_deleg_atime,
+ 				   &setattr->sa_deleg_mtime);
+@@ -3303,6 +3337,8 @@ struct nfsd4_fattr_args {
+ 	struct kstat		stat;
+ 	struct kstatfs		statfs;
+ 	struct nfs4_acl		*acl;
++	struct nfs4_acl		*dacl;
++	struct nfs4_acl		*sacl;
+ 	u64			change_attr;
+ #ifdef CONFIG_NFSD_V4_SECURITY_LABEL
+ 	struct lsm_context	context;
+@@ -3345,6 +3381,17 @@ static __be32 nfsd4_encode_fattr4__false(struct xdr_stream *xdr,
+ 	return nfsd4_encode_bool(xdr, false);
+ }
+ 
++/* RFC 8881 6.4.3.2: a server may have a dacl without a sacl, or a sacl alone. */
++static void nfsd4_clear_unsupported_acls(u32 *supp, const struct inode *inode)
++{
++	if (!nfsd4_acl_supported(inode))
++		supp[0] &= ~FATTR4_WORD0_ACL;
++	if (!nfsd4_acl_passthrough(inode, NFS4ACL_DACL))
++		supp[1] &= ~FATTR4_WORD1_DACL;
++	if (!nfsd4_acl_passthrough(inode, NFS4ACL_SACL))
++		supp[1] &= ~FATTR4_WORD1_SACL;
++}
++
+ static __be32 nfsd4_encode_fattr4_supported_attrs(struct xdr_stream *xdr,
+ 						  const struct nfsd4_fattr_args *args)
+ {
+@@ -3353,8 +3400,7 @@ static __be32 nfsd4_encode_fattr4_supported_attrs(struct xdr_stream *xdr,
+ 	u32 supp[3];
+ 
+ 	memcpy(supp, nfsd_suppattrs[minorversion], sizeof(supp));
+-	if (!nfsd4_acl_supported(d_inode(args->dentry)))
+-		supp[0] &= ~FATTR4_WORD0_ACL;
++	nfsd4_clear_unsupported_acls(supp, d_inode(args->dentry));
+ 	if (!args->contextsupport)
+ 		supp[2] &= ~FATTR4_WORD2_SECURITY_LABEL;
+ 
+@@ -3491,10 +3537,10 @@ static __be32 nfsd4_encode_fattr4_aclsupport(struct xdr_stream *xdr,
+ 	return nfsd4_encode_uint32_t(xdr, mask);
+ }
+ 
+-static __be32 nfsd4_encode_fattr4_acl(struct xdr_stream *xdr,
+-				      const struct nfsd4_fattr_args *args)
++static __be32 nfsd4_encode_nfsaces(struct xdr_stream *xdr,
++				   const struct nfsd4_fattr_args *args,
++				   struct nfs4_acl *acl)
+ {
+-	struct nfs4_acl *acl = args->acl;
+ 	struct nfs4_ace *ace;
+ 	__be32 status;
+ 
+@@ -3514,6 +3560,34 @@ static __be32 nfsd4_encode_fattr4_acl(struct xdr_stream *xdr,
+ 	return nfs_ok;
+ }
+ 
++static __be32 nfsd4_encode_fattr4_acl(struct xdr_stream *xdr,
++				      const struct nfsd4_fattr_args *args)
++{
++	return nfsd4_encode_nfsaces(xdr, args, args->acl);
++}
++
++/* struct nfsacl41, RFC 8881 6.4.3.2 */
++static __be32 nfsd4_encode_nfsacl41(struct xdr_stream *xdr,
++				    const struct nfsd4_fattr_args *args,
++				    struct nfs4_acl *acl)
++{
++	if (xdr_stream_encode_u32(xdr, acl->flag) != XDR_UNIT)
++		return nfserr_resource;
++	return nfsd4_encode_nfsaces(xdr, args, acl);
++}
++
++static __be32 nfsd4_encode_fattr4_dacl(struct xdr_stream *xdr,
++				       const struct nfsd4_fattr_args *args)
++{
++	return nfsd4_encode_nfsacl41(xdr, args, args->dacl);
++}
++
++static __be32 nfsd4_encode_fattr4_sacl(struct xdr_stream *xdr,
++				       const struct nfsd4_fattr_args *args)
++{
++	return nfsd4_encode_nfsacl41(xdr, args, args->sacl);
++}
++
+ static __be32 nfsd4_encode_fattr4_case_insensitive(struct xdr_stream *xdr,
+ 					const struct nfsd4_fattr_args *args)
+ {
+@@ -3785,8 +3859,7 @@ static __be32 nfsd4_encode_fattr4_suppattr_exclcreat(struct xdr_stream *xdr,
+ 	u32 supp[3];
+ 
+ 	memcpy(supp, nfsd_suppattrs[resp->cstate.minorversion], sizeof(supp));
+-	if (!nfsd4_acl_supported(d_inode(args->dentry)))
+-		supp[0] &= ~FATTR4_WORD0_ACL;
++	nfsd4_clear_unsupported_acls(supp, d_inode(args->dentry));
+ 	if (!args->contextsupport)
+ 		supp[2] &= ~FATTR4_WORD2_SECURITY_LABEL;
+ 
+@@ -3977,8 +4050,8 @@ static const nfsd4_enc_attr nfsd4_enc_fattr4_encode_ops[] = {
+ 	[FATTR4_MOUNTED_ON_FILEID]	= nfsd4_encode_fattr4_mounted_on_fileid,
+ 	[FATTR4_DIR_NOTIF_DELAY]	= nfsd4_encode_fattr4__noop,
+ 	[FATTR4_DIRENT_NOTIF_DELAY]	= nfsd4_encode_fattr4__noop,
+-	[FATTR4_DACL]			= nfsd4_encode_fattr4__noop,
+-	[FATTR4_SACL]			= nfsd4_encode_fattr4__noop,
++	[FATTR4_DACL]			= nfsd4_encode_fattr4_dacl,
++	[FATTR4_SACL]			= nfsd4_encode_fattr4_sacl,
+ 	[FATTR4_CHANGE_POLICY]		= nfsd4_encode_fattr4__noop,
+ 	[FATTR4_FS_STATUS]		= nfsd4_encode_fattr4__noop,
+ 
+@@ -4092,6 +4165,8 @@ nfsd4_encode_fattr4(struct svc_rqst *rqstp, struct xdr_stream *xdr,
+ 	args.dentry = dentry;
+ 	args.ignore_crossmnt = (ignore_crossmnt != 0);
+ 	args.acl = NULL;
++	args.dacl = NULL;
++	args.sacl = NULL;
+ #ifdef CONFIG_NFSD_V4_SECURITY_LABEL
+ 	args.context.context = NULL;
+ #endif
+@@ -4223,6 +4298,23 @@ nfsd4_encode_fattr4(struct svc_rqst *rqstp, struct xdr_stream *xdr,
+ 			goto out_nfserr;
+ 	}
+ 
++	if (attrmask[1] & FATTR4_WORD1_DACL) {
++		err = nfsd4_get_passthrough_acl(rqstp, exp, dentry,
++						NFS4ACL_DACL, &args.dacl);
++		if (err == -EOPNOTSUPP)
++			attrmask[1] &= ~FATTR4_WORD1_DACL;
++		else if (err)
++			goto out_nfserr;
++	}
++	if (attrmask[1] & FATTR4_WORD1_SACL) {
++		err = nfsd4_get_passthrough_acl(rqstp, exp, dentry,
++						NFS4ACL_SACL, &args.sacl);
++		if (err == -EOPNOTSUPP)
++			attrmask[1] &= ~FATTR4_WORD1_SACL;
++		else if (err)
++			goto out_nfserr;
++	}
++
+ 	args.contextsupport = false;
+ 
+ #ifdef CONFIG_NFSD_V4_SECURITY_LABEL
+@@ -4321,6 +4413,8 @@ nfsd4_encode_fattr4(struct svc_rqst *rqstp, struct xdr_stream *xdr,
+ 		security_release_secctx(&args.context);
+ #endif /* CONFIG_NFSD_V4_SECURITY_LABEL */
+ 	kvfree(args.acl);
++	kvfree(args.dacl);
++	kvfree(args.sacl);
+ 	if (tempfh) {
+ 		fh_put(tempfh);
+ 		kfree(tempfh);
+diff --git a/fs/nfsd/vfs.h b/fs/nfsd/vfs.h
+index a76aa5411a76..e367806d0946 100644
+--- a/fs/nfsd/vfs.h
++++ b/fs/nfsd/vfs.h
+@@ -103,10 +103,14 @@ struct nfsd_attrs {
+ 	struct posix_acl	*na_pacl;	/* input */
+ 	struct posix_acl	*na_dpacl;	/* input */
+ 	struct nfs4_acl		*na_acl;	/* input, not owned */
++	struct nfs4_acl		*na_dacl;	/* input, not owned */
++	struct nfs4_acl		*na_sacl;	/* input, not owned */
+ 
+ 	int			na_labelerr;	/* output */
+ 	int			na_dpaclerr;	/* output */
+ 	int			na_paclerr;	/* output */
++	int			na_daclerr;	/* output */
++	int			na_saclerr;	/* output */
+ };
+ 
+ static inline void nfsd_attrs_free(struct nfsd_attrs *attrs)
+@@ -121,7 +125,8 @@ static inline bool nfsd_attrs_valid(struct nfsd_attrs *attrs)
+ 
+ 	return (iap->ia_valid || (attrs->na_seclabel &&
+ 		attrs->na_seclabel->len) ||
+-		attrs->na_pacl || attrs->na_dpacl || attrs->na_acl);
++		attrs->na_pacl || attrs->na_dpacl || attrs->na_acl ||
++		attrs->na_dacl || attrs->na_sacl);
+ }
+ 
+ struct nfsd_net;
+diff --git a/fs/nfsd/xdr4.h b/fs/nfsd/xdr4.h
+index ecd65f7639ee..53b803f64b5f 100644
+--- a/fs/nfsd/xdr4.h
++++ b/fs/nfsd/xdr4.h
+@@ -119,6 +119,8 @@ struct nfsd4_create {
+ 	int		cr_umask;           /* request */
+ 	struct nfsd4_change_info  cr_cinfo; /* response */
+ 	struct nfs4_acl *cr_acl;
++	struct nfs4_acl *cr_dacl;
++	struct nfs4_acl *cr_sacl;
+ 	struct posix_acl *cr_dpacl;
+ 	struct posix_acl *cr_pacl;
+ 	struct xdr_netobj cr_label;
+@@ -273,6 +275,8 @@ struct nfsd4_open {
+ 	struct nfs4_ol_stateid *op_stp;	    /* used during processing */
+ 	struct nfs4_clnt_odstate *op_odstate; /* used during processing */
+ 	struct nfs4_acl *op_acl;
++	struct nfs4_acl *op_dacl;
++	struct nfs4_acl *op_sacl;
+ 	struct posix_acl *op_dpacl;
+ 	struct posix_acl *op_pacl;
+ 	struct xdr_netobj op_label;
+@@ -374,6 +378,8 @@ struct nfsd4_setattr {
+ 	u32		sa_bmval[3];        /* request */
+ 	struct iattr	sa_iattr;           /* request */
+ 	struct nfs4_acl *sa_acl;
++	struct nfs4_acl *sa_dacl;
++	struct nfs4_acl *sa_sacl;
+ 	struct xdr_netobj sa_label;
+ 	struct posix_acl *sa_dpacl;
+ 	struct posix_acl *sa_pacl;
+-- 
+2.54.0 (Apple Git-157)
+

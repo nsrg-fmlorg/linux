@@ -1,0 +1,154 @@
+name: nfs-ci
+
+on:
+  push:
+    branches-ignore: [master]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BASE: 9eeac3cd2d0fb992dad333f5d4d1fc683c807ef1
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    continue-on-error: ${{ matrix.series == 'before' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        # base: the exports of other filesystems and pynfs, to compare with.
+        # v3: built in.  debug: modules, with KASAN and lockdep.
+        # before: the previous revision, where the review test has to fail.
+        series: [base, before, v3, debug]
+    env:
+      CCACHE_DIR: /home/runner/.cache/ccache
+      CCACHE_MAXSIZE: 2G
+      CCACHE_COMPILERCHECK: content
+      CCACHE_SLOPPINESS: time_macros,include_file_mtime,include_file_ctime
+      KBUILD_BUILD_TIMESTAMP: '2026-01-01'
+      KBUILD_BUILD_HOST: ci
+      KBUILD_BUILD_USER: ci
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Apply the series to the base
+        run: |
+          cp -r .github "$RUNNER_TEMP/gh"
+          git fetch -q --depth 1 origin $BASE
+          git checkout -q $BASE
+          S=series
+          [ ${{ matrix.series }} != before ] || S=series-before
+          if [ ${{ matrix.series }} != base ]; then
+            git -c user.name=ci -c user.email=ci@invalid am -q "$RUNNER_TEMP"/gh/ci/$S/*.patch "$RUNNER_TEMP"/gh/ci/ci-only/*.patch
+          fi
+          mkdir -p .github && cp -r "$RUNNER_TEMP"/gh/. .github/
+          git log --oneline -6
+
+      - uses: actions/cache/restore@v4
+        with:
+          path: /home/runner/.cache/ccache
+          key: ccache-test-${{ matrix.series }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-test-${{ matrix.series }}-
+
+      - name: Install packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends \
+            build-essential ccache bc bison flex libelf-dev libssl-dev dwarves \
+            python3-pip qemu-system-x86 nfs-kernel-server acl nfs4-acl-tools keyutils \
+            xfsprogs e2fsprogs kmod \
+            python3-ply libkrb5-dev swig python3-dev python3-setuptools python3-gssapi
+          sudo pip3 install --break-system-packages virtme-ng
+          sudo chmod 666 /dev/kvm
+          git clone -q --depth 1 git://linux-nfs.org/~bfields/pynfs.git .pynfs
+          (cd .pynfs && ./setup.py build) | tail -3
+
+      - name: Configure
+        run: |
+          cfg=.github/ci/kconfig
+          if [ ${{ matrix.series }} = debug ]; then
+            # A later line for the same option wins.
+            cat .github/ci/kconfig .github/ci/kconfig.debug > "$RUNNER_TEMP/k"
+            tac "$RUNNER_TEMP/k" | grep -v '^#' | awk -F= '!s[$1]++' > "$RUNNER_TEMP/kconfig"
+            cfg="$RUNNER_TEMP/kconfig"
+          fi
+          vng --kconfig $(sed -e '/^#/d' -e '/^$/d' -e 's/^/--configitem /' $cfg)
+          make -s CC='ccache gcc' olddefconfig
+          missing=0
+          for item in $(grep -v '^#' $cfg); do
+            grep -qx "$item" .config || { echo "not set: $item"; missing=1; }
+          done
+          grep -E 'CONFIG_(NFSD|NFS_V4|NFS_COMMON|NFS_V4_ACL_REEXPORT|NFS_V4_2_SSC_HELPER)=' .config
+          exit $missing
+
+      - name: Build
+        run: ccache -z; make CC='ccache gcc' -s -j$(nproc) bzImage modules; ccache -s | head -8
+
+      - uses: actions/cache/save@v4
+        with:
+          path: /home/runner/.cache/ccache
+          key: ccache-test-${{ matrix.series }}-${{ github.run_id }}
+
+      - name: Test
+        run: |
+          L="$RUNNER_TEMP/logs"; mkdir -p "$L"
+          C=.github/ci
+          case ${{ matrix.series }} in
+          base)  tests="$C/test-acl-localfs.sh $C/test-pynfs.sh $C/test-acl-review.sh" ;;
+          before) tests="$C/test-acl-review.sh" ;;
+          v3)    tests=$(ls $C/test-*.sh | grep -v module) ;;
+          debug) tests=$(ls $C/test-*.sh | grep -v pynfs) ;;
+          esac
+          for t in $tests; do
+            echo "::group::$t"
+            timeout 2700 vng --run . --user root --cpus 4 --memory 4G \
+              --exec "sh $C/run.sh $t" 2>&1 | tee "$L/$(basename $t).log"
+            echo "::endgroup::"
+          done
+          grep -E '^(PASS|FAIL|MEASURE):' "$L"/*.log | sed 's#.*/##'
+          bad=0
+          for t in $tests; do
+            f="$L/$(basename $t).log"
+            grep -q 'PASS: no kernel complaint' "$f" || { echo "no result: $t"; bad=1; }
+            grep -H 'FAIL:' "$f" && bad=1
+          done
+          exit $bad
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: logs-${{ matrix.series }}
+          path: ${{ runner.temp }}/logs
+          retention-days: 5
+
+  compare:
+    needs: test
+    if: always()
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    steps:
+      - uses: actions/download-artifact@v4
+      - name: Exports of other filesystems, and pynfs, before and after
+        run: |
+          fail=0
+          for s in base v3 debug; do
+            tr -d '\r' < logs-$s/test-acl-localfs.sh.log | grep '^LOCALFS:' > $s.lfs
+            wc -l $s.lfs
+          done
+          [ -s base.lfs ] || fail=1
+          for s in v3 debug; do
+            diff base.lfs $s.lfs && echo "SAME: exports of ext4, xfs and tmpfs, base and $s" || fail=1
+          done
+          for s in base v3; do
+            tr -d '\r' < logs-$s/test-pynfs.sh.log | grep '^PYNFS.*: ' |
+              grep -E 'FAILURE|WARNING|Of those|Failed|Passed|rc ' | sort > $s.pynfs
+            cat $s.pynfs
+          done
+          [ -s base.pynfs ] || fail=1
+          diff base.pynfs v3.pynfs && echo "SAME: pynfs" || fail=1
+          exit $fail

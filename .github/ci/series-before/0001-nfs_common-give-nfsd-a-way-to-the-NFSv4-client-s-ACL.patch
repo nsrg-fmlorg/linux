@@ -1,0 +1,386 @@
+From c55426910600c8c44651e462eadeb26a2ffd71c5 Mon Sep 17 00:00:00 2001
+From: Showta Ishizaki <zakinko@snowrabbit.org>
+Date: Wed, 23 Dec 2026 00:52:03 +0900
+Subject: [PATCH 1/4] nfs_common: give nfsd a way to the NFSv4 client's ACLs
+
+When nfsd exports an NFSv4 client mount, both sides of it speak NFSv4
+ACLs, yet nfsd cannot reach the ones on the server underneath.  The only
+route is the system.nfs4_acl xattr, whose value is the XDR of the
+protocol with the ids still as names.
+
+Let the client register operations that hand nfsd a struct nfs4_acl, the
+way nfs_ssc lends it the client's open for server-to-server copy.  They
+work on an NFSv4 client mount and on nothing else: the client itself says
+whether a superblock is one of its own.
+
+A principal that has no local id is kept as the string it came as,
+because mapping it to nobody would change what the ACL says.  struct
+nfs4_ace grows to hold it, so nfsd4_decode_acl() now also limits the
+count by what kmalloc() can give.  struct nfs4_acl gains the flag word
+that a dacl or sacl has in front of its ACEs.  enum nfs4_acl_type moves to
+where nfsd can see it.
+
+The client registers and nfsd calls in the following patches.
+
+Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
+---
+ fs/Kconfig                   |   5 ++
+ fs/nfs_common/Makefile       |   1 +
+ fs/nfs_common/nfs_reexport.c | 152 +++++++++++++++++++++++++++++++++++
+ fs/nfsd/nfs4xdr.c            |   7 ++
+ include/linux/nfs4.h         |  13 +++
+ include/linux/nfs_reexport.h |  84 +++++++++++++++++++
+ include/linux/nfs_xdr.h      |   7 --
+ 7 files changed, 262 insertions(+), 7 deletions(-)
+ create mode 100644 fs/nfs_common/nfs_reexport.c
+ create mode 100644 include/linux/nfs_reexport.h
+
+diff --git a/fs/Kconfig b/fs/Kconfig
+index 70a1d0760d28..54614480e358 100644
+--- a/fs/Kconfig
++++ b/fs/Kconfig
+@@ -403,6 +403,11 @@ config NFS_V4_2_SSC_HELPER
+ 	bool
+ 	default y if NFS_V4_2
+ 
++config NFS_V4_ACL_REEXPORT
++	tristate
++	depends on NFSD_V4 && NFS_V4!=n
++	default NFSD || NFS_V4
++
+ source "net/sunrpc/Kconfig"
+ source "fs/ceph/Kconfig"
+ 
+diff --git a/fs/nfs_common/Makefile b/fs/nfs_common/Makefile
+index c10ead273ff2..29f6253d6d0f 100644
+--- a/fs/nfs_common/Makefile
++++ b/fs/nfs_common/Makefile
+@@ -12,5 +12,6 @@ nfs_localio-objs := nfslocalio.o localio_trace.o
+ 
+ obj-$(CONFIG_GRACE_PERIOD) += grace.o
+ obj-$(CONFIG_NFS_V4_2_SSC_HELPER) += nfs_ssc.o
++obj-$(CONFIG_NFS_V4_ACL_REEXPORT) += nfs_reexport.o
+ 
+ obj-$(CONFIG_NFS_COMMON) += common.o
+diff --git a/fs/nfs_common/nfs_reexport.c b/fs/nfs_common/nfs_reexport.c
+new file mode 100644
+index 000000000000..5bbbd7e81192
+--- /dev/null
++++ b/fs/nfs_common/nfs_reexport.c
+@@ -0,0 +1,152 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Helper for nfsd to reach the ACLs of an NFSv4 client mount.
++ *
++ * nfsd and the client are separate modules, and either may be absent.  The
++ * client registers its operations here, and nfsd calls them through here.
++ */
++
++#include <linux/dcache.h>
++#include <linux/fs.h>
++#include <linux/module.h>
++#include <linux/nfs_reexport.h>
++#include <linux/rcupdate.h>
++
++static const struct nfs_reexport_ops __rcu *nfs_reexport_client_ops;
++
++/**
++ * nfs_reexport_register - install the NFSv4 client's operations
++ * @ops: the operations, valid until nfs_reexport_unregister() returns
++ */
++void nfs_reexport_register(const struct nfs_reexport_ops *ops)
++{
++	rcu_assign_pointer(nfs_reexport_client_ops, ops);
++}
++EXPORT_SYMBOL_GPL(nfs_reexport_register);
++
++/**
++ * nfs_reexport_unregister - remove the NFSv4 client's operations
++ *
++ * On return none of them is running: the synchronize_rcu() waits for those
++ * that do not sleep, and the module reference excludes the others.
++ */
++void nfs_reexport_unregister(void)
++{
++	RCU_INIT_POINTER(nfs_reexport_client_ops, NULL);
++	synchronize_rcu();
++}
++EXPORT_SYMBOL_GPL(nfs_reexport_unregister);
++
++/**
++ * nfs_reexport_supports_acl - whether an ACL attribute can be passed through
++ * @sb: superblock of the exported filesystem
++ * @type: acl, dacl or sacl
++ *
++ * Return: true if @sb is an NFSv4 mount and its server has the attribute.
++ */
++bool nfs_reexport_supports_acl(const struct super_block *sb,
++			       enum nfs4_acl_type type)
++{
++	const struct nfs_reexport_ops *ops;
++	bool ret;
++
++	rcu_read_lock();
++	ops = rcu_dereference(nfs_reexport_client_ops);
++	ret = ops && ops->supports_acl(sb, type);
++	rcu_read_unlock();
++	return ret;
++}
++EXPORT_SYMBOL_GPL(nfs_reexport_supports_acl);
++
++/**
++ * nfs_reexport_aclsupport - the aclsupport attribute of a re-exported mount
++ * @sb: superblock of the exported filesystem
++ *
++ * Return: what the server reported, or 0 where its ACLs are not passed
++ * through.
++ */
++u32 nfs_reexport_aclsupport(const struct super_block *sb)
++{
++	const struct nfs_reexport_ops *ops;
++	u32 ret = 0;
++
++	rcu_read_lock();
++	ops = rcu_dereference(nfs_reexport_client_ops);
++	if (ops && ops->supports_acl(sb, NFS4ACL_ACL))
++		ret = ops->aclsupport(sb);
++	rcu_read_unlock();
++	return ret;
++}
++EXPORT_SYMBOL_GPL(nfs_reexport_aclsupport);
++
++/*
++ * Get the operations for a call that sleeps.  The caller must module_put()
++ * the owner of what this returns.
++ */
++static const struct nfs_reexport_ops *
++nfs_reexport_get_ops(const struct super_block *sb, enum nfs4_acl_type type)
++{
++	const struct nfs_reexport_ops *ops;
++
++	rcu_read_lock();
++	ops = rcu_dereference(nfs_reexport_client_ops);
++	if (ops && (!ops->supports_acl(sb, type) ||
++		    !try_module_get(ops->owner)))
++		ops = NULL;
++	rcu_read_unlock();
++	return ops;
++}
++
++/**
++ * nfs_reexport_get_acl - read an ACL from the server of a re-exported mount
++ * @dentry: the object on the client mount
++ * @type: acl, dacl or sacl
++ *
++ * May sleep.  Any @who_str in the result is part of the same allocation.
++ *
++ * Return: the ACL, which the caller must kvfree(), or an ERR_PTR;
++ * -ESERVERFAULT if it is larger than the client can read.
++ */
++struct nfs4_acl *nfs_reexport_get_acl(struct dentry *dentry,
++				      enum nfs4_acl_type type)
++{
++	const struct nfs_reexport_ops *ops;
++	struct nfs4_acl *acl;
++
++	ops = nfs_reexport_get_ops(dentry->d_sb, type);
++	if (!ops)
++		return ERR_PTR(-EOPNOTSUPP);
++	acl = ops->get_acl(dentry, type);
++	module_put(ops->owner);
++	return acl;
++}
++EXPORT_SYMBOL_GPL(nfs_reexport_get_acl);
++
++/**
++ * nfs_reexport_set_acl - set an ACL on the server of a re-exported mount
++ * @dentry: the object on the client mount
++ * @type: acl, dacl or sacl
++ * @acl: the ACL to set
++ *
++ * May sleep.  Whether the caller may set the ACL is for the server to decide.
++ *
++ * Return: 0 or a negative errno; -NFS4ERR_BADOWNER, for want of an errno,
++ * if the server does not know a principal.
++ */
++int nfs_reexport_set_acl(struct dentry *dentry, enum nfs4_acl_type type,
++			 const struct nfs4_acl *acl)
++{
++	const struct nfs_reexport_ops *ops;
++	int ret;
++
++	ops = nfs_reexport_get_ops(dentry->d_sb, type);
++	if (!ops)
++		return -EOPNOTSUPP;
++	ret = ops->set_acl(dentry, type, acl);
++	module_put(ops->owner);
++	return ret;
++}
++EXPORT_SYMBOL_GPL(nfs_reexport_set_acl);
++
++MODULE_DESCRIPTION("NFSv4 ACL access for re-exported NFS mounts");
++MODULE_LICENSE("GPL");
+diff --git a/fs/nfsd/nfs4xdr.c b/fs/nfsd/nfs4xdr.c
+index 86fee595f4dc..32c477eb4f92 100644
+--- a/fs/nfsd/nfs4xdr.c
++++ b/fs/nfsd/nfs4xdr.c
+@@ -340,6 +340,13 @@ nfsd4_decode_acl(struct nfsd4_compoundargs *argp, struct nfs4_acl **acl)
+ 		 * going on:
+ 		 */
+ 		return nfserr_fbig;
++	/*
++	 * An ACE takes more room decoded than on the wire, so a count that
++	 * fits the request can still ask kmalloc() for too much.
++	 */
++	if (count > (KMALLOC_MAX_SIZE - sizeof(struct svcxdr_tmpbuf) -
++		     sizeof(struct nfs4_acl)) / sizeof(struct nfs4_ace))
++		return nfserr_fbig;
+ 
+ 	*acl = svcxdr_tmpalloc(argp, nfs4_acl_bytes(count));
+ 	if (*acl == NULL)
+diff --git a/include/linux/nfs4.h b/include/linux/nfs4.h
+index 41b7cdcc674f..7483a34b3380 100644
+--- a/include/linux/nfs4.h
++++ b/include/linux/nfs4.h
+@@ -24,6 +24,14 @@ enum nfs4_acl_whotype {
+ 	NFS4_ACL_WHO_OWNER,
+ 	NFS4_ACL_WHO_GROUP,
+ 	NFS4_ACL_WHO_EVERYONE,
++	NFS4_ACL_WHO_STRING,	/* a name with no local id */
++};
++
++enum nfs4_acl_type {
++	NFS4ACL_NONE = 0,
++	NFS4ACL_ACL,
++	NFS4ACL_DACL,
++	NFS4ACL_SACL,
+ };
+ 
+ struct nfs4_ace {
+@@ -34,10 +42,15 @@ struct nfs4_ace {
+ 	union {
+ 		kuid_t	who_uid;
+ 		kgid_t	who_gid;
++		struct {
++			const char	*who_str;
++			uint32_t	who_strlen;
++		};
+ 	};
+ };
+ 
+ struct nfs4_acl {
++	uint32_t	flag;		/* dacl and sacl only */
+ 	uint32_t	naces;
+ 	struct nfs4_ace	aces[];
+ };
+diff --git a/include/linux/nfs_reexport.h b/include/linux/nfs_reexport.h
+new file mode 100644
+index 000000000000..5b1a358f4b40
+--- /dev/null
++++ b/include/linux/nfs_reexport.h
+@@ -0,0 +1,84 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * Access from nfsd to the ACLs of an NFSv4 client mount that it exports.
++ */
++#ifndef _LINUX_NFS_REEXPORT_H
++#define _LINUX_NFS_REEXPORT_H
++
++#include <linux/err.h>
++#include <linux/nfs4.h>
++
++struct dentry;
++struct module;
++struct super_block;
++
++/**
++ * struct nfs_reexport_ops - what the NFSv4 client lends to nfsd
++ * @owner: the client module, held while @get_acl or @set_acl runs
++ * @supports_acl: whether a superblock is an NFSv4 mount whose server has the
++ *	attribute; false for the superblock of any other filesystem
++ * @aclsupport: the server's aclsupport attribute, for a superblock that
++ *	@supports_acl accepts
++ * @get_acl: see nfs_reexport_get_acl()
++ * @set_acl: see nfs_reexport_set_acl()
++ *
++ * @supports_acl and @aclsupport run in an RCU read-side section and must
++ * not sleep.
++ */
++struct nfs_reexport_ops {
++	struct module *owner;
++	bool (*supports_acl)(const struct super_block *sb,
++			     enum nfs4_acl_type type);
++	u32 (*aclsupport)(const struct super_block *sb);
++	struct nfs4_acl *(*get_acl)(struct dentry *dentry,
++				    enum nfs4_acl_type type);
++	int (*set_acl)(struct dentry *dentry, enum nfs4_acl_type type,
++		       const struct nfs4_acl *acl);
++};
++
++#if IS_ENABLED(CONFIG_NFS_V4_ACL_REEXPORT)
++void nfs_reexport_register(const struct nfs_reexport_ops *ops);
++void nfs_reexport_unregister(void);
++
++bool nfs_reexport_supports_acl(const struct super_block *sb,
++			       enum nfs4_acl_type type);
++u32 nfs_reexport_aclsupport(const struct super_block *sb);
++struct nfs4_acl *nfs_reexport_get_acl(struct dentry *dentry,
++				      enum nfs4_acl_type type);
++int nfs_reexport_set_acl(struct dentry *dentry, enum nfs4_acl_type type,
++			 const struct nfs4_acl *acl);
++#else
++static inline void nfs_reexport_register(const struct nfs_reexport_ops *ops)
++{
++}
++
++static inline void nfs_reexport_unregister(void)
++{
++}
++
++static inline bool nfs_reexport_supports_acl(const struct super_block *sb,
++					     enum nfs4_acl_type type)
++{
++	return false;
++}
++
++static inline u32 nfs_reexport_aclsupport(const struct super_block *sb)
++{
++	return 0;
++}
++
++static inline struct nfs4_acl *nfs_reexport_get_acl(struct dentry *dentry,
++						    enum nfs4_acl_type type)
++{
++	return ERR_PTR(-EOPNOTSUPP);
++}
++
++static inline int nfs_reexport_set_acl(struct dentry *dentry,
++				       enum nfs4_acl_type type,
++				       const struct nfs4_acl *acl)
++{
++	return -EOPNOTSUPP;
++}
++#endif
++
++#endif /* _LINUX_NFS_REEXPORT_H */
+diff --git a/include/linux/nfs_xdr.h b/include/linux/nfs_xdr.h
+index c0e29b4dfa62..163f0d36cc17 100644
+--- a/include/linux/nfs_xdr.h
++++ b/include/linux/nfs_xdr.h
+@@ -835,13 +835,6 @@ struct nfs_setattrargs {
+ 	const struct nfs4_label		*label;
+ };
+ 
+-enum nfs4_acl_type {
+-	NFS4ACL_NONE = 0,
+-	NFS4ACL_ACL,
+-	NFS4ACL_DACL,
+-	NFS4ACL_SACL,
+-};
+-
+ struct nfs_setaclargs {
+ 	struct nfs4_sequence_args	seq_args;
+ 	struct nfs_fh *			fh;
+-- 
+2.54.0 (Apple Git-157)
+

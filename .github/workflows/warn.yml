@@ -1,0 +1,115 @@
+name: warn
+
+on:
+  push:
+    branches-ignore: [master]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BASE: 9eeac3cd2d0fb992dad333f5d4d1fc683c807ef1
+  CCACHE_DIR: /home/runner/.cache/ccache
+  CCACHE_MAXSIZE: 2G
+  CCACHE_COMPILERCHECK: content
+  KBUILD_BUILD_TIMESTAMP: '2026-01-01'
+  KBUILD_BUILD_HOST: ci
+  KBUILD_BUILD_USER: ci
+
+jobs:
+  warn:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch the base
+        run: |
+          cp -r .github "$RUNNER_TEMP/gh"
+          git fetch -q --depth 1 origin $BASE
+          git checkout -q $BASE
+      - name: Install packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends \
+            build-essential ccache bc bison flex libelf-dev libssl-dev sparse python3-pip
+          sudo pip3 install --break-system-packages virtme-ng ply gitpython
+      - name: Configure
+        run: |
+          vng --kconfig $(sed -e '/^#/d' -e '/^$/d' -e 's/^/--configitem /' "$RUNNER_TEMP/gh/ci/kconfig")
+          scripts/config -d WERROR
+          make -s olddefconfig
+          make -s -j$(nproc) prepare
+      - name: Warnings before and after the series
+        run: |
+          T="$RUNNER_TEMP"
+          dirs="fs/nfs/ fs/nfsd/ fs/nfs_common/"
+          kdoc="fs/nfsd/acl.h fs/nfsd/nfs4acl.c fs/nfsd/nfs4proc.c fs/nfsd/nfs4xdr.c fs/nfsd/vfs.c fs/nfsd/vfs.h fs/nfs/nfs4proc.c fs/nfs/nfs4super.c include/linux/nfs4.h include/linux/nfs_xdr.h"
+          run() {
+            tag=$1
+            for w in 1 2 3; do
+              find $dirs -name '*.o' -delete
+              make -k -j$(nproc) W=$w $dirs > "$T/$tag-W$w.log" 2>&1 || true
+              ls fs/nfsd/nfs4xdr.o fs/nfs/nfs4proc.o > /dev/null || { tail -20 "$T/$tag-W$w.log"; exit 1; }
+            done
+            find $dirs -name '*.o' -delete
+            make -k -j$(nproc) C=2 $dirs > "$T/$tag-sparse.log" 2>&1 || true
+            ls fs/nfsd/nfs4xdr.o fs/nfs/nfs4proc.o > /dev/null || { tail -20 "$T/$tag-sparse.log"; exit 1; }
+            scripts/kernel-doc -none -Wall $kdoc $2 > "$T/$tag-kdoc.log" 2>&1 || true
+          }
+          run base
+          git -c user.name=ci -c user.email=ci@invalid am -q "$T"/gh/ci/series/*.patch
+          make -s olddefconfig
+          run new "fs/nfs/nfs4acl.c fs/nfs_common/nfs_reexport.c include/linux/nfs_reexport.h"
+          ls fs/nfs/nfs4acl.o fs/nfs_common/nfs_reexport.o
+          fail=0
+          for k in W1 W2 W3 sparse kdoc; do
+            # Line numbers move with the series; compare the rest.
+            for t in base new; do
+              grep -iE 'warning:|error:' "$T/$t-$k.log" |
+                sed -E 's/:[0-9]+:[0-9]+:/:/; s/:[0-9]+:/:/; s/(\.[ch]):[0-9]+ /\1: /; s/__compiletime_assert_[0-9]+/__compiletime_assert_N/' | sort -u > "$T/$t-$k"
+            done
+            n=$(comm -13 "$T/base-$k" "$T/new-$k" | wc -l)
+            echo "== $k: base $(wc -l < "$T/base-$k") new $(wc -l < "$T/new-$k") added $n"
+            comm -13 "$T/base-$k" "$T/new-$k" | sed 's/^/ADDED: /'
+            comm -13 "$T/base-$k" "$T/new-$k" | while IFS= read -r w; do
+              f=${w%%:*}; m=${w#*warning: }; m=${m#*error: }
+              grep -F -- "$f:" "$T/new-$k.log" | grep -F -- "$m" | sed 's/^/  AT: /'
+            done | sort -u
+            # W=3 warns about idioms the whole tree uses; read those by eye.
+            [ "$n" = 0 ] || [ $k = W3 ] || fail=1
+          done
+          exit $fail
+      - name: checkpatch
+        if: always()
+        run: scripts/checkpatch.pl --strict "$RUNNER_TEMP"/gh/ci/series/*.patch || true
+
+  configs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Fetch the base
+        run: |
+          cp -r .github "$RUNNER_TEMP/gh"
+          git fetch -q --depth 1 origin $BASE
+          git checkout -q $BASE
+      - uses: actions/cache@v4
+        with:
+          path: /home/runner/.cache/ccache
+          key: ccache-configs-${{ github.run_id }}
+          restore-keys: ccache-configs-
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends build-essential ccache bc bison flex libelf-dev libssl-dev
+      - name: Each patch, each configuration
+        run: |
+          rc=0
+          run() { bash "$RUNNER_TEMP/gh/ci/configs.sh" "$@" || rc=1; }
+          for p in "$RUNNER_TEMP"/gh/ci/series/*.patch; do
+            git -c user.name=ci -c user.email=ci@invalid am -q "$p"
+            run "$(basename $p | cut -c1-4)" y/y m/m y/m m/y y/n n/y y/y/CONFIG_NFSD_V4=n
+          done
+          run final m/n n/m y/y/CONFIG_NFSD_V4_POSIX_ACLS=y m/m/CONFIG_NFSD_V4_POSIX_ACLS=y
+          exit $rc

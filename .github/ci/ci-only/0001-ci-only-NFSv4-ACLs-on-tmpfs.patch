@@ -1,0 +1,224 @@
+From b45dfd7c597baa190aae8aff87dfe04d1f148f44 Mon Sep 17 00:00:00 2001
+From: Showta Ishizaki <zakinko@snowrabbit.org>
+Date: Wed, 23 Dec 2026 01:06:42 +0900
+Subject: [PATCH] ci only: NFSv4 ACLs on tmpfs
+
+---
+ fs/nfs_common/nfs_reexport.c | 96 ++++++++++++++++++++++++++++++++++--
+ fs/nfsd/nfs4xdr.c            | 31 ++++++++++++
+ mm/shmem.c                   | 10 +++-
+ 3 files changed, 133 insertions(+), 4 deletions(-)
+
+diff --git a/fs/nfs_common/nfs_reexport.c b/fs/nfs_common/nfs_reexport.c
+index 4b9d7a59b45a..ae2169dbdd70 100644
+--- a/fs/nfs_common/nfs_reexport.c
++++ b/fs/nfs_common/nfs_reexport.c
+@@ -14,6 +14,93 @@
+ 
+ static const struct nfs_reexport_ops __rcu *nfs_reexport_client_ops;
+ 
++/* CI only: a tmpfs that keeps NFSv4 ACLs, so that there is a server with them. */
++#include <linux/cred.h>
++#include <linux/iversion.h>
++#include <linux/magic.h>
++#include <linux/slab.h>
++#include <linux/xarray.h>
++#define CI_TMPFS_NFS4ACL	0x40000000	/* s_iflags, set in mm/shmem.c */
++static DEFINE_XARRAY(ci_acls);
++
++static bool ci_is_tmpfs(const struct super_block *sb)
++{
++	return sb->s_magic == TMPFS_MAGIC && (sb->s_iflags & CI_TMPFS_NFS4ACL);
++}
++
++static struct nfs4_acl *ci_acl_dup(const struct nfs4_acl *acl)
++{
++	size_t size = struct_size(acl, aces, acl->naces);
++	struct nfs4_acl *new;
++	char *strs;
++	u32 i;
++
++	for (i = 0; i < acl->naces; i++)
++		if (acl->aces[i].whotype == NFS4_ACL_WHO_STRING)
++			size += acl->aces[i].who_strlen;
++	new = kvmalloc(size, GFP_KERNEL);
++	if (!new)
++		return NULL;
++	memcpy(new, acl, struct_size(acl, aces, acl->naces));
++	strs = (char *)&new->aces[acl->naces];
++	for (i = 0; i < acl->naces; i++) {
++		if (acl->aces[i].whotype != NFS4_ACL_WHO_STRING)
++			continue;
++		new->aces[i].who_str = memcpy(strs, acl->aces[i].who_str,
++					      acl->aces[i].who_strlen);
++		strs += acl->aces[i].who_strlen;
++	}
++	return new;
++}
++
++static bool ci_supports_acl(const struct super_block *sb,
++			    enum nfs4_acl_type type)
++{
++	return true;
++}
++
++static u32 ci_aclsupport(const struct super_block *sb)
++{
++	return ACL4_SUPPORT_ALLOW_ACL | ACL4_SUPPORT_DENY_ACL |
++	       ACL4_SUPPORT_AUDIT_ACL | ACL4_SUPPORT_ALARM_ACL;
++}
++
++static struct nfs4_acl *ci_get_acl(struct dentry *dentry,
++				   enum nfs4_acl_type type)
++{
++	struct nfs4_acl *acl;
++
++	pr_info("ci_acl: get %d fsuid %u\n", type,
++		from_kuid(&init_user_ns, current_fsuid()));
++	acl = xa_load(&ci_acls, d_inode(dentry)->i_ino * 4 + type);
++	/* A server whose acl shows the flags of its dacl as they are. */
++	if (!acl && type == NFS4ACL_ACL)
++		acl = xa_load(&ci_acls, d_inode(dentry)->i_ino * 4 + NFS4ACL_DACL);
++	acl = acl ? ci_acl_dup(acl) : kvzalloc(sizeof(*acl), GFP_KERNEL);
++	return acl ?: ERR_PTR(-ENOMEM);
++}
++
++static int ci_set_acl(struct dentry *dentry, enum nfs4_acl_type type,
++		      const struct nfs4_acl *acl)
++{
++	struct inode *inode = d_inode(dentry);
++	struct nfs4_acl *new = ci_acl_dup(acl);
++
++	if (!new)
++		return -ENOMEM;
++	kvfree(xa_store(&ci_acls, inode->i_ino * 4 + type, new, GFP_KERNEL));
++	inode_set_ctime_current(inode);
++	inode_inc_iversion(inode);
++	return 0;
++}
++
++static const struct nfs_reexport_ops ci_tmpfs_ops = {
++	.supports_acl	= ci_supports_acl,
++	.aclsupport	= ci_aclsupport,
++	.get_acl	= ci_get_acl,
++	.set_acl	= ci_set_acl,
++};
++
+ /**
+  * nfs_reexport_register - install the NFSv4 client's operations
+  * @ops: the operations, valid until nfs_reexport_unregister() returns
+@@ -51,7 +138,8 @@ bool nfs_reexport_supports_acl(const struct super_block *sb,
+ 	bool ret;
+ 
+ 	rcu_read_lock();
+-	ops = rcu_dereference(nfs_reexport_client_ops);
++	ops = ci_is_tmpfs(sb) ? &ci_tmpfs_ops :
++		rcu_dereference(nfs_reexport_client_ops);
+ 	ret = ops && ops->supports_acl(sb, type);
+ 	rcu_read_unlock();
+ 	return ret;
+@@ -71,7 +159,8 @@ u32 nfs_reexport_aclsupport(const struct super_block *sb)
+ 	u32 ret = 0;
+ 
+ 	rcu_read_lock();
+-	ops = rcu_dereference(nfs_reexport_client_ops);
++	ops = ci_is_tmpfs(sb) ? &ci_tmpfs_ops :
++		rcu_dereference(nfs_reexport_client_ops);
+ 	if (ops && ops->supports_acl(sb, NFS4ACL_ACL))
+ 		ret = ops->aclsupport(sb);
+ 	rcu_read_unlock();
+@@ -89,7 +178,8 @@ nfs_reexport_get_ops(const struct super_block *sb, enum nfs4_acl_type type)
+ 	const struct nfs_reexport_ops *ops;
+ 
+ 	rcu_read_lock();
+-	ops = rcu_dereference(nfs_reexport_client_ops);
++	ops = ci_is_tmpfs(sb) ? &ci_tmpfs_ops :
++		rcu_dereference(nfs_reexport_client_ops);
+ 	if (ops && (!ops->supports_acl(sb, type) ||
+ 		    !try_module_get(ops->owner)))
+ 		ops = NULL;
+diff --git a/fs/nfsd/nfs4xdr.c b/fs/nfsd/nfs4xdr.c
+index 2fd04aaf3e4b..3cc29a05c7f8 100644
+--- a/fs/nfsd/nfs4xdr.c
++++ b/fs/nfsd/nfs4xdr.c
+@@ -3537,6 +3537,35 @@ static __be32 nfsd4_encode_fattr4_aclsupport(struct xdr_stream *xdr,
+ 	return nfsd4_encode_uint32_t(xdr, mask);
+ }
+ 
++/* CI only: what a broken server could send in place of an nfsace4<>. */
++#include <linux/moduleparam.h>
++static int ci_bad_acl;
++module_param(ci_bad_acl, int, 0644);
++
++static __be32 ci_encode_bad_acl(struct xdr_stream *xdr)
++{
++	static const struct {
++		u32 n, w[12];
++	} bad[] = {
++		{ 6, { 1, 0, 0, 7, 0xfffffff0, 0x31323334 } },
++		{ 6, { 1, 0, 0, 7, 8, 0x31323334 } },
++		{ 6, { 1, 0, 0, 7, 0xffffffff, 0x31323334 } },
++		{ 5, { 1, 0, 0, 7, 0 } },
++		{ 6, { 1000, 0, 0, 7, 4, 0x31323334 } },
++		{ 6, { 0xffffffff, 0, 0, 7, 4, 0x31323334 } },
++		{ 11, { 2, 0, 0, 7, 16, 0x31323334, 0x31323334, 0x31323334,
++			0x31323334, 0, 0 } },
++		{ 7, { 1, 0, 0, 7, 4, 0x31323334, 0xdead } },
++		{ 0 },
++	};
++	u32 i;
++
++	for (i = 0; i < bad[ci_bad_acl - 1].n; i++)
++		if (xdr_stream_encode_u32(xdr, bad[ci_bad_acl - 1].w[i]) != XDR_UNIT)
++			return nfserr_resource;
++	return nfs_ok;
++}
++
+ static __be32 nfsd4_encode_nfsaces(struct xdr_stream *xdr,
+ 				   const struct nfsd4_fattr_args *args,
+ 				   struct nfs4_acl *acl)
+@@ -3544,6 +3573,8 @@ static __be32 nfsd4_encode_nfsaces(struct xdr_stream *xdr,
+ 	struct nfs4_ace *ace;
+ 	__be32 status;
+ 
++	if (ci_bad_acl > 0 && ci_bad_acl <= 9)
++		return ci_encode_bad_acl(xdr);
+ 	/* nfsace4<> */
+ 	if (!acl) {
+ 		if (xdr_stream_encode_u32(xdr, 0) != XDR_UNIT)
+diff --git a/mm/shmem.c b/mm/shmem.c
+index a5713109c843..b3008bc7cb7c 100644
+--- a/mm/shmem.c
++++ b/mm/shmem.c
+@@ -5239,6 +5239,11 @@ static const struct dentry_operations shmem_ci_dentry_ops = {
+ };
+ #endif
+ 
++/* CI only: see fs/nfs_common/nfs_reexport.c. */
++#include <linux/moduleparam.h>
++static int shmem_nfs4acl;
++core_param(shmem_nfs4acl, shmem_nfs4acl, int, 0644);
++
+ static int shmem_fill_super(struct super_block *sb, struct fs_context *fc)
+ {
+ #ifdef CONFIG_TRANSPARENT_HUGEPAGE
+@@ -5333,12 +5338,15 @@ static int shmem_fill_super(struct super_block *sb, struct fs_context *fc)
+ 	sb->s_blocksize_bits = PAGE_SHIFT;
+ 	sb->s_magic = TMPFS_MAGIC;
+ 	sb->s_op = &shmem_ops;
++	if (shmem_nfs4acl)
++		sb->s_iflags |= 0x40000000;
+ 	sb->s_time_gran = 1;
+ #ifdef CONFIG_TMPFS_XATTR
+ 	sb->s_xattr = shmem_xattr_handlers;
+ #endif
+ #ifdef CONFIG_TMPFS_POSIX_ACL
+-	sb->s_flags |= SB_POSIXACL;
++	if (!shmem_nfs4acl)
++		sb->s_flags |= SB_POSIXACL;
+ #endif
+ 	uuid_t uuid;
+ 	uuid_gen(&uuid);
+-- 
+2.54.0 (Apple Git-157)
+
