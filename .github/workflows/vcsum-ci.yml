@@ -1,0 +1,134 @@
+name: vcsum-ci
+
+on:
+  push:
+    branches: [virtio-csum-v15-ci]
+  workflow_dispatch:
+    inputs:
+      debug:
+        description: KASAN, UBSAN and lockdep
+        type: boolean
+        default: false
+      kcsan:
+        description: KCSAN
+        type: boolean
+        default: false
+      stages:
+        description: JSON list of stage groups; empty for all
+        type: string
+        default: ''
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.debug }}-${{ inputs.kcsan }}-${{ inputs.stages }}
+  cancel-in-progress: true
+
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Install packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends \
+            build-essential bc bison flex libelf-dev libssl-dev dwarves ccache \
+            python3-pip python3-yaml python3-jsonschema libmnl-dev
+          sudo pip3 install --break-system-packages virtme-ng
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: vcsum-ccache-${{ inputs.kcsan && 'kcsan' || inputs.debug && 'debug' || 'plain' }}-${{ github.sha }}
+          restore-keys: vcsum-ccache-${{ inputs.kcsan && 'kcsan' || inputs.debug && 'debug' || 'plain' }}-
+
+      - name: What CONFIG_PACKET selects (Sashiko 14-8)
+        run: |
+          T=$RUNNER_TEMP/tiny
+          make -s O=$T tinyconfig
+          scripts/config --file $T/.config -e NET -e INET -e PACKET
+          make -s O=$T olddefconfig
+          grep -E 'CONFIG_(PACKET|SKB_EXTENSIONS|NET_CSUM_REDO)[= ]' $T/.config || true
+          scripts/config --file $T/.config -d PACKET
+          make -s O=$T olddefconfig
+          echo "without PACKET:"
+          grep -E 'CONFIG_(PACKET|SKB_EXTENSIONS|NET_CSUM_REDO)[= ]' $T/.config || true
+          rm -rf $T
+
+      - name: Configure
+        run: |
+          vng --kconfig
+          scripts/config $(cat .github/vcsum/kconfig)
+          if [ "${{ inputs.debug }}" = true ]; then
+            scripts/config $(cat .github/vcsum/kconfig.debug)
+          fi
+          if [ "${{ inputs.kcsan }}" = true ]; then
+            scripts/config $(cat .github/vcsum/kconfig.kcsan)
+          fi
+          make -s olddefconfig
+
+      - name: Build
+        run: |
+          make -s -j$(nproc) CC="ccache gcc" bzImage 2>&1 | tee build.log
+          echo "warning lines: $(grep -c 'warning:' build.log)"
+
+      - name: Build the tun selftest
+        run: |
+          make -s headers_install
+          make -s -C tools/testing/selftests/net $PWD/tools/testing/selftests/net/tun 2>&1 | tail -20
+          mkdir -p out
+          cp arch/x86/boot/bzImage tools/testing/selftests/net/tun out/
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: kernel-${{ inputs.kcsan && 'kcsan' || inputs.debug && 'debug' || 'plain' }}
+          path: out
+          retention-days: 3
+
+  test:
+    needs: build
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        stages: ${{ fromJSON(inputs.stages != '' && inputs.stages || '["t_v15 t_same","t_matrix","t_tnl t_psock","t_sashiko t_sysctl t_race","t_stack t_exit t_redo","t_kselftest t_fuzz"]') }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          sparse-checkout: .github
+
+      - name: Install packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends \
+            python3-pip qemu-system-x86 ethtool nftables libteam-utils \
+            tcpdump iproute2 clang llvm libbpf-dev
+          sudo pip3 install --break-system-packages virtme-ng
+          sudo chmod 666 /dev/kvm
+
+      - uses: actions/download-artifact@v4
+        with:
+          name: kernel-${{ inputs.kcsan && 'kcsan' || inputs.debug && 'debug' || 'plain' }}
+          path: out
+
+      - name: Test
+        run: |
+          cp out/tun .github/vcsum/suite/tun-selftest-new
+          OUT=${{ runner.temp }}/vcsum; mkdir -p $OUT
+          vng --run out/bzImage --user root --cpus 4 --memory 6G --rwdir $OUT --append vhost_net.experimental_zcopytx=1 \
+            --exec "OUT=$OUT STAGES='${{ matrix.stages }}' sh .github/vcsum/run.sh" 2>&1 | tail -40
+          grep -h '^# ' $OUT/result.txt | tail -20
+          grep -E 'BUG:|WARNING:|KASAN|UBSAN|lockdep|circular locking' $OUT/dmesg.txt | head -40 || true
+          grep -q '# RESULT: PASS' $OUT/result.txt
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: vcsum-${{ inputs.kcsan && 'kcsan' || inputs.debug && 'debug' || 'plain' }}-${{ strategy.job-index }}
+          path: ${{ runner.temp }}/vcsum
+          retention-days: 30
