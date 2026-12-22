@@ -1,0 +1,74 @@
+name: vcsum-be
+
+# 2026-12-23.  Sashiko 15-1: the tun selftest on a big-endian kernel,
+# s390x under TCG.  On a push to its own branch, or dispatched.
+on:
+  push:
+    branches: [virtio-csum-v15-be]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  s390x:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+
+      - name: Install packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends \
+            build-essential bc bison flex libelf-dev libssl-dev ccache cpio \
+            gcc-s390x-linux-gnu libc6-dev-s390x-cross qemu-system-s390x \
+            python3-yaml python3-jsonschema
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: vcsum-be-ccache-${{ github.sha }}
+          restore-keys: vcsum-be-ccache-
+
+      - name: Build the kernel
+        run: |
+          export ARCH=s390 CROSS_COMPILE=s390x-linux-gnu-
+          make -s defconfig
+          scripts/config -e TUN -e VETH -e BRIDGE -e PACKET -e NET_SCHED \
+            -e NET_CLS_U32 -e NET_CLS_ACT -e NET_SCH_INGRESS -e NET_SCH_TEQL \
+            -e NET_ACT_GACT -e DEVTMPFS -e BLK_DEV_INITRD -e VXLAN -e GENEVE \
+            -e NET_UDP_TUNNEL -e IPV6 -e NET_IPGRE -e NET_IPIP
+          make -s olddefconfig
+          make -s -j$(nproc) CC="ccache s390x-linux-gnu-gcc" bzImage 2>&1 | tail -20
+          make -s headers_install INSTALL_HDR_PATH=$RUNNER_TEMP/hdr
+
+      - name: Build the selftest
+        run: |
+          make -s -C tools/testing/selftests/net ARCH=s390 \
+            CROSS_COMPILE=s390x-linux-gnu- CC=s390x-linux-gnu-gcc \
+            KHDR_INCLUDES=-I$RUNNER_TEMP/hdr/include LDFLAGS=-static \
+            $PWD/tools/testing/selftests/net/tun 2>&1 | tail -30
+          file tools/testing/selftests/net/tun
+          s390x-linux-gnu-gcc -static -O2 -o $RUNNER_TEMP/init .github/vcsum/be/init.c
+          mkdir -p $RUNNER_TEMP/root
+          cp $RUNNER_TEMP/init tools/testing/selftests/net/tun $RUNNER_TEMP/root/
+          (cd $RUNNER_TEMP/root && find . | cpio -o -H newc | gzip) > $RUNNER_TEMP/initrd.gz
+
+      - name: Run under TCG
+        run: |
+          timeout 75m qemu-system-s390x -M s390-ccw-virtio -cpu max -smp 2 \
+            -m 2G -nographic -no-reboot -kernel arch/s390/boot/bzImage \
+            -initrd $RUNNER_TEMP/initrd.gz -append "console=ttysclp0 panic=-1" \
+            2>&1 | tee $RUNNER_TEMP/be.log | grep -E '^(ok|not ok|#|BE-INIT)' || true
+          grep -q 'BE-INIT: exit status 0' $RUNNER_TEMP/be.log
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: vcsum-be
+          path: ${{ runner.temp }}/be.log
+          retention-days: 30
