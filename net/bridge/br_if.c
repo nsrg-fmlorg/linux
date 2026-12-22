@@ -567,6 +567,7 @@ int br_add_if(struct net_bridge *br, struct net_device *dev,
 	int err = 0;
 	unsigned br_hr, dev_hr;
 	bool changed_addr, fdb_synced = false;
+	bool flush;
 
 	/* Don't allow bridging non-ethernet like devices. */
 	if ((dev->flags & IFF_LOOPBACK) ||
@@ -625,11 +626,21 @@ int br_add_if(struct net_bridge *br, struct net_device *dev,
 
 	dev->priv_flags |= IFF_BRIDGE_PORT;
 
+	/* Once linked, the port counts in what the bridge answers. */
+	flush = netdev_frames_start_eth(br->dev) &&
+		!netdev_frames_start_eth(dev);
+
 	err = netdev_master_upper_dev_link(dev, br->dev, NULL, NULL, extack);
 	if (err)
 		goto err5;
 
 	dev_disable_lro(dev);
+
+	/* A sender on the bridge that found every port building an
+	 * Ethernet header must not reach one that builds none.
+	 */
+	if (flush)
+		netdev_flush_senders(br->dev);
 
 	list_add_rcu(&p->list, &br->port_list);
 
