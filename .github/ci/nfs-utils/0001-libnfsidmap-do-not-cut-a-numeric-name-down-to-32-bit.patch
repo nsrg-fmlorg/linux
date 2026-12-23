@@ -1,4 +1,4 @@
-From f2185955f5c81f19fbc25f177b139f1a1dc7a301 Mon Sep 17 00:00:00 2001
+From 4716d5fe8eb16997b0b2d1bd7bc93d2238021a8e Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Thu, 24 Dec 2026 02:26:26 +0900
 Subject: [PATCH] libnfsidmap: do not cut a numeric name down to 32 bits
@@ -14,11 +14,11 @@ nobody, like any other that cannot be mapped.
 
 Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
 ---
- support/nfsidmap/libnfsidmap.c | 8 ++++++--
- 1 file changed, 6 insertions(+), 2 deletions(-)
+ support/nfsidmap/libnfsidmap.c | 10 +++++++---
+ 1 file changed, 7 insertions(+), 3 deletions(-)
 
 diff --git a/support/nfsidmap/libnfsidmap.c b/support/nfsidmap/libnfsidmap.c
-index 5377a0e..824f416 100644
+index 5377a0e..1f673ca 100644
 --- a/support/nfsidmap/libnfsidmap.c
 +++ b/support/nfsidmap/libnfsidmap.c
 @@ -41,6 +41,7 @@
@@ -29,7 +29,7 @@ index 5377a0e..824f416 100644
  #include <stdlib.h>
  #include <stdio.h>
  #include <string.h>
-@@ -110,11 +111,14 @@ int idmap_verbosity = 0;
+@@ -110,17 +111,20 @@ int idmap_verbosity = 0;
  
  static int id_as_chars(char *name, uid_t *id)
  {
@@ -46,6 +46,13 @@ index 5377a0e..824f416 100644
  	if (value == 0) {
  		/* zero value ids are valid */
  		if (strcmp(name, "0") != 0)
+ 			return 0;
+ 	}
+-	*id = (int)value;
++	*id = (uid_t)value;
+ 	return 1;
+ }
+ 
 -- 
 2.54.0 (Apple Git-157)
 
