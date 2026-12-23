@@ -80,6 +80,7 @@ for s in xattr posix; do
 	for a in 0 1; do for x in 0 1 2 3 4 5 6 7; do for y in 0 1 2 3 4 5 6 7; do for z in 0 1 2 3 4 5 6 7; do
 		n=$((n+1)); chmod 0 $B/share/$s/d; setfacl -b $B/share/$s/d; chmod $a$x$y$z $B/m$s/d 2>>$B/e || e=$((e+1)); o=$(getfacl -cEn $B/share/$s/d | sed -n 's/^other:://p' | tr -d -- '-'); case $z in 0) o0=;; 1) o0=x;; 2) o0=w;; 3) o0=wx;; 4) o0=r;; 5) o0=rx;; 6) o0=rw;; 7) o0=rwx;; esac; for c in $(echo $o | sed 's/./& /g'); do case $o0 in *$c*) ;; *) k=$((k+1)); ks="$ks $a$x$y$z:$o"; break;; esac; done; g=$(stat -c %a $B/m$s/d)
 		[ $((0$g)) = $((0$a$x$y$z)) ] || { b=$((b+1)); [ $((0$a$x$y$z & 511)) = $((0$g & 511)) ] || w=$((w+1)); }
+		[ "$a$x" != 07 ] || [ $((0$g)) = $((0$a$x$y$z)) ] || echo "  $s $a$x$y$z reads back $g, on the server $(getfacl -cEn $B/share/$s/d | grep -v ^default | tr '\n' ' ')"
 	done; done; done; done
 	echo "RESULT share $s: $n modes, chmod failed $e, read back different $b, of them rwx ${w:-0}; others get more on the server $k:$(echo $ks | cut -c1-120)"; w=0; head -n 2 $B/e
 	for m in 0600 0700 0711 0750 0755 1755 0775; do chmod $m $B/m$s/d; echo "-- $s $m: $(stat -c %a $B/m$s/d), on disk $(stat -c %a $B/share/$s/d)"; smbcacls -s $B/smb.conf //127.0.0.1/$s d -U own%pw --numeric | grep ^ACL; done
