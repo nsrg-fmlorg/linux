@@ -170,7 +170,7 @@ def m3(res, secs=20):
     sh("ip link set t0 up", check=True)
     sh("ip link add b0 type bond mode balance-rr miimon 0", check=True)
     sh("ip link set b0 up", check=True)
-    rc, o = sh("ip link set t0 master b0")
+    rc, o = sh("ip link set t0 down; ip link set t0 master b0")
     if rc:
         res.skipped("myth/m3", "bond", "a team holding an L3 tun into a "
                     "balance-rr bond: " + o[-100:])
@@ -208,7 +208,8 @@ def m3(res, secs=20):
     bad, good, rounds = 0, 0, 0
     t0 = time.time()
     while time.time() - t0 < secs:
-        sh("ip link set t0 master b0; ip link set t0 nomaster")
+        sh("ip link set t0 down; ip link set t0 master b0; "
+           "ip link set t0 nomaster")
         rounds += 1
         g = T.partial_on(fd, tag, 0.01)
         bad += g.count("PARTIAL")
