@@ -400,6 +400,29 @@ attribute name or when a filesystem doesn't support extended attributes,
 the various ``*xattr(2)`` system calls return -EOPNOTSUPP.
 
 
+struct nfs4_acl_operations
+--------------------------
+
+A filesystem that has NFSv4 ACLs (RFC 8881 section 6) points the
+s_nfs4_acl_op superblock field at these, so that nfsd can read and set
+them without converting them to POSIX ACLs.  The VFS passes the ACLs on and
+does not evaluate them.  The field exists with CONFIG_FS_NFS4_ACL.
+
+``supports``
+	Whether the filesystem has the acl, the dacl or the sacl attribute.
+
+``aclsupport``
+	The ACE types that it takes, as ACL4_SUPPORT_* flags.
+
+``get_acl``
+	Get an ACL.  A name in it that has no local id stays a string.
+
+``set_acl``
+	Set an ACL, with the inode locked.  Who may do so is up to the
+	filesystem, and so is keeping the mode consistent with the ACL.
+	Returns -EOVERFLOW if it cannot represent a user or group in the ACL.
+
+
 The Inode Object
 ================
 

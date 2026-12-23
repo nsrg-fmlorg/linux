@@ -102,6 +102,12 @@ config FS_DAX_PMD
 config FS_POSIX_ACL
 	def_bool n
 
+# In-kernel access to the NFSv4 ACLs of a filesystem.  Selected by the user of
+# them; a filesystem that has them offers them when this is set.
+#
+config FS_NFS4_ACL
+	def_bool n
+
 config EXPORTFS
 	tristate
 

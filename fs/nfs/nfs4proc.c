@@ -7886,8 +7886,6 @@ int nfs4_lock_delegation_recall(struct file_lock *fl, struct nfs4_state *state, 
 	return nfs4_handle_delegation_recall_error(server, state, stateid, fl, err);
 }
 
-#define XATTR_NAME_NFSV4_ACL "system.nfs4_acl"
-
 static int nfs4_xattr_set_nfs4_acl(const struct xattr_handler *handler,
 				   const struct mnt_idmap *idmap,
 				   struct dentry *unused, struct inode *inode,
@@ -7909,8 +7907,6 @@ static bool nfs4_xattr_list_nfs4_acl(struct dentry *dentry)
 	return nfs4_server_supports_acls(NFS_SB(dentry->d_sb), NFS4ACL_ACL);
 }
 
-#define XATTR_NAME_NFSV4_DACL "system.nfs4_dacl"
-
 static int nfs4_xattr_set_nfs4_dacl(const struct xattr_handler *handler,
 				    const struct mnt_idmap *idmap,
 				    struct dentry *unused, struct inode *inode,
@@ -7931,8 +7927,6 @@ static bool nfs4_xattr_list_nfs4_dacl(struct dentry *dentry)
 {
 	return nfs4_server_supports_acls(NFS_SB(dentry->d_sb), NFS4ACL_DACL);
 }
-
-#define XATTR_NAME_NFSV4_SACL "system.nfs4_sacl"
 
 static int nfs4_xattr_set_nfs4_sacl(const struct xattr_handler *handler,
 				    const struct mnt_idmap *idmap,

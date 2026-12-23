@@ -163,6 +163,30 @@ get:		no
 set:		exclusive
 =====		==============
 
+nfs4_acl_operations
+===================
+
+prototypes::
+
+	bool (*supports)(const struct super_block *sb, enum nfs4_acl_type type);
+	u32 (*aclsupport)(const struct super_block *sb);
+	struct nfs4_acl *(*get_acl)(struct dentry *dentry,
+				    enum nfs4_acl_type type);
+	int (*set_acl)(struct dentry *dentry, enum nfs4_acl_type type,
+		       const struct nfs4_acl *acl);
+
+locking rules:
+	get_acl and set_acl may block
+
+=============	==============
+ops		i_rwsem(inode)
+=============	==============
+supports:	no
+aclsupport:	no
+get_acl:	no
+set_acl:	exclusive
+=============	==============
+
 super_operations
 ================
 

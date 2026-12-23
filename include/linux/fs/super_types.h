@@ -28,6 +28,7 @@ struct fsverity_operations;
 struct kstatfs;
 struct mount;
 struct mtd_info;
+struct nfs4_acl_operations;
 struct quotactl_ops;
 struct shrinker;
 struct unicode_map;
@@ -162,6 +163,9 @@ struct super_block {
 	void					*s_security;
 #endif
 	const struct xattr_handler		*const *s_xattr;
+#ifdef CONFIG_FS_NFS4_ACL
+	const struct nfs4_acl_operations	*s_nfs4_acl_op;
+#endif
 #ifdef CONFIG_FS_ENCRYPTION
 	const struct fscrypt_operations		*s_cop;
 	struct fscrypt_keyring			*s_master_keys; /* master crypto keys in use */
