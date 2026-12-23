@@ -1,7 +1,7 @@
-From b0605ee245e8a53e62061eaf4177590dd5d9ee37 Mon Sep 17 00:00:00 2001
+From 1270d3cb094f449e3d54878f783db9732f5527c3 Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Thu, 24 Dec 2026 00:26:33 +0900
-Subject: [PATCH 3/6] fs: let a filesystem offer its NFSv4 ACLs to nfsd
+Subject: [PATCH 3/7] fs: let a filesystem offer its NFSv4 ACLs to nfsd
 
 A filesystem whose ACLs are NFSv4 ACLs has no way to hand them to an
 in-kernel user.  The only route is the system.nfs4_acl xattr, whose value
@@ -29,14 +29,14 @@ Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
  fs/Kconfig                            |   6 +
  fs/Makefile                           |   1 +
  fs/nfs/nfs4proc.c                     |   6 -
- fs/nfs4_acl.c                         | 156 ++++++++++++++++++++++++++
+ fs/nfs4_acl.c                         | 158 ++++++++++++++++++++++++++
  include/linux/fs/super_types.h        |   4 +
  include/linux/nfs4_acl.h              |  67 +++++++++++
- 8 files changed, 281 insertions(+), 6 deletions(-)
+ 8 files changed, 283 insertions(+), 6 deletions(-)
  create mode 100644 fs/nfs4_acl.c
 
 diff --git a/Documentation/filesystems/locking.rst b/Documentation/filesystems/locking.rst
-index f7363ad77..2509f6b3d 100644
+index f7363ad..2509f6b 100644
 --- a/Documentation/filesystems/locking.rst
 +++ b/Documentation/filesystems/locking.rst
 @@ -163,6 +163,30 @@ get:		no
@@ -71,7 +71,7 @@ index f7363ad77..2509f6b3d 100644
  ================
  
 diff --git a/Documentation/filesystems/vfs.rst b/Documentation/filesystems/vfs.rst
-index 1824462a4..86054f7c3 100644
+index 1824462..86054f7 100644
 --- a/Documentation/filesystems/vfs.rst
 +++ b/Documentation/filesystems/vfs.rst
 @@ -400,6 +400,29 @@ attribute name or when a filesystem doesn't support extended attributes,
@@ -105,7 +105,7 @@ index 1824462a4..86054f7c3 100644
  ================
  
 diff --git a/fs/Kconfig b/fs/Kconfig
-index 70a1d0760..6a43ec47d 100644
+index 70a1d07..6a43ec4 100644
 --- a/fs/Kconfig
 +++ b/fs/Kconfig
 @@ -102,6 +102,12 @@ config FS_DAX_PMD
@@ -122,7 +122,7 @@ index 70a1d0760..6a43ec47d 100644
  	tristate
  
 diff --git a/fs/Makefile b/fs/Makefile
-index 16f1108b6..17147f1ab 100644
+index 16f1108..17147f1 100644
 --- a/fs/Makefile
 +++ b/fs/Makefile
 @@ -43,6 +43,7 @@ obj-$(CONFIG_BINFMT_FLAT)	+= binfmt_flat.o
@@ -134,7 +134,7 @@ index 16f1108b6..17147f1ab 100644
  obj-$(CONFIG_COREDUMP)		+= coredump.o
  obj-$(CONFIG_SYSCTL)		+= drop_caches.o sysctls.o
 diff --git a/fs/nfs/nfs4proc.c b/fs/nfs/nfs4proc.c
-index 6759fa61b..4a5ea05be 100644
+index 6759fa6..4a5ea05 100644
 --- a/fs/nfs/nfs4proc.c
 +++ b/fs/nfs/nfs4proc.c
 @@ -7886,8 +7886,6 @@ int nfs4_lock_delegation_recall(struct file_lock *fl, struct nfs4_state *state,
@@ -166,10 +166,10 @@ index 6759fa61b..4a5ea05be 100644
  				    struct dentry *unused, struct inode *inode,
 diff --git a/fs/nfs4_acl.c b/fs/nfs4_acl.c
 new file mode 100644
-index 000000000..ab6cfdda3
+index 0000000..cb950c3
 --- /dev/null
 +++ b/fs/nfs4_acl.c
-@@ -0,0 +1,156 @@
+@@ -0,0 +1,158 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * In-kernel access to the NFSv4 ACLs of a filesystem.
@@ -192,6 +192,8 @@ index 000000000..ab6cfdda3
 + * sb_has_nfs4_acl - whether a filesystem has an NFSv4 ACL attribute
 + * @sb: the superblock
 + * @type: acl, dacl or sacl
++ *
++ * Return: true if nfsd can serve the attribute from this filesystem.
 + */
 +bool sb_has_nfs4_acl(const struct super_block *sb, enum nfs4_acl_type type)
 +{
@@ -327,7 +329,7 @@ index 000000000..ab6cfdda3
 +}
 +EXPORT_SYMBOL_GPL(vfs_set_nfs4_acl_locked);
 diff --git a/include/linux/fs/super_types.h b/include/linux/fs/super_types.h
-index b09e8b208..8d19489fc 100644
+index b09e8b2..8d19489 100644
 --- a/include/linux/fs/super_types.h
 +++ b/include/linux/fs/super_types.h
 @@ -28,6 +28,7 @@ struct fsverity_operations;
@@ -349,7 +351,7 @@ index b09e8b208..8d19489fc 100644
  	const struct fscrypt_operations		*s_cop;
  	struct fscrypt_keyring			*s_master_keys; /* master crypto keys in use */
 diff --git a/include/linux/nfs4_acl.h b/include/linux/nfs4_acl.h
-index 9dad89b8d..89955e247 100644
+index 9dad89b..89955e2 100644
 --- a/include/linux/nfs4_acl.h
 +++ b/include/linux/nfs4_acl.h
 @@ -6,9 +6,18 @@

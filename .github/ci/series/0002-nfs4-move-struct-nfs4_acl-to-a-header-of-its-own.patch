@@ -1,7 +1,7 @@
-From a3f69f5aac95919f2339a43ccc8618f85f69b956 Mon Sep 17 00:00:00 2001
+From 8236a806898de4f61e1998a4944c57ea3552e0ee Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Thu, 24 Dec 2026 00:23:55 +0900
-Subject: [PATCH 2/6] nfs4: move struct nfs4_acl to a header of its own
+Subject: [PATCH 2/7] nfs4: move struct nfs4_acl to a header of its own
 
 The VFS and the NFSv4 client are about to use struct nfs4_acl, which so
 far is nfsd's.  Give it a header that does not bring in the protocol, and
@@ -25,7 +25,7 @@ Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
  create mode 100644 include/linux/nfs4_acl.h
 
 diff --git a/fs/nfsd/nfs4xdr.c b/fs/nfsd/nfs4xdr.c
-index 65a19d2c7..77a8b3c17 100644
+index 65a19d2..77a8b3c 100644
 --- a/fs/nfsd/nfs4xdr.c
 +++ b/fs/nfsd/nfs4xdr.c
 @@ -340,6 +340,13 @@ nfsd4_decode_acl(struct nfsd4_compoundargs *argp, struct nfs4_acl **acl)
@@ -43,7 +43,7 @@ index 65a19d2c7..77a8b3c17 100644
  	*acl = svcxdr_tmpalloc(argp, nfs4_acl_bytes(count));
  	if (*acl == NULL)
 diff --git a/include/linux/nfs4.h b/include/linux/nfs4.h
-index 41b7cdcc6..d01e769b6 100644
+index 41b7cdc..d01e769 100644
 --- a/include/linux/nfs4.h
 +++ b/include/linux/nfs4.h
 @@ -16,32 +16,10 @@
@@ -82,7 +82,7 @@ index 41b7cdcc6..d01e769b6 100644
  struct nfs4_label {
 diff --git a/include/linux/nfs4_acl.h b/include/linux/nfs4_acl.h
 new file mode 100644
-index 000000000..9dad89b8d
+index 0000000..9dad89b
 --- /dev/null
 +++ b/include/linux/nfs4_acl.h
 @@ -0,0 +1,48 @@
@@ -135,7 +135,7 @@ index 000000000..9dad89b8d
 +
 +#endif /* _LINUX_NFS4_ACL_H */
 diff --git a/include/linux/nfs_xdr.h b/include/linux/nfs_xdr.h
-index c0e29b4df..163f0d36c 100644
+index c0e29b4..163f0d3 100644
 --- a/include/linux/nfs_xdr.h
 +++ b/include/linux/nfs_xdr.h
 @@ -835,13 +835,6 @@ struct nfs_setattrargs {

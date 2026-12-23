@@ -1,7 +1,7 @@
-From 86c240764a8b400c827b4cc578283d7e51471636 Mon Sep 17 00:00:00 2001
+From e3a7566872e1e422ce7a1f88bb24fba208067a4e Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Thu, 24 Dec 2026 00:37:53 +0900
-Subject: [PATCH 1/6] nfsd: read a crossed READDIR entry as its own export's
+Subject: [PATCH 1/7] nfsd: read a crossed READDIR entry as its own export's
  user
 
 When READDIR meets a mount point whose attributes need the mounted
@@ -25,7 +25,7 @@ Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
  1 file changed, 15 insertions(+)
 
 diff --git a/fs/nfsd/nfs4xdr.c b/fs/nfsd/nfs4xdr.c
-index 86fee595f..65a19d2c7 100644
+index 86fee59..65a19d2 100644
 --- a/fs/nfsd/nfs4xdr.c
 +++ b/fs/nfsd/nfs4xdr.c
 @@ -4651,6 +4651,7 @@ nfsd4_encode_entry4_fattr(struct nfsd4_readdir *cd, const char *name,
@@ -55,7 +55,7 @@ index 86fee595f..65a19d2c7 100644
  	}
  out_encode:
  	/*
-@@ -4697,6 +4710,8 @@ out_encode:
+@@ -4697,6 +4710,8 @@ nfsd4_encode_entry4_fattr(struct nfsd4_readdir *cd, const char *name,
  				     cd->rd_bmval, ignore_crossmnt,
  				     crossed ? NULL : &cd->rd_case_cache);
  out_put:

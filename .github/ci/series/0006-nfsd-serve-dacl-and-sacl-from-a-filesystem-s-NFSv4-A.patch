@@ -1,24 +1,24 @@
-From 85c2f7af4774afa6a08e0d88cd8b5fb76a4bfb56 Mon Sep 17 00:00:00 2001
+From e2514c57a670d602f4b61cd5900b60c3b3f7f369 Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Thu, 24 Dec 2026 00:27:14 +0900
-Subject: [PATCH 6/6] nfsd: serve dacl and sacl from a filesystem's NFSv4 ACLs
+Subject: [PATCH 6/7] nfsd: serve dacl and sacl from a filesystem's NFSv4 ACLs
 
 The dacl and sacl attributes of NFSv4.1 carry what acl cannot: the flags
-that automatic inheritance works with.  The NFSv4 client reads and writes
-them, but a client of a re-export is told that they do not exist.
+that automatic inheritance works with.  The NFSv4 client reads and
+writes them, but a client of a re-export is told that they do not exist.
 
-Serve them where the filesystem has them, each on its own, since RFC 8881
-6.4.3.2 allows one without the other.  Every other filesystem still refuses
-them with NFS4ERR_ATTRNOTSUPP, but when the operation runs, no longer while
-it is decoded.
+Serve them where the filesystem has them, each on its own, since RFC
+8881 6.4.3.2 allows one without the other.  Every other filesystem still
+refuses them with NFS4ERR_ATTRNOTSUPP, but when the operation runs, no
+longer while it is decoded.
 
-RFC 8881 6.4.1 has a request that sets acl together with either of the two
-fail with NFS4ERR_ATTRNOTSUPP.  A dacl holds only ALLOW and DENY entries, a
-sacl only AUDIT and ALARM ones (6.2.2, 6.2.3), and three flags are defined
-(6.4.3.2).  The RFC names no error for breaking that, so use
-NFS4ERR_ATTRNOTSUPP for the type and NFS4ERR_INVAL for the flag.  The NFSv4
-client turns the former from its server into -EIO, so do not leave the check
-to that server.
+RFC 8881 6.4.1 has a request that sets acl together with either of the
+two fail with NFS4ERR_ATTRNOTSUPP.  A dacl holds only ALLOW and DENY
+entries, a sacl only AUDIT and ALARM ones (6.2.2, 6.2.3), and three
+flags are defined (6.4.3.2).  The RFC names no error for breaking that,
+so use NFS4ERR_ATTRNOTSUPP for the type and NFS4ERR_INVAL for the flag.
+The NFSv4 client turns the former from its server into -EIO, so do not
+leave the check to that server.
 
 Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
 ---
@@ -32,7 +32,7 @@ Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
  7 files changed, 224 insertions(+), 12 deletions(-)
 
 diff --git a/fs/nfsd/acl.h b/fs/nfsd/acl.h
-index add1b0d5d..1d28b7c74 100644
+index add1b0d..1d28b7c 100644
 --- a/fs/nfsd/acl.h
 +++ b/fs/nfsd/acl.h
 @@ -56,6 +56,8 @@ void nfsd4_set_passthrough_acls(struct dentry *dentry, struct nfsd_attrs *attr);
@@ -45,7 +45,7 @@ index add1b0d5d..1d28b7c74 100644
  /* A filesystem that has NFSv4 ACLs of its own: they are passed on as they are. */
  static inline bool nfsd4_acl_passthrough(const struct inode *inode,
 diff --git a/fs/nfsd/attr4.h b/fs/nfsd/attr4.h
-index f942831bb..4460ee8e3 100644
+index f942831..4460ee8 100644
 --- a/fs/nfsd/attr4.h
 +++ b/fs/nfsd/attr4.h
 @@ -54,7 +54,8 @@
@@ -68,7 +68,7 @@ index f942831bb..4460ee8e3 100644
  #define MAYBE_FATTR4_WORD2_SECURITY_LABEL \
  	FATTR4_WORD2_SECURITY_LABEL
 diff --git a/fs/nfsd/nfs4acl.c b/fs/nfsd/nfs4acl.c
-index 58419cfa7..e298d9e4d 100644
+index 58419cf..e298d9e 100644
 --- a/fs/nfsd/nfs4acl.c
 +++ b/fs/nfsd/nfs4acl.c
 @@ -173,6 +173,14 @@ void nfsd4_set_passthrough_acls(struct dentry *dentry, struct nfsd_attrs *attr)
@@ -152,7 +152,7 @@ index 58419cfa7..e298d9e4d 100644
  ace2type(struct nfs4_ace *ace)
  {
 diff --git a/fs/nfsd/nfs4proc.c b/fs/nfsd/nfs4proc.c
-index 77c21a15a..335f46c22 100644
+index 77c21a1..335f46c 100644
 --- a/fs/nfsd/nfs4proc.c
 +++ b/fs/nfsd/nfs4proc.c
 @@ -148,6 +148,16 @@ check_attr_support(struct nfsd4_compound_state *cstate, u32 *bmval,
@@ -250,7 +250,7 @@ index 77c21a15a..335f46c22 100644
  		return nfsd4_max_payload(rqstp);
  
 diff --git a/fs/nfsd/nfs4xdr.c b/fs/nfsd/nfs4xdr.c
-index 91ddaf761..35aeaef05 100644
+index 91ddaf7..35aeaef 100644
 --- a/fs/nfsd/nfs4xdr.c
 +++ b/fs/nfsd/nfs4xdr.c
 @@ -367,6 +367,21 @@ nfsd4_decode_acl(struct nfsd4_compoundargs *argp, struct nfs4_acl **acl)
@@ -476,7 +476,7 @@ index 91ddaf761..35aeaef05 100644
  	args.contextsupport = false;
  
  #ifdef CONFIG_NFSD_V4_SECURITY_LABEL
-@@ -4321,6 +4413,8 @@ out:
+@@ -4321,6 +4413,8 @@ nfsd4_encode_fattr4(struct svc_rqst *rqstp, struct xdr_stream *xdr,
  		security_release_secctx(&args.context);
  #endif /* CONFIG_NFSD_V4_SECURITY_LABEL */
  	kvfree(args.acl);
@@ -486,7 +486,7 @@ index 91ddaf761..35aeaef05 100644
  		fh_put(tempfh);
  		kfree(tempfh);
 diff --git a/fs/nfsd/vfs.h b/fs/nfsd/vfs.h
-index a76aa5411..e367806d0 100644
+index a76aa54..e367806 100644
 --- a/fs/nfsd/vfs.h
 +++ b/fs/nfsd/vfs.h
 @@ -103,10 +103,14 @@ struct nfsd_attrs {
@@ -515,7 +515,7 @@ index a76aa5411..e367806d0 100644
  
  struct nfsd_net;
 diff --git a/fs/nfsd/xdr4.h b/fs/nfsd/xdr4.h
-index ecd65f763..53b803f64 100644
+index ecd65f7..53b803f 100644
 --- a/fs/nfsd/xdr4.h
 +++ b/fs/nfsd/xdr4.h
 @@ -119,6 +119,8 @@ struct nfsd4_create {

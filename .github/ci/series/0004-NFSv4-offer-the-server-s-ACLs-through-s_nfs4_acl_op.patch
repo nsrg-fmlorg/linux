@@ -1,7 +1,7 @@
-From b7233e16dff15044adc4eed234dcba1e524d7781 Mon Sep 17 00:00:00 2001
+From dd5184fdf9a5abd2e018814e39b8e843c8fe7d71 Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Thu, 24 Dec 2026 00:26:48 +0900
-Subject: [PATCH 4/6] NFSv4: offer the server's ACLs through s_nfs4_acl_op
+Subject: [PATCH 4/7] NFSv4: offer the server's ACLs through s_nfs4_acl_op
 
 Translate between the server's ACL attributes and struct nfs4_acl, for
 nfsd to use when it exports the mount.  The xattr handlers stay as they
@@ -37,7 +37,7 @@ Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
  create mode 100644 fs/nfs/nfs4acl.c
 
 diff --git a/fs/nfs/Makefile b/fs/nfs/Makefile
-index c895521f2..02ca286fb 100644
+index c895521..02ca286 100644
 --- a/fs/nfs/Makefile
 +++ b/fs/nfs/Makefile
 @@ -32,6 +32,7 @@ nfsv4-$(CONFIG_NFS_USE_LEGACY_DNS) += cache_lib.o
@@ -49,7 +49,7 @@ index c895521f2..02ca286fb 100644
  obj-$(CONFIG_PNFS_FILE_LAYOUT) += filelayout/
  obj-$(CONFIG_PNFS_BLOCK) += blocklayout/
 diff --git a/fs/nfs/nfs.h b/fs/nfs/nfs.h
-index 8a5f51be0..c65ec34c1 100644
+index 8a5f51b..c65ec34 100644
 --- a/fs/nfs/nfs.h
 +++ b/fs/nfs/nfs.h
 @@ -19,6 +19,9 @@ struct nfs_subversion {
@@ -63,7 +63,7 @@ index 8a5f51be0..c65ec34c1 100644
  
  struct nfs_subversion *find_nfs_version(unsigned int);
 diff --git a/fs/nfs/nfs4_fs.h b/fs/nfs/nfs4_fs.h
-index 2ad2efc43..ab1a79925 100644
+index 2ad2efc..ab1a799 100644
 --- a/fs/nfs/nfs4_fs.h
 +++ b/fs/nfs/nfs4_fs.h
 @@ -289,6 +289,9 @@ int nfs_atomic_open(struct inode *, struct dentry *, struct file *,
@@ -92,7 +92,7 @@ index 2ad2efc43..ab1a79925 100644
  extern int nfs4_lock_reclaim(struct nfs4_state *state, struct file_lock *request);
 diff --git a/fs/nfs/nfs4acl.c b/fs/nfs/nfs4acl.c
 new file mode 100644
-index 000000000..56847e084
+index 0000000..56847e0
 --- /dev/null
 +++ b/fs/nfs/nfs4acl.c
 @@ -0,0 +1,289 @@
@@ -386,7 +386,7 @@ index 000000000..56847e084
 +	.set_acl	= nfs4_set_acl,
 +};
 diff --git a/fs/nfs/nfs4proc.c b/fs/nfs/nfs4proc.c
-index 4a5ea05be..d07a80ab1 100644
+index 4a5ea05..d07a80a 100644
 --- a/fs/nfs/nfs4proc.c
 +++ b/fs/nfs/nfs4proc.c
 @@ -5986,8 +5986,8 @@ int nfs4_proc_commit(struct file *dst, __u64 offset, __u32 count, struct nfs_com
@@ -400,7 +400,7 @@ index 4a5ea05be..d07a80ab1 100644
  {
  	switch (type) {
  	default:
-@@ -6120,7 +6120,8 @@ out:
+@@ -6120,7 +6120,8 @@ static void nfs4_write_cached_acl(struct inode *inode, struct page **pages,
   * the server, this time with the input buf of the required size.
   */
  static ssize_t __nfs4_get_acl_uncached(struct inode *inode, void *buf,
@@ -422,7 +422,7 @@ index 4a5ea05be..d07a80ab1 100644
  	if (buf) {
  		if (res.acl_len > buflen) {
  			ret = -ERANGE;
-@@ -6199,15 +6201,15 @@ out_free:
+@@ -6199,15 +6201,15 @@ static ssize_t __nfs4_get_acl_uncached(struct inode *inode, void *buf,
  	return ret;
  }
  
@@ -457,7 +457,7 @@ index 4a5ea05be..d07a80ab1 100644
  	struct nfs_server *server = NFS_SERVER(inode);
  	struct page *pages[NFS4ACL_MAXPAGES];
 diff --git a/fs/nfs/nfs4super.c b/fs/nfs/nfs4super.c
-index 9c5895b55..1e7ee3161 100644
+index 9c5895b..1e7ee31 100644
 --- a/fs/nfs/nfs4super.c
 +++ b/fs/nfs/nfs4super.c
 @@ -42,6 +42,9 @@ struct nfs_subversion nfs_v4 = {
@@ -471,7 +471,7 @@ index 9c5895b55..1e7ee3161 100644
  
  static int nfs4_write_inode(struct inode *inode, struct writeback_control *wbc)
 diff --git a/fs/nfs/super.c b/fs/nfs/super.c
-index 99e883e7a..8b6f1297c 100644
+index 99e883e..8b6f129 100644
 --- a/fs/nfs/super.c
 +++ b/fs/nfs/super.c
 @@ -1052,6 +1052,9 @@ static void nfs_fill_super(struct super_block *sb, struct nfs_fs_context *ctx)
