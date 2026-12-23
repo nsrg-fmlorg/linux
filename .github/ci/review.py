@@ -17,7 +17,7 @@ for i, p in enumerate((b'ext4', b'p') + ((b'a', b'ap') if series else ())):
     r = setattr_(s, [p, b'f'], {ACL: names(60, tag.encode())})
     n = asked(tag)
     print('MEASURE: 60 unknown names, export %s: %s, %d lookups' % (p.decode(), st(r), n))
-    ok('one lookup of an unknown name, export %s' % p.decode(), n == 1)
+    ok('lookups of unknown names are limited, export %s' % p.decode(), n == (16 if p in (b'a', b'ap') else 1))
     if p != b'a':
         want('  refused as it should be', r, NFS4ERR_BADOWNER)
 
@@ -50,7 +50,8 @@ if series:
     # idmapd knows daemon as 1, and the mount sends ids as numbers.
     S, D, N = b'SYSTEM@', b'daemon@ci.invalid', b'nosucho@nowhere'
     for order, there in (((S, D), [S, b'1']), ((D, S), [b'1', S]),
-                         ((S, D, N), [S, b'1', N]), ((D, N, S), [b'1', N, S])):
+                         ((S, D, N), [S, b'1', N]), ((D, N, S), [b'1', N, S]),
+                         ((N, D), [N, b'1'])):
         for bit, v in ((ACL, acl(*order)), (DACL, nfsacl41(0, acl(*order)))):
             want('%s' % (order,), setattr_(s, [b'a', b'm'], {bit: v}), NFS4_OK)
             g = whos(b'srv', b'm', bit)
@@ -103,6 +104,9 @@ if series:
         for bit in (ACL, DACL):
             want('%s, %s' % (d, 'acl' if bit == ACL else 'dacl'),
                  getattr_(s, [b'a', b'f'], [bit]), NFS4ERR_IO)
+    bad(10)
+    g = whos(b'a', b'f', ACL)
+    ok('a number above 32 bits is no uid: %s' % g, g == [b'4294967296'])
     bad(0)
     want('and a good one', getattr_(s, [b'a', b'f'], [ACL, DACL]), NFS4_OK)
 

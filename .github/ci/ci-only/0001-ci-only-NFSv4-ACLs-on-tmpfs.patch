@@ -1,19 +1,19 @@
-From e30e72a9b4d4325c6e6d305972c8b82c15ba6ac2 Mon Sep 17 00:00:00 2001
+From 75bc56178be96f0f4860796d93db4a096553fd9e Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
-Date: Thu, 24 Dec 2026 00:33:38 +0900
+Date: Thu, 24 Dec 2026 01:18:51 +0900
 Subject: [PATCH] ci only: NFSv4 ACLs on tmpfs
 
 ---
  fs/nfs4_acl.c     | 81 +++++++++++++++++++++++++++++++++++++++++++++++
- fs/nfsd/nfs4xdr.c | 31 ++++++++++++++++++
+ fs/nfsd/nfs4xdr.c | 33 +++++++++++++++++++
  mm/shmem.c        | 12 ++++++-
- 3 files changed, 123 insertions(+), 1 deletion(-)
+ 3 files changed, 125 insertions(+), 1 deletion(-)
 
 diff --git a/fs/nfs4_acl.c b/fs/nfs4_acl.c
-index 39433b4d5..e73928d29 100644
+index ab6cfdda3..bfafcb90e 100644
 --- a/fs/nfs4_acl.c
 +++ b/fs/nfs4_acl.c
-@@ -155,3 +155,84 @@ int vfs_set_nfs4_acl_locked(const struct mnt_idmap *idmap,
+@@ -154,3 +154,84 @@ int vfs_set_nfs4_acl_locked(const struct mnt_idmap *idmap,
  	return 0;
  }
  EXPORT_SYMBOL_GPL(vfs_set_nfs4_acl_locked);
@@ -99,10 +99,10 @@ index 39433b4d5..e73928d29 100644
 +	.set_acl	= ci_set_acl,
 +};
 diff --git a/fs/nfsd/nfs4xdr.c b/fs/nfsd/nfs4xdr.c
-index b6cffd16f..c41a65100 100644
+index 35aeaef05..9b4c36c52 100644
 --- a/fs/nfsd/nfs4xdr.c
 +++ b/fs/nfsd/nfs4xdr.c
-@@ -3537,6 +3537,35 @@ static __be32 nfsd4_encode_fattr4_aclsupport(struct xdr_stream *xdr,
+@@ -3537,6 +3537,37 @@ static __be32 nfsd4_encode_fattr4_aclsupport(struct xdr_stream *xdr,
  	return nfsd4_encode_uint32_t(xdr, mask);
  }
  
@@ -126,6 +126,8 @@ index b6cffd16f..c41a65100 100644
 +			0x31323334, 0, 0 } },
 +		{ 7, { 1, 0, 0, 7, 4, 0x31323334, 0xdead } },
 +		{ 0 },
++		/* "4294967296", which is no uid */
++		{ 8, { 1, 0, 0, 7, 10, 0x34323934, 0x39363732, 0x39360000 } },
 +	};
 +	u32 i;
 +
@@ -138,11 +140,11 @@ index b6cffd16f..c41a65100 100644
  static __be32 nfsd4_encode_nfsaces(struct xdr_stream *xdr,
  				   const struct nfsd4_fattr_args *args,
  				   struct nfs4_acl *acl)
-@@ -3544,6 +3573,8 @@ static __be32 nfsd4_encode_nfsaces(struct xdr_stream *xdr,
+@@ -3544,6 +3575,8 @@ static __be32 nfsd4_encode_nfsaces(struct xdr_stream *xdr,
  	struct nfs4_ace *ace;
  	__be32 status;
  
-+	if (ci_bad_acl > 0 && ci_bad_acl <= 9)
++	if (ci_bad_acl > 0 && ci_bad_acl <= 10)
 +		return ci_encode_bad_acl(xdr);
  	/* nfsace4<> */
  	if (!acl) {

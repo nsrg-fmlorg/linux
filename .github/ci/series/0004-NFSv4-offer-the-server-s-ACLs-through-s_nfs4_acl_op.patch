@@ -1,14 +1,15 @@
-From fb9e1affef53dfbb6409581e832f1da222dab474 Mon Sep 17 00:00:00 2001
+From b7233e16dff15044adc4eed234dcba1e524d7781 Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Thu, 24 Dec 2026 00:26:48 +0900
-Subject: [PATCH 3/5] NFSv4: offer the server's ACLs through s_nfs4_acl_op
+Subject: [PATCH 4/6] NFSv4: offer the server's ACLs through s_nfs4_acl_op
 
 Translate between the server's ACL attributes and struct nfs4_acl, for
 nfsd to use when it exports the mount.  The xattr handlers stay as they
 are: they pass the server's XDR through unparsed.
 
 nfsidmap answers an unknown name with nobody, so a name that maps there is
-treated as having no local id and kept as a string.
+treated as having no local id and kept as a string.  So is a special
+identifier other than OWNER@, GROUP@ and EVERYONE@, without asking.
 
 The cached ACL is one per inode and does not record who read it, and nfsd
 reads on behalf of many users.  What is read here therefore stays out of
@@ -28,11 +29,11 @@ Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
  fs/nfs/Makefile    |   1 +
  fs/nfs/nfs.h       |   3 +
  fs/nfs/nfs4_fs.h   |  10 ++
- fs/nfs/nfs4acl.c   | 286 +++++++++++++++++++++++++++++++++++++++++++++
+ fs/nfs/nfs4acl.c   | 289 +++++++++++++++++++++++++++++++++++++++++++++
  fs/nfs/nfs4proc.c  |  24 ++--
  fs/nfs/nfs4super.c |   3 +
  fs/nfs/super.c     |   3 +
- 7 files changed, 319 insertions(+), 11 deletions(-)
+ 7 files changed, 322 insertions(+), 11 deletions(-)
  create mode 100644 fs/nfs/nfs4acl.c
 
 diff --git a/fs/nfs/Makefile b/fs/nfs/Makefile
@@ -91,10 +92,10 @@ index 2ad2efc43..ab1a79925 100644
  extern int nfs4_lock_reclaim(struct nfs4_state *state, struct file_lock *request);
 diff --git a/fs/nfs/nfs4acl.c b/fs/nfs/nfs4acl.c
 new file mode 100644
-index 000000000..2592160fe
+index 000000000..56847e084
 --- /dev/null
 +++ b/fs/nfs/nfs4acl.c
-@@ -0,0 +1,286 @@
+@@ -0,0 +1,289 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * NFSv4 ACLs of a client mount, for s_nfs4_acl_op.
@@ -115,7 +116,7 @@ index 000000000..2592160fe
 +#include "nfs4idmap.h"
 +#include "nfs4trace.h"
 +
-+/* RFC 8881 6.2.1.5; the other special identifiers are kept as strings. */
++/* RFC 8881 6.2.1.5; the others are kept as strings, see nfs4_acl_map_name(). */
 +static const char * const nfs4_acl_special_who[] = {
 +	[NFS4_ACL_WHO_OWNER]	= "OWNER@",
 +	[NFS4_ACL_WHO_GROUP]	= "GROUP@",
@@ -146,13 +147,16 @@ index 000000000..2592160fe
 +
 +/*
 + * nfsidmap answers an unknown name with nobody, which is not who the ACL
-+ * names, so nobody counts as no mapping.
++ * names, so nobody counts as no mapping.  A name that ends in "@" is a special
++ * identifier, which has no id to look for.
 + */
 +static bool nfs4_acl_map_name(const struct nfs_server *server,
 +			      struct nfs4_ace *ace, const char *who, u32 len)
 +{
 +	struct user_namespace *ns = nfs4_acl_userns(server);
 +
++	if (who[len - 1] == '@')
++		return false;
 +	ace->whotype = NFS4_ACL_WHO_NAMED;
 +	if (ace->flag & NFS4_ACE_IDENTIFIER_GROUP)
 +		return !nfs_map_group_to_gid(server, who, len, &ace->who_gid) &&

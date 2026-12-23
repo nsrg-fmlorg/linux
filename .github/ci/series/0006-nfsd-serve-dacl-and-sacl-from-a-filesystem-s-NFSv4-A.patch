@@ -1,7 +1,7 @@
-From b8dfb673d815917697d0928478280d86646e3940 Mon Sep 17 00:00:00 2001
+From 85c2f7af4774afa6a08e0d88cd8b5fb76a4bfb56 Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Thu, 24 Dec 2026 00:27:14 +0900
-Subject: [PATCH 5/5] nfsd: serve dacl and sacl from a filesystem's NFSv4 ACLs
+Subject: [PATCH 6/6] nfsd: serve dacl and sacl from a filesystem's NFSv4 ACLs
 
 The dacl and sacl attributes of NFSv4.1 carry what acl cannot: the flags
 that automatic inheritance works with.  The NFSv4 client reads and writes
@@ -12,28 +12,30 @@ Serve them where the filesystem has them, each on its own, since RFC 8881
 them with NFS4ERR_ATTRNOTSUPP, but when the operation runs, no longer while
 it is decoded.
 
-What RFC 8881 has the server check is checked here: acl and either of the
-two may not be set in one request (6.4.1), each holds only its own ACE
-types (6.2.2, 6.2.3), and only three flags are defined (6.4.3.2).  The
-first two are NFS4ERR_ATTRNOTSUPP, and the NFSv4 client turns that error
-from its server into -EIO.
+RFC 8881 6.4.1 has a request that sets acl together with either of the two
+fail with NFS4ERR_ATTRNOTSUPP.  A dacl holds only ALLOW and DENY entries, a
+sacl only AUDIT and ALARM ones (6.2.2, 6.2.3), and three flags are defined
+(6.4.3.2).  The RFC names no error for breaking that, so use
+NFS4ERR_ATTRNOTSUPP for the type and NFS4ERR_INVAL for the flag.  The NFSv4
+client turns the former from its server into -EIO, so do not leave the check
+to that server.
 
 Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
 ---
  fs/nfsd/acl.h      |   2 +
  fs/nfsd/attr4.h    |   5 +-
- fs/nfsd/nfs4acl.c  |  64 ++++++++++++++++++++++++++
+ fs/nfsd/nfs4acl.c  |  66 ++++++++++++++++++++++++++
  fs/nfsd/nfs4proc.c |  38 +++++++++++++++
  fs/nfsd/nfs4xdr.c  | 112 +++++++++++++++++++++++++++++++++++++++++----
  fs/nfsd/vfs.h      |   7 ++-
  fs/nfsd/xdr4.h     |   6 +++
- 7 files changed, 222 insertions(+), 12 deletions(-)
+ 7 files changed, 224 insertions(+), 12 deletions(-)
 
 diff --git a/fs/nfsd/acl.h b/fs/nfsd/acl.h
-index 97d2bf96b..c8f573aae 100644
+index add1b0d5d..1d28b7c74 100644
 --- a/fs/nfsd/acl.h
 +++ b/fs/nfsd/acl.h
-@@ -58,6 +58,8 @@ void nfsd4_set_passthrough_acls(struct dentry *dentry, struct nfsd_attrs *attr);
+@@ -56,6 +56,8 @@ void nfsd4_set_passthrough_acls(struct dentry *dentry, struct nfsd_attrs *attr);
  __be32 nfsd4_acl_to_attr(struct svc_rqst *rqstp, struct inode *inode,
  			 enum nfs_ftype4 type, struct nfs4_acl *acl,
  			 struct nfsd_attrs *attr);
@@ -66,23 +68,25 @@ index f942831bb..4460ee8e3 100644
  #define MAYBE_FATTR4_WORD2_SECURITY_LABEL \
  	FATTR4_WORD2_SECURITY_LABEL
 diff --git a/fs/nfsd/nfs4acl.c b/fs/nfsd/nfs4acl.c
-index 55a8152eb..afdf952c3 100644
+index 58419cfa7..e298d9e4d 100644
 --- a/fs/nfsd/nfs4acl.c
 +++ b/fs/nfsd/nfs4acl.c
-@@ -197,6 +197,12 @@ void nfsd4_set_passthrough_acls(struct dentry *dentry, struct nfsd_attrs *attr)
- 	if (attr->na_acl)
- 		attr->na_paclerr = nfsd4_set_passthrough_acl(dentry, NFS4ACL_ACL,
- 							     attr->na_acl);
+@@ -173,6 +173,14 @@ void nfsd4_set_passthrough_acls(struct dentry *dentry, struct nfsd_attrs *attr)
+ 		attr->na_paclerr = vfs_set_nfs4_acl_locked(&nop_mnt_idmap, dentry,
+ 							   NFS4ACL_ACL,
+ 							   attr->na_acl);
 +	if (attr->na_dacl)
-+		attr->na_daclerr = nfsd4_set_passthrough_acl(dentry, NFS4ACL_DACL,
-+							     attr->na_dacl);
++		attr->na_daclerr = vfs_set_nfs4_acl_locked(&nop_mnt_idmap, dentry,
++							   NFS4ACL_DACL,
++							   attr->na_dacl);
 +	if (attr->na_sacl)
-+		attr->na_saclerr = nfsd4_set_passthrough_acl(dentry, NFS4ACL_SACL,
-+							     attr->na_sacl);
++		attr->na_saclerr = vfs_set_nfs4_acl_locked(&nop_mnt_idmap, dentry,
++							   NFS4ACL_SACL,
++							   attr->na_sacl);
  }
  
  int
-@@ -958,6 +964,64 @@ __be32 nfsd4_acl_to_attr(struct svc_rqst *rqstp, struct inode *inode,
+@@ -937,6 +945,64 @@ __be32 nfsd4_acl_to_attr(struct svc_rqst *rqstp, struct inode *inode,
  		return nfserrno(host_error);
  }
  
@@ -148,7 +152,7 @@ index 55a8152eb..afdf952c3 100644
  ace2type(struct nfs4_ace *ace)
  {
 diff --git a/fs/nfsd/nfs4proc.c b/fs/nfsd/nfs4proc.c
-index 90d72f074..0910992d3 100644
+index 77c21a15a..335f46c22 100644
 --- a/fs/nfsd/nfs4proc.c
 +++ b/fs/nfsd/nfs4proc.c
 @@ -148,6 +148,16 @@ check_attr_support(struct nfsd4_compound_state *cstate, u32 *bmval,
@@ -214,7 +218,7 @@ index 90d72f074..0910992d3 100644
  	set_change_info(&create->cr_cinfo, &cstate->current_fh);
  	fh_dup2(&cstate->current_fh, &resfh);
  out:
-@@ -1522,6 +1550,10 @@ nfsd4_setattr(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
+@@ -1528,6 +1556,10 @@ nfsd4_setattr(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
  					   setattr->sa_acl, &attrs);
  		if (status)
  			goto out;
@@ -225,18 +229,18 @@ index 90d72f074..0910992d3 100644
  		save_no_wcc = cstate->current_fh.fh_no_wcc;
  		cstate->current_fh.fh_no_wcc = true;
  		status = nfsd_setattr(rqstp, &cstate->current_fh, &attrs, NULL);
-@@ -1532,6 +1564,10 @@ nfsd4_setattr(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
+@@ -1538,6 +1570,10 @@ nfsd4_setattr(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
  			status = nfserrno(attrs.na_dpaclerr);
  		if (!status)
- 			status = nfserrno(attrs.na_paclerr);
+ 			status = nfsd4_acl_errno(attrs.na_paclerr);
 +		if (!status)
-+			status = nfserrno(attrs.na_daclerr);
++			status = nfsd4_acl_errno(attrs.na_daclerr);
 +		if (!status)
-+			status = nfserrno(attrs.na_saclerr);
++			status = nfsd4_acl_errno(attrs.na_saclerr);
  		if (status)
  			goto out;
  		/*
-@@ -3829,6 +3865,8 @@ static u32 nfsd4_getattr_rsize(const struct svc_rqst *rqstp,
+@@ -3835,6 +3871,8 @@ static u32 nfsd4_getattr_rsize(const struct svc_rqst *rqstp,
  
  	if (bmap0 & FATTR4_WORD0_ACL)
  		return nfsd4_max_payload(rqstp);
@@ -246,7 +250,7 @@ index 90d72f074..0910992d3 100644
  		return nfsd4_max_payload(rqstp);
  
 diff --git a/fs/nfsd/nfs4xdr.c b/fs/nfsd/nfs4xdr.c
-index bf981d1c3..b6cffd16f 100644
+index 91ddaf761..35aeaef05 100644
 --- a/fs/nfsd/nfs4xdr.c
 +++ b/fs/nfsd/nfs4xdr.c
 @@ -367,6 +367,21 @@ nfsd4_decode_acl(struct nfsd4_compoundargs *argp, struct nfs4_acl **acl)
@@ -453,16 +457,16 @@ index bf981d1c3..b6cffd16f 100644
  	}
  
 +	if (attrmask[1] & FATTR4_WORD1_DACL) {
-+		err = nfsd4_get_passthrough_acl(rqstp, exp, dentry,
-+						NFS4ACL_DACL, &args.dacl);
++		err = nfsd4_get_passthrough_acl(dentry, NFS4ACL_DACL,
++						&args.dacl);
 +		if (err == -EOPNOTSUPP)
 +			attrmask[1] &= ~FATTR4_WORD1_DACL;
 +		else if (err)
 +			goto out_nfserr;
 +	}
 +	if (attrmask[1] & FATTR4_WORD1_SACL) {
-+		err = nfsd4_get_passthrough_acl(rqstp, exp, dentry,
-+						NFS4ACL_SACL, &args.sacl);
++		err = nfsd4_get_passthrough_acl(dentry, NFS4ACL_SACL,
++						&args.sacl);
 +		if (err == -EOPNOTSUPP)
 +			attrmask[1] &= ~FATTR4_WORD1_SACL;
 +		else if (err)

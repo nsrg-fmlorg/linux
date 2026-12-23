@@ -1,7 +1,7 @@
-From 2eb2239dee87c31fcd1ffe267c2569ddbd65608c Mon Sep 17 00:00:00 2001
+From a3f69f5aac95919f2339a43ccc8618f85f69b956 Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Thu, 24 Dec 2026 00:23:55 +0900
-Subject: [PATCH 1/5] nfs4: move struct nfs4_acl to a header of its own
+Subject: [PATCH 2/6] nfs4: move struct nfs4_acl to a header of its own
 
 The VFS and the NFSv4 client are about to use struct nfs4_acl, which so
 far is nfsd's.  Give it a header that does not bring in the protocol, and
@@ -19,13 +19,13 @@ Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
 ---
  fs/nfsd/nfs4xdr.c        |  7 ++++++
  include/linux/nfs4.h     | 24 +-------------------
- include/linux/nfs4_acl.h | 49 ++++++++++++++++++++++++++++++++++++++++
+ include/linux/nfs4_acl.h | 48 ++++++++++++++++++++++++++++++++++++++++
  include/linux/nfs_xdr.h  |  7 ------
- 4 files changed, 57 insertions(+), 30 deletions(-)
+ 4 files changed, 56 insertions(+), 30 deletions(-)
  create mode 100644 include/linux/nfs4_acl.h
 
 diff --git a/fs/nfsd/nfs4xdr.c b/fs/nfsd/nfs4xdr.c
-index 86fee595f..32c477eb4 100644
+index 65a19d2c7..77a8b3c17 100644
 --- a/fs/nfsd/nfs4xdr.c
 +++ b/fs/nfsd/nfs4xdr.c
 @@ -340,6 +340,13 @@ nfsd4_decode_acl(struct nfsd4_compoundargs *argp, struct nfs4_acl **acl)
@@ -82,10 +82,10 @@ index 41b7cdcc6..d01e769b6 100644
  struct nfs4_label {
 diff --git a/include/linux/nfs4_acl.h b/include/linux/nfs4_acl.h
 new file mode 100644
-index 000000000..bde7698e4
+index 000000000..9dad89b8d
 --- /dev/null
 +++ b/include/linux/nfs4_acl.h
-@@ -0,0 +1,49 @@
+@@ -0,0 +1,48 @@
 +/* SPDX-License-Identifier: GPL-2.0 */
 +/*
 + * NFSv4 ACLs (RFC 8881 section 6) in memory, and how a filesystem that has
@@ -96,7 +96,6 @@ index 000000000..bde7698e4
 +
 +#include <linux/types.h>
 +#include <linux/uidgid.h>
-+#include <uapi/linux/nfs4.h>
 +
 +enum nfs4_acl_whotype {
 +	NFS4_ACL_WHO_NAMED = 0,

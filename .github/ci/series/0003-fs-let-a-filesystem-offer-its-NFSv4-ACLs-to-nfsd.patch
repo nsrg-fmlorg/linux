@@ -1,11 +1,13 @@
-From c1b7e01353bc323e5cd06672b5ad4b17f8b29474 Mon Sep 17 00:00:00 2001
+From b0605ee245e8a53e62061eaf4177590dd5d9ee37 Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Thu, 24 Dec 2026 00:26:33 +0900
-Subject: [PATCH 2/5] fs: let a filesystem offer its NFSv4 ACLs to nfsd
+Subject: [PATCH 3/6] fs: let a filesystem offer its NFSv4 ACLs to nfsd
 
 A filesystem whose ACLs are NFSv4 ACLs has no way to hand them to an
 in-kernel user.  The only route is the system.nfs4_acl xattr, whose value
-is the XDR of the protocol with the ids still as names.
+is the XDR of the protocol with users and groups still as names.  On an NFS
+mount only the client's idmapper knows which ids those are, and what
+getxattr returns can come from a cache that does not record who read it.
 
 Let such a filesystem say so with s_nfs4_acl_op, as it does for xattrs with
 s_xattr and for exporting with s_export_op, and add functions for nfsd to
@@ -27,10 +29,10 @@ Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
  fs/Kconfig                            |   6 +
  fs/Makefile                           |   1 +
  fs/nfs/nfs4proc.c                     |   6 -
- fs/nfs4_acl.c                         | 157 ++++++++++++++++++++++++++
+ fs/nfs4_acl.c                         | 156 ++++++++++++++++++++++++++
  include/linux/fs/super_types.h        |   4 +
- include/linux/nfs4_acl.h              |  69 +++++++++++
- 8 files changed, 284 insertions(+), 6 deletions(-)
+ include/linux/nfs4_acl.h              |  67 +++++++++++
+ 8 files changed, 281 insertions(+), 6 deletions(-)
  create mode 100644 fs/nfs4_acl.c
 
 diff --git a/Documentation/filesystems/locking.rst b/Documentation/filesystems/locking.rst
@@ -164,10 +166,10 @@ index 6759fa61b..4a5ea05be 100644
  				    struct dentry *unused, struct inode *inode,
 diff --git a/fs/nfs4_acl.c b/fs/nfs4_acl.c
 new file mode 100644
-index 000000000..39433b4d5
+index 000000000..ab6cfdda3
 --- /dev/null
 +++ b/fs/nfs4_acl.c
-@@ -0,0 +1,157 @@
+@@ -0,0 +1,156 @@
 +// SPDX-License-Identifier: GPL-2.0-only
 +/*
 + * In-kernel access to the NFSv4 ACLs of a filesystem.
@@ -182,6 +184,7 @@ index 000000000..39433b4d5
 +#include <linux/mnt_idmapping.h>
 +#include <linux/nfs4_acl.h>
 +#include <linux/security.h>
++#include <uapi/linux/nfs4.h>
 +
 +#include "internal.h"
 +
@@ -223,7 +226,6 @@ index 000000000..39433b4d5
 +
 +/**
 + * vfs_get_nfs4_acl - get an NFSv4 ACL
-+ * @idmap: idmap of the mount
 + * @dentry: the object
 + * @type: acl, dacl or sacl
 + *
@@ -232,8 +234,7 @@ index 000000000..39433b4d5
 + *
 + * Return: the ACL, which the caller must kvfree(), or an ERR_PTR.
 + */
-+struct nfs4_acl *vfs_get_nfs4_acl(const struct mnt_idmap *idmap,
-+				  struct dentry *dentry,
++struct nfs4_acl *vfs_get_nfs4_acl(struct dentry *dentry,
 +				  enum nfs4_acl_type type)
 +{
 +	struct inode *inode = d_inode(dentry);
@@ -348,17 +349,16 @@ index b09e8b208..8d19489fc 100644
  	const struct fscrypt_operations		*s_cop;
  	struct fscrypt_keyring			*s_master_keys; /* master crypto keys in use */
 diff --git a/include/linux/nfs4_acl.h b/include/linux/nfs4_acl.h
-index bde7698e4..dafe28388 100644
+index 9dad89b8d..89955e247 100644
 --- a/include/linux/nfs4_acl.h
 +++ b/include/linux/nfs4_acl.h
-@@ -6,10 +6,19 @@
+@@ -6,9 +6,18 @@
  #ifndef _LINUX_NFS4_ACL_H
  #define _LINUX_NFS4_ACL_H
  
 +#include <linux/err.h>
  #include <linux/types.h>
  #include <linux/uidgid.h>
- #include <uapi/linux/nfs4.h>
  
 +#define XATTR_NAME_NFSV4_ACL "system.nfs4_acl"
 +#define XATTR_NAME_NFSV4_DACL "system.nfs4_dacl"
@@ -371,7 +371,7 @@ index bde7698e4..dafe28388 100644
  enum nfs4_acl_whotype {
  	NFS4_ACL_WHO_NAMED = 0,
  	NFS4_ACL_WHO_OWNER,
-@@ -46,4 +55,64 @@ struct nfs4_acl {
+@@ -45,4 +54,62 @@ struct nfs4_acl {
  	struct nfs4_ace	aces[];
  };
  
@@ -401,8 +401,7 @@ index bde7698e4..dafe28388 100644
 +#ifdef CONFIG_FS_NFS4_ACL
 +bool sb_has_nfs4_acl(const struct super_block *sb, enum nfs4_acl_type type);
 +u32 sb_nfs4_aclsupport(const struct super_block *sb);
-+struct nfs4_acl *vfs_get_nfs4_acl(const struct mnt_idmap *idmap,
-+				  struct dentry *dentry,
++struct nfs4_acl *vfs_get_nfs4_acl(struct dentry *dentry,
 +				  enum nfs4_acl_type type);
 +int vfs_set_nfs4_acl_locked(const struct mnt_idmap *idmap,
 +			    struct dentry *dentry, enum nfs4_acl_type type,
@@ -419,8 +418,7 @@ index bde7698e4..dafe28388 100644
 +	return 0;
 +}
 +
-+static inline struct nfs4_acl *vfs_get_nfs4_acl(const struct mnt_idmap *idmap,
-+						struct dentry *dentry,
++static inline struct nfs4_acl *vfs_get_nfs4_acl(struct dentry *dentry,
 +						enum nfs4_acl_type type)
 +{
 +	return ERR_PTR(-EOPNOTSUPP);

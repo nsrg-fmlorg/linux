@@ -1,7 +1,7 @@
-From b5ec1aba3420b48c89b564981af5fe9434f3e3ef Mon Sep 17 00:00:00 2001
+From 2ab68952d8dee4bc34014121db50ed7b9017dd0d Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Thu, 24 Dec 2026 00:27:01 +0900
-Subject: [PATCH 4/5] nfsd: serve the acl attribute from a filesystem's NFSv4
+Subject: [PATCH 5/6] nfsd: serve the acl attribute from a filesystem's NFSv4
  ACLs
 
 nfsd knows only POSIX ACLs, and an NFSv4 client mount has none.  On a
@@ -10,22 +10,22 @@ both ends speak NFSv4 ACLs.
 
 Where the filesystem offers NFSv4 ACLs, read and write those without going
 through POSIX ACLs, pass on its aclsupport, and report ACL_MODEL_NFS4 as the
-true form.  The ACL is read as the user that its own export maps the client
-to, whichever operation asks.  A principal that the filesystem cannot
-represent is NFS4ERR_BADOWNER.  ACE4_INHERITED_ACE is cleared both ways, as
+true form.  A principal that the filesystem cannot represent is
+NFS4ERR_BADOWNER.  ACE4_INHERITED_ACE is cleared both ways, as
 RFC 8881 6.2.1.4.1 requires of the acl attribute, so a client can write
 back what it read.
 
 Every other filesystem keeps the conversion it has, but two things change
 in what they share.  The names in an ACL are now looked up when it is
 converted, not while it is decoded, because only then is it known whether
-the filesystem can keep a name that has no local id.  The lookups still
-end at the first unknown name with NFS4ERR_BADOWNER, but a request can now
-fail first for another reason, such as an unsupported attribute.  With
-NFSv4 ACLs they end there too, so that one ACL cannot cause an upcall for
-each unknown name in it, and the rest of the names go down as they came.
-A special identifier such as SYSTEM@ (RFC 8881 6.2.1.5) names no account
-to look up: it is kept, and the next name is looked up.  And decoding drops
+the filesystem can keep a name that has no local id.  For a POSIX ACL the
+lookups still end at the first unknown name with NFS4ERR_BADOWNER, but a
+request can now fail first for another reason, such as an unsupported
+attribute.  In an NFSv4 ACL an unknown name goes down as it came.  So that
+one ACL cannot cause any number of upcalls, the names after the 16th unknown
+one are not looked up and go down as they came too.  A special identifier
+such as SYSTEM@ (RFC 8881 6.2.1.5) names no account to look up and is kept.
+And decoding drops
 ACE4_IDENTIFIER_GROUP from OWNER@, GROUP@ and EVERYONE@, where RFC 8881
 6.2.1.5 says to ignore it; the POSIX conversion already did.
 
@@ -36,13 +36,13 @@ filesystem's can.
 Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
 ---
  fs/nfsd/Kconfig    |   1 +
- fs/nfsd/acl.h      |  28 +++++++-
- fs/nfsd/nfs4acl.c  | 157 ++++++++++++++++++++++++++++++++++++++++++++-
- fs/nfsd/nfs4proc.c |  16 +++--
- fs/nfsd/nfs4xdr.c  |  48 ++++++++------
- fs/nfsd/vfs.c      |   5 +-
+ fs/nfsd/acl.h      |  22 +++++++-
+ fs/nfsd/nfs4acl.c  | 132 ++++++++++++++++++++++++++++++++++++++++++++-
+ fs/nfsd/nfs4proc.c |  24 ++++++---
+ fs/nfsd/nfs4xdr.c  |  46 ++++++++++------
+ fs/nfsd/vfs.c      |   4 +-
  fs/nfsd/vfs.h      |   3 +-
- 7 files changed, 226 insertions(+), 32 deletions(-)
+ 7 files changed, 204 insertions(+), 28 deletions(-)
 
 diff --git a/fs/nfsd/Kconfig b/fs/nfsd/Kconfig
 index 7e9ba3ecb..f4f6bc45c 100644
@@ -57,10 +57,10 @@ index 7e9ba3ecb..f4f6bc45c 100644
  	select GRACE_PERIOD
  	select NFS_V4_2_SSC_HELPER if NFS_V4_2
 diff --git a/fs/nfsd/acl.h b/fs/nfsd/acl.h
-index 2003523d0..97d2bf96b 100644
+index 2003523d0..add1b0d5d 100644
 --- a/fs/nfsd/acl.h
 +++ b/fs/nfsd/acl.h
-@@ -35,7 +35,11 @@
+@@ -35,6 +35,9 @@
  #ifndef LINUX_NFS4_ACL_H
  #define LINUX_NFS4_ACL_H
  
@@ -68,21 +68,14 @@ index 2003523d0..97d2bf96b 100644
 +#include <linux/nfs4_acl.h>
 +
  struct nfs4_acl;
-+struct svc_export;
  struct svc_fh;
  struct svc_rqst;
- struct nfsd_attrs;
-@@ -45,10 +49,28 @@ int nfs4_acl_bytes(int entries);
- int nfs4_acl_get_whotype(char *, u32);
- __be32 nfs4_acl_write_who(struct xdr_stream *xdr, int who);
+@@ -47,8 +50,25 @@ __be32 nfs4_acl_write_who(struct xdr_stream *xdr, int who);
  
--int nfsd4_get_nfs4_acl(struct svc_rqst *rqstp, struct dentry *dentry,
--		struct nfs4_acl **acl);
+ int nfsd4_get_nfs4_acl(struct svc_rqst *rqstp, struct dentry *dentry,
+ 		struct nfs4_acl **acl);
 -__be32 nfsd4_acl_to_attr(enum nfs_ftype4 type, struct nfs4_acl *acl,
-+int nfsd4_get_nfs4_acl(struct svc_rqst *rqstp, struct svc_export *exp,
-+		       struct dentry *dentry, struct nfs4_acl **acl);
-+int nfsd4_get_passthrough_acl(struct svc_rqst *rqstp, struct svc_export *exp,
-+			      struct dentry *dentry, enum nfs4_acl_type type,
++int nfsd4_get_passthrough_acl(struct dentry *dentry, enum nfs4_acl_type type,
 +			      struct nfs4_acl **acl);
 +void nfsd4_set_passthrough_acls(struct dentry *dentry, struct nfsd_attrs *attr);
 +__be32 nfsd4_acl_to_attr(struct svc_rqst *rqstp, struct inode *inode,
@@ -105,20 +98,18 @@ index 2003523d0..97d2bf96b 100644
  
  #endif /* LINUX_NFS4_ACL_H */
 diff --git a/fs/nfsd/nfs4acl.c b/fs/nfsd/nfs4acl.c
-index a0cf16410..55a8152eb 100644
+index a0cf16410..58419cfa7 100644
 --- a/fs/nfsd/nfs4acl.c
 +++ b/fs/nfsd/nfs4acl.c
-@@ -39,7 +39,9 @@
+@@ -39,6 +39,7 @@
  #include <linux/posix_acl.h>
  
  #include "nfsfh.h"
 +#include "idmap.h"
  #include "nfsd.h"
-+#include "auth.h"
  #include "nfserr.h"
  #include "acl.h"
- #include "vfs.h"
-@@ -126,9 +128,80 @@ static short ace2type(struct nfs4_ace *);
+@@ -126,6 +127,54 @@ static short ace2type(struct nfs4_ace *);
  static void _posix_to_nfsv4_one(struct posix_acl *, struct nfs4_acl *,
  				unsigned int);
  
@@ -133,50 +124,26 @@ index a0cf16410..55a8152eb 100644
 +
 +/**
 + * nfsd4_get_passthrough_acl - read an NFSv4 ACL of the filesystem
-+ * @rqstp: RPC execution context
-+ * @exp: the export that @dentry is in
 + * @dentry: the object
 + * @type: acl, dacl or sacl
 + * @acl: set to the ACL, which the caller must kvfree(), on success only
 + *
-+ * The filesystem decides who may read the ACL, so ask as the user that @exp
-+ * maps the client to, whichever operation wants it.
++ * The filesystem decides whether the current user may read the ACL.
 + *
 + * Return: 0 or a negative errno.
 + */
-+int nfsd4_get_passthrough_acl(struct svc_rqst *rqstp, struct svc_export *exp,
-+			      struct dentry *dentry, enum nfs4_acl_type type,
++int nfsd4_get_passthrough_acl(struct dentry *dentry, enum nfs4_acl_type type,
 +			      struct nfs4_acl **acl)
 +{
-+	const struct cred *saved;
 +	struct nfs4_acl *ret;
-+	int error;
 +
-+	if (!nfsd4_acl_passthrough(d_inode(dentry), type))
-+		return -EOPNOTSUPP;
-+
-+	saved = get_current_cred();
-+	error = nfsd_setuser(&rqstp->rq_cred, exp);
-+	ret = error ? ERR_PTR(error) : vfs_get_nfs4_acl(&nop_mnt_idmap, dentry,
-+							type);
-+	put_cred(revert_creds(saved));
++	ret = vfs_get_nfs4_acl(dentry, type);
 +	if (IS_ERR(ret))
 +		return PTR_ERR(ret);
 +	if (type == NFS4ACL_ACL)
 +		nfsd4_acl_clear_inherited(ret);
 +	*acl = ret;
 +	return 0;
-+}
-+
-+/* No errno says NFS4ERR_BADOWNER, so nfserrno() knows it under its own name. */
-+static int nfsd4_set_passthrough_acl(struct dentry *dentry,
-+				     enum nfs4_acl_type type,
-+				     struct nfs4_acl *acl)
-+{
-+	int error;
-+
-+	error = vfs_set_nfs4_acl_locked(&nop_mnt_idmap, dentry, type, acl);
-+	return error == -EOVERFLOW ? -NFS4ERR_BADOWNER : error;
 +}
 +
 +/**
@@ -189,30 +156,25 @@ index a0cf16410..55a8152eb 100644
 +void nfsd4_set_passthrough_acls(struct dentry *dentry, struct nfsd_attrs *attr)
 +{
 +	if (attr->na_acl)
-+		attr->na_paclerr = nfsd4_set_passthrough_acl(dentry, NFS4ACL_ACL,
-+							     attr->na_acl);
++		attr->na_paclerr = vfs_set_nfs4_acl_locked(&nop_mnt_idmap, dentry,
++							   NFS4ACL_ACL,
++							   attr->na_acl);
 +}
 +
  int
--nfsd4_get_nfs4_acl(struct svc_rqst *rqstp, struct dentry *dentry,
--		struct nfs4_acl **acl)
-+nfsd4_get_nfs4_acl(struct svc_rqst *rqstp, struct svc_export *exp,
-+		   struct dentry *dentry, struct nfs4_acl **acl)
- {
- 	struct inode *inode = d_inode(dentry);
- 	int error = 0;
-@@ -136,6 +209,10 @@ nfsd4_get_nfs4_acl(struct svc_rqst *rqstp, struct dentry *dentry,
+ nfsd4_get_nfs4_acl(struct svc_rqst *rqstp, struct dentry *dentry,
+ 		struct nfs4_acl **acl)
+@@ -136,6 +185,9 @@ nfsd4_get_nfs4_acl(struct svc_rqst *rqstp, struct dentry *dentry,
  	unsigned int flags = 0;
  	int size = 0;
  
 +	if (nfsd4_acl_passthrough(inode, NFS4ACL_ACL))
-+		return nfsd4_get_passthrough_acl(rqstp, exp, dentry,
-+						 NFS4ACL_ACL, acl);
++		return nfsd4_get_passthrough_acl(dentry, NFS4ACL_ACL, acl);
 +
  	pacl = get_inode_acl(inode, ACL_TYPE_ACCESS);
  	if (!pacl)
  		pacl = posix_acl_from_mode(inode->i_mode, GFP_KERNEL);
-@@ -787,15 +864,89 @@ out_estate:
+@@ -787,15 +839,93 @@ out_estate:
  	return ret;
  }
  
@@ -246,19 +208,22 @@ index a0cf16410..55a8152eb 100644
 +	return ace->who_str[ace->who_strlen - 1] == '@';
 +}
 +
++/* Each unknown name costs an upcall, and a client can send any number. */
++#define NFSD4_ACL_MAX_UNKNOWN	16
++
 +/*
-+ * Map the names in @acl to local ids.  Each unknown name costs an upcall, and
-+ * a client can send any number of them, so the first one ends the mapping.  A
-+ * POSIX ACL cannot hold it.  An NFSv4 ACL can: with @passthrough it stays a
-+ * string, as do the names after it, for the filesystem to judge.  So
-+ * does a special identifier, but that needs no lookup and ends nothing.  An
-+ * empty name is refused wherever it is, since no one could read it back.
++ * Map the names in @acl to local ids.  A POSIX ACL cannot hold an unknown one,
++ * which ends the request.  An NFSv4 ACL can: with @passthrough it stays a
++ * string for the filesystem to judge, and so does a special identifier.  After
++ * NFSD4_ACL_MAX_UNKNOWN of them the rest are not looked up and stay strings
++ * too.  An empty name is refused wherever it is, since no one could read it
++ * back.
 + */
 +static __be32 nfsd4_acl_map_names(struct svc_rqst *rqstp, struct nfs4_acl *acl,
 +				  bool passthrough)
 +{
 +	struct nfs4_ace *ace;
-+	bool unknown = false;
++	u32 unknown = 0;
 +	__be32 status;
 +
 +	for (ace = acl->aces; ace < acl->aces + acl->naces; ace++) {
@@ -266,11 +231,12 @@ index a0cf16410..55a8152eb 100644
 +			continue;
 +		if (!ace->who_strlen)
 +			return nfserr_inval;
-+		if (passthrough && (unknown || nfsd4_ace_is_special(ace)))
++		if (passthrough && (unknown == NFSD4_ACL_MAX_UNKNOWN ||
++				    nfsd4_ace_is_special(ace)))
 +			continue;
 +		status = nfsd4_ace_map_name(rqstp, ace);
 +		if (status == nfserr_badowner && passthrough)
-+			unknown = true;
++			unknown++;
 +		else if (status)
 +			return status;
 +	}
@@ -304,7 +270,7 @@ index a0cf16410..55a8152eb 100644
  		flags = NFS4_ACL_DIR;
  
 diff --git a/fs/nfsd/nfs4proc.c b/fs/nfsd/nfs4proc.c
-index 2c339098f..90d72f074 100644
+index 2c339098f..77c21a15a 100644
 --- a/fs/nfsd/nfs4proc.c
 +++ b/fs/nfsd/nfs4proc.c
 @@ -145,7 +145,8 @@ check_attr_support(struct nfsd4_compound_state *cstate, u32 *bmval,
@@ -341,7 +307,20 @@ index 2c339098f..90d72f074 100644
  		if (status != nfs_ok)
  			goto out_aftermask;
  	}
-@@ -1514,7 +1517,8 @@ nfsd4_setattr(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
+@@ -1426,6 +1429,12 @@ nfsd4_deleg_set_times(struct svc_rqst *rqstp, struct svc_fh *fhp,
+ 	return nfserrno(host_err);
+ }
+ 
++/* -EOVERFLOW: the filesystem cannot represent a user or group in the ACL. */
++static __be32 nfsd4_acl_errno(int error)
++{
++	return error == -EOVERFLOW ? nfserr_badowner : nfserrno(error);
++}
++
+ static __be32
+ nfsd4_setattr(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
+ 	      union nfsd4_op_u *u)
+@@ -1514,7 +1523,8 @@ nfsd4_setattr(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
  		}
  
  		inode = cstate->current_fh.fh_dentry->d_inode;
@@ -351,8 +330,17 @@ index 2c339098f..90d72f074 100644
  					   setattr->sa_acl, &attrs);
  		if (status)
  			goto out;
+@@ -1527,7 +1537,7 @@ nfsd4_setattr(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
+ 		if (!status)
+ 			status = nfserrno(attrs.na_dpaclerr);
+ 		if (!status)
+-			status = nfserrno(attrs.na_paclerr);
++			status = nfsd4_acl_errno(attrs.na_paclerr);
+ 		if (status)
+ 			goto out;
+ 		/*
 diff --git a/fs/nfsd/nfs4xdr.c b/fs/nfsd/nfs4xdr.c
-index 32c477eb4..bf981d1c3 100644
+index 77a8b3c17..91ddaf761 100644
 --- a/fs/nfsd/nfs4xdr.c
 +++ b/fs/nfsd/nfs4xdr.c
 @@ -294,7 +294,7 @@ nfsd4_decode_bitmap4(struct nfsd4_compoundargs *argp, u32 *bmval, u32 bmlen)
@@ -451,15 +439,6 @@ index 32c477eb4..bf981d1c3 100644
  		trueform = ACL_MODEL_POSIX_DRAFT;
  	if (!xdrgen_encode_aclmodel4(xdr, trueform))
  		return nfserr_resource;
-@@ -4201,7 +4213,7 @@ nfsd4_encode_fattr4(struct svc_rqst *rqstp, struct xdr_stream *xdr,
- 	}
- 
- 	if (attrmask[0] & FATTR4_WORD0_ACL) {
--		err = nfsd4_get_nfs4_acl(rqstp, dentry, &args.acl);
-+		err = nfsd4_get_nfs4_acl(rqstp, exp, dentry, &args.acl);
- 		if (err == -EOPNOTSUPP)
- 			attrmask[0] &= ~FATTR4_WORD0_ACL;
- 		else if (err == -EINVAL) {
 @@ -4308,7 +4320,7 @@ out:
  	if (args.context.context)
  		security_release_secctx(&args.context);
@@ -470,7 +449,7 @@ index 32c477eb4..bf981d1c3 100644
  		fh_put(tempfh);
  		kfree(tempfh);
 diff --git a/fs/nfsd/vfs.c b/fs/nfsd/vfs.c
-index 929f3c0ec..cb4203770 100644
+index 929f3c0ec..50785961e 100644
 --- a/fs/nfsd/vfs.c
 +++ b/fs/nfsd/vfs.c
 @@ -35,11 +35,11 @@
@@ -486,15 +465,7 @@ index 929f3c0ec..cb4203770 100644
  #include "auth.h"
  #include "nfserr.h"
  #include "nfs4ctl.h"
-@@ -111,6 +111,7 @@ nfserrno(int errno)
- 		{ nfserr_io, -EBADMSG },
- 		{ nfserr_symlink, -ELOOP },
- 		{ nfserr_wrong_type, -EFTYPE },
-+		{ nfserr_badowner, -NFS4ERR_BADOWNER },
- 	};
- 	int	i;
- 
-@@ -692,6 +693,8 @@ retry:
+@@ -692,6 +692,8 @@ retry:
  		else
  			attr->na_paclerr = -EINVAL;
  	}
