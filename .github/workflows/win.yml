@@ -15,28 +15,25 @@ jobs:
       - uses: actions/cache/restore@v4
         with:
           path: ~/.cache/ccache
-          key: ccache-wsl-${{ github.run_id }}
-          restore-keys: ccache-wsl-
+          key: ccache-wsl618-${{ github.run_id }}
+          restore-keys: ccache-wsl618-
       - name: Build
         run: |
           mkdir -p $RUNNER_TEMP/linux out; cd $RUNNER_TEMP/linux; git init -q
-          c=204d9a62039b78714199e4e77b03d07618af1f3e
-          for i in 1 2 3; do git fetch -q --depth 1 https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git $c && break
-            git fetch -q --depth 1 https://github.com/torvalds/linux $c && break; sleep 10; done
-          git checkout -q FETCH_HEAD
-          curl -sSf -o .config https://raw.githubusercontent.com/microsoft/WSL2-Linux-Kernel/linux-msft-wsl-6.18.y/arch/x86/configs/config-wsl
-          sed -i 's/=m$/=y/' .config
+          # WSL2 does not start with a mainline kernel, so take the kernel that Microsoft makes for it
+          c=973583ffa754d182305783311dfd0635c68f53a5
+          for i in 1 2 3; do git fetch -q --depth 1 https://github.com/microsoft/WSL2-Linux-Kernel $c && break; sleep 10; done
+          git checkout -q FETCH_HEAD; git log -1 --format=%H; cp arch/x86/configs/config-wsl .config
           for i in CIFS CIFS_XATTR; do scripts/config -e $i; done
-          scripts/config -d DEBUG_INFO_BTF -d DEBUG_INFO_DWARF5 -e DEBUG_INFO_NONE -d WERROR
           make -s olddefconfig; grep -E 'CONFIG_(CIFS|HYPERV|HYPERV_VSOCKETS|VIRTIO_FS|EXT4_FS|OVERLAY_FS|HYPERV_STORAGE|HYPERV_NET)=' .config
           make -s -j$(nproc) CC="ccache gcc" LOCALVERSION=-before bzImage; cp arch/x86/boot/bzImage $GITHUB_WORKSPACE/out/before
-          for f in $GITHUB_WORKSPACE/k/cifs/*.patch; do patch -s -p1 < $f; done
+          for f in $GITHUB_WORKSPACE/k/cifs/*.patch; do patch -s -f -p1 -i $f; done
           make -s -j$(nproc) CC="ccache gcc" LOCALVERSION=-after bzImage; cp arch/x86/boot/bzImage $GITHUB_WORKSPACE/out/after
       - uses: actions/cache/save@v4
         if: always()
         with:
           path: ~/.cache/ccache
-          key: ccache-wsl-${{ github.run_id }}
+          key: ccache-wsl618-${{ github.run_id }}
       - uses: actions/upload-artifact@v4
         with: { name: out-kernel, path: out, retention-days: 2, compression-level: 0 }
   root:
@@ -59,6 +56,7 @@ jobs:
       fail-fast: false
       matrix:
         k: [before, after]
+    env: { WSL_UTF8: 1 }
     defaults:
       run:
         shell: pwsh
@@ -78,7 +76,7 @@ jobs:
           New-SmbShare -Name share -Path C:\share -FullAccess Everyone | Out-Null
           New-NetFirewallRule -DisplayName smb-wsl -Direction Inbound -Protocol TCP -LocalPort 445 -Action Allow | Out-Null
           [IO.File]::WriteAllText("$env:USERPROFILE\.wslconfig", "[wsl2]`nkernel=C:\\k\\bzImage`n")
-          (Get-CimInstance Win32_OperatingSystem).Caption; wsl --version
+          (Get-CimInstance Win32_OperatingSystem).Caption
           wsl --import t C:\wsl out\root.tar.gz --version 2
       - name: Make the files
         run: |
