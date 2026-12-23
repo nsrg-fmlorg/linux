@@ -54,6 +54,9 @@ run() {	# options of the parent and of the child, and the user of each
 	exportfs -i -o $o,$2,fsid=33 127.0.0.1:$B/exp/m
 	exportfs -f
 	mount -t nfs -o vers=4.2,noac 127.0.0.1:/exp $B/cl || { echo "FAIL: mount"; return; }
+	# mountd looks at the mounts as root.  Let it finish before the capture.
+	ls -f $B/cl > /dev/null
+	sleep 1
 	echo 3 > /proc/sys/vm/drop_caches
 	tcpdump -U -Z root -i any -s 0 -w /run/p port 2049 2>/dev/null &
 	t=$!
@@ -64,6 +67,8 @@ run() {	# options of the parent and of the child, and the user of each
 	[ "$n" = 5 ] && echo "PASS: $1/$2: five entries" || echo "FAIL: $1/$2: $n entries"
 	u=$(uids "nfs.minorversion==1 && nfs.opcode==9")
 	[ "$u" = "$4 " ] && echo "PASS: $1/$2: the child is asked as $u" || echo "FAIL: $1/$2: the child is asked as $u, not $4"
+	tshark -r /run/p -Y "rpc.msgtyp==0 && rpc.program==100003 && rpc.programversion==3" -T fields \
+		-e tcp.srcport -e rpc.auth.uid -e nfs.procedure_v3 2>/dev/null | uniq -c | sed 's/^/PARENT (count port uid procedure): /'
 	u=$(uids "rpc.program==100003 && rpc.programversion==3")
 	[ "$u" = "$3 " ] && echo "PASS: $1/$2: the parent is asked as $u" || echo "FAIL: $1/$2: the parent is asked as $u, not $3"
 }
