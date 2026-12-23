@@ -1,0 +1,41 @@
+name: nfs-utils
+on:
+  push:
+    branches: [nfs-utils-id-ci]
+    paths: ['.github/ci/nfs-utils/**', '.github/workflows/nfs-utils.yml']
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+jobs:
+  libnfsidmap:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends build-essential autoconf automake \
+            libtool pkg-config libtirpc-dev libevent-dev libsqlite3-dev libdevmapper-dev \
+            libkeyutils-dev libblkid-dev libmount-dev libxml2-dev uuid-dev rpcsvc-proto \
+            libreadline-dev libnl-3-dev libnl-genl-3-dev
+      - run: |
+          git clone -q --depth 1 git://git.linux-nfs.org/projects/steved/nfs-utils.git "$RUNNER_TEMP/u"
+          C=$PWD/.github/ci/nfs-utils
+          cd "$RUNNER_TEMP/u"; git log -1 --oneline
+          ./autogen.sh > /dev/null 2>&1
+          ./configure --disable-gss --disable-nfsdctl --disable-ldap > c.log 2>&1 || { tail -30 c.log; exit 1; }
+          t() {
+            make -s -C support/nfsidmap CFLAGS="-O2 -Wall -Wextra -Wconversion" > "$1.log" 2>&1 || { tail -30 "$1.log"; exit 1; }
+            gcc -Isupport/nfsidmap -o "id-$1" $C/id.c -Lsupport/nfsidmap/.libs -lnfsidmap
+            LD_LIBRARY_PATH=support/nfsidmap/.libs "./id-$1" 0 1000 -2 4294967294 4294967295 \
+              4294967296 4294968296 -4294967296 1099511627776 18446744073709551616 nosuch@x | tee "$1.out"
+          }
+          echo "== base"; t base
+          git -c user.name=ci -c user.email=ci@invalid am -q $C/*.patch
+          echo "== fix"; t fix
+          echo "== new warnings"
+          for x in base fix; do grep 'libnfsidmap.c.*warning' $x.log | sed 's/:[0-9]*:[0-9]*:/:/' | sort > $x.w; done
+          comm -13 base.w fix.w
+          grep '^4294967296: uid 0 ' base.out
+          ! grep -E '^-?[0-9]{10,}: uid (0|1000) ' fix.out
+          diff <(sed -n '1,5p;$p' base.out) <(sed -n '1,5p;$p' fix.out)

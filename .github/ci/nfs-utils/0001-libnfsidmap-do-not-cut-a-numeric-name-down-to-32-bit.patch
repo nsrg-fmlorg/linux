@@ -1,0 +1,51 @@
+From f2185955f5c81f19fbc25f177b139f1a1dc7a301 Mon Sep 17 00:00:00 2001
+From: Showta Ishizaki <zakinko@snowrabbit.org>
+Date: Thu, 24 Dec 2026 02:26:26 +0900
+Subject: [PATCH] libnfsidmap: do not cut a numeric name down to 32 bits
+
+When no plugin can map an owner or group, id_as_chars() takes it as a
+number.  It stores the result of strtol() in a 32-bit id, so where long
+has 64 bits "4294967296" becomes 0, and nfsidmap tells the kernel that
+the owner is root.  With a 32-bit long, strtol() stops at 2147483647
+instead, which is wrong for every larger uid.
+
+Parse into 64 bits and refuse what no uid can hold.  Such a name is then
+nobody, like any other that cannot be mapped.
+
+Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
+---
+ support/nfsidmap/libnfsidmap.c | 8 ++++++--
+ 1 file changed, 6 insertions(+), 2 deletions(-)
+
+diff --git a/support/nfsidmap/libnfsidmap.c b/support/nfsidmap/libnfsidmap.c
+index 5377a0e..824f416 100644
+--- a/support/nfsidmap/libnfsidmap.c
++++ b/support/nfsidmap/libnfsidmap.c
+@@ -41,6 +41,7 @@
+ #include <sys/types.h>
+ #include <errno.h>
+ #include <unistd.h>
++#include <stdint.h>
+ #include <stdlib.h>
+ #include <stdio.h>
+ #include <string.h>
+@@ -110,11 +111,14 @@ int idmap_verbosity = 0;
+ 
+ static int id_as_chars(char *name, uid_t *id)
+ {
+-	long int value;
++	long long value;
+ 
+ 	if (name == NULL)
+ 		return 0;
+-	value = strtol(name, NULL, 10);
++	value = strtoll(name, NULL, 10);
++	/* Cut down to 32 bits, 4294967296 would be root. */
++	if (value > UINT32_MAX || value < INT32_MIN)
++		return 0;
+ 	if (value == 0) {
+ 		/* zero value ids are valid */
+ 		if (strcmp(name, "0") != 0)
+-- 
+2.54.0 (Apple Git-157)
+
