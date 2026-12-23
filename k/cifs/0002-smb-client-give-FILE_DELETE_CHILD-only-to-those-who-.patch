@@ -1,6 +1,6 @@
-From 1d70f3df66140868014dd0f21e036f0819708e5e Mon Sep 17 00:00:00 2001
+From 415d83f7ea8bcb83686cc3eb8ca01b511b6a7048 Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
-Date: Thu, 24 Dec 2026 01:47:10 +0900
+Date: Thu, 24 Dec 2026 01:50:48 +0900
 Subject: [PATCH 2/2] smb: client: give FILE_DELETE_CHILD only to those who can
  write
 
@@ -18,8 +18,8 @@ other modes that do not fit into an ACL. An ACE just to remember the bit
 does not work with all servers.
 
 A directory where the server gives the owner full control and others only
-read no longer shows a sticky bit. An older client shows one on the new
-0755.
+read no longer shows a sticky bit, and neither does one that got 1755
+before. An older client shows one on the new 0755.
 
 A directory keeps the ACL that it has until the next chmod.
 
@@ -30,7 +30,7 @@ Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
  1 file changed, 25 insertions(+), 7 deletions(-)
 
 diff --git a/fs/smb/client/cifsacl.c b/fs/smb/client/cifsacl.c
-index e8694b1..e4184d8 100644
+index 224cd0e..0919cb7 100644
 --- a/fs/smb/client/cifsacl.c
 +++ b/fs/smb/client/cifsacl.c
 @@ -712,7 +712,10 @@ static void access_flags_to_mode(__le32 ace_flags, int type, umode_t *pmode,
@@ -45,17 +45,17 @@ index e8694b1..e4184d8 100644
  	if (flags & FILE_DELETE_CHILD) {
  		if (mask == ACL_OWNER_MASK) {
  			if (!(*pdenied & 01000))
-@@ -790,8 +793,7 @@ static __u32 class_access_flags(umode_t mode, umode_t bits_to_use,
- 	access_req &= ~(DELETE | WRITE_DAC | WRITE_OWNER);
- 	if (!(mode & bits_to_use & 0222))
+@@ -794,8 +797,7 @@ static __u32 class_access_flags(umode_t mode, umode_t bits_to_use,
+ 		access_req &= ~FILE_READ_EA;
+ 	if (!(mode & 0222))
  		access_req &= ~(FILE_WRITE_EA | FILE_WRITE_ATTRIBUTES);
 -	/* parse_dacl() takes a DACL without this one for a sticky bit */
 -	if (allow_delete_child)
 +	else if (allow_delete_child)
  		access_req |= FILE_DELETE_CHILD;
  
- 	return access_req ? access_req : SET_MINIMUM_RIGHTS;
-@@ -802,9 +804,9 @@ static __u32 class_access_flags(umode_t mode, umode_t bits_to_use,
+ 	return access_req ? access_req : READ_CONTROL | SYNCHRONIZE;
+@@ -806,9 +808,9 @@ static __u32 class_access_flags(umode_t mode, umode_t bits_to_use,
   * later ACE. This must not take away what the class itself is allowed.
   */
  static __u32 denied_access_flags(umode_t deny_mode, umode_t bits_to_use,
@@ -64,10 +64,10 @@ index e8694b1..e4184d8 100644
  {
 -	return class_access_flags(deny_mode, bits_to_use, false) &
 +	return class_access_flags(deny_mode, bits_to_use, deny_delete_child) &
- 	       ~(allowed | SET_MINIMUM_RIGHTS);
+ 	       ~(allowed | FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE);
  }
  
-@@ -977,6 +979,7 @@ static void parse_dacl(struct smb_acl *pdacl, char *end_of_acl,
+@@ -981,6 +983,7 @@ static void parse_dacl(struct smb_acl *pdacl, char *end_of_acl,
  	num_aces = le16_to_cpu(pdacl->num_aces);
  	if (num_aces > 0) {
  		umode_t denied_mode = 0;
@@ -75,7 +75,7 @@ index e8694b1..e4184d8 100644
  
  		ppace = kmalloc_objs(struct smb_ace *, num_aces);
  		if (!ppace)
-@@ -1001,6 +1004,7 @@ static void parse_dacl(struct smb_acl *pdacl, char *end_of_acl,
+@@ -1005,6 +1008,7 @@ static void parse_dacl(struct smb_acl *pdacl, char *end_of_acl,
  				fattr->cf_mode &= ~07777;
  				fattr->cf_mode |=
  					le32_to_cpu(ppace[i]->sid.sub_auth[2]) & 07777;
@@ -83,7 +83,7 @@ index e8694b1..e4184d8 100644
  				break;
  			} else {
  				if (compare_sids(&(ppace[i]->sid), pownersid) == 0) {
-@@ -1035,6 +1039,13 @@ static void parse_dacl(struct smb_acl *pdacl, char *end_of_acl,
+@@ -1039,6 +1043,13 @@ static void parse_dacl(struct smb_acl *pdacl, char *end_of_acl,
  		}
  
  		kfree(ppace);
@@ -97,7 +97,7 @@ index e8694b1..e4184d8 100644
  	}
  
  	return;
-@@ -1180,6 +1191,13 @@ static void populate_new_aces(char *nacl_base,
+@@ -1184,6 +1195,13 @@ static void populate_new_aces(char *nacl_base,
  
  	*pnmode = user_mode | group_mode | other_mode | (nmode & ~0777);
  
@@ -111,7 +111,7 @@ index e8694b1..e4184d8 100644
  	/* This tells if we should allow delete child for group and everyone. */
  	if (nmode & 01000)
  		sticky_set = true;
-@@ -1191,9 +1209,9 @@ static void populate_new_aces(char *nacl_base,
+@@ -1193,9 +1211,9 @@ static void populate_new_aces(char *nacl_base,
  	group_access = class_access_flags(group_mode, 0070, !sticky_set);
  	other_access = class_access_flags(other_mode, 0007, !sticky_set);
  	deny_user_access = denied_access_flags(deny_user_mode, 0700,
@@ -121,7 +121,7 @@ index e8694b1..e4184d8 100644
 -						group_access);
 +						!sticky_set, group_access);
  
- 	if (deny_user_access) {
+ 	if (deny_user_mode) {
  		pnntace = (struct smb_ace *) (nacl_base + nsize);
 -- 
 2.54.0 (Apple Git-157)

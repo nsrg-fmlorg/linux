@@ -1,6 +1,6 @@
-From 7aa271b947e9d18c015cc09ee667cf0ab5da70c0 Mon Sep 17 00:00:00 2001
+From 36ae6e54eb9a33cb77d5c09d7678d7f62d021b10 Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
-Date: Thu, 24 Dec 2026 01:47:10 +0900
+Date: Thu, 24 Dec 2026 01:50:48 +0900
 Subject: [PATCH 1/2] smb: client: use the rights that the mode means in chmod
  with cifsacl
 
@@ -15,9 +15,10 @@ an ACE that denies one bit also denies rights that the class needs for
 the bits that it has: with 0624 the group cannot open the file to write.
 
 Give the group and everyone just what r, w and x stand for, with the
-right to write attributes only for w. Deny only what the class is not
-allowed itself, and put the ACE that denies the group after the one for
-the owner if it would take any right from the owner.
+rights to write attributes only for w and to read EAs only for r. Deny
+only what the class is not allowed itself. A class with no bits gets
+READ_CONTROL and SYNCHRONIZE at most: Samba without acl_xattr takes
+FILE_READ_EA for r.
 
 With 0, 2, 4 and 6 for each class, 18 of the 64 modes gave a class less
 than the mode. Now all of them give what the mode says, and all 512
@@ -30,36 +31,40 @@ Fixes: 97837582bc1e ("[CIFS] Allow setting mode via cifs acl")
 Fixes: 0f22053e811c ("cifs: Fix unix perm bits to cifsacl conversion for "other" bits.")
 Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
 ---
- fs/smb/client/cifsacl.c | 95 +++++++++++++++++++++++++++--------------
- 1 file changed, 64 insertions(+), 31 deletions(-)
+ fs/smb/client/cifsacl.c | 87 +++++++++++++++++++++++++++++------------
+ 1 file changed, 61 insertions(+), 26 deletions(-)
 
 diff --git a/fs/smb/client/cifsacl.c b/fs/smb/client/cifsacl.c
-index d0f6a55..e8694b1 100644
+index d0f6a55..224cd0e 100644
 --- a/fs/smb/client/cifsacl.c
 +++ b/fs/smb/client/cifsacl.c
-@@ -776,27 +776,47 @@ static __u16 cifs_copy_ace(struct smb_ace *dst, struct smb_ace *src, struct smb_
+@@ -776,27 +776,51 @@ static __u16 cifs_copy_ace(struct smb_ace *dst, struct smb_ace *src, struct smb_
  	return size;
  }
  
 +/*
 + * What a mode allows the group or everyone. SET_FILE_*_RIGHTS are for the
 + * owner: each of them also has the rights to delete the file and to change its
-+ * DACL and owner, and r and x have the rights to change its attributes.
++ * DACL and owner, and to read and write its attributes. Some servers take
++ * the rights to read attributes for r, so do not give them for no bits at all.
 + */
 +static __u32 class_access_flags(umode_t mode, umode_t bits_to_use,
 +				bool allow_delete_child)
 +{
 +	__u32 access_req;
 +
++	mode &= bits_to_use;
 +	mode_to_access_flags(mode, bits_to_use, &access_req);
 +	access_req &= ~(DELETE | WRITE_DAC | WRITE_OWNER);
-+	if (!(mode & bits_to_use & 0222))
++	if (!(mode & 0444))
++		access_req &= ~FILE_READ_EA;
++	if (!(mode & 0222))
 +		access_req &= ~(FILE_WRITE_EA | FILE_WRITE_ATTRIBUTES);
 +	/* parse_dacl() takes a DACL without this one for a sticky bit */
 +	if (allow_delete_child)
 +		access_req |= FILE_DELETE_CHILD;
 +
-+	return access_req ? access_req : SET_MINIMUM_RIGHTS;
++	return access_req ? access_req : READ_CONTROL | SYNCHRONIZE;
 +}
 +
 +/*
@@ -70,7 +75,7 @@ index d0f6a55..e8694b1 100644
 +				 __u32 allowed)
 +{
 +	return class_access_flags(deny_mode, bits_to_use, false) &
-+	       ~(allowed | SET_MINIMUM_RIGHTS);
++	       ~(allowed | FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE);
 +}
 +
  static __u16 fill_ace_for_sid(struct smb_ace *pntace,
@@ -99,7 +104,7 @@ index d0f6a55..e8694b1 100644
  	pntace->access_req = cpu_to_le32(access_req);
  
  	pntace->sid.revision = psid->revision;
-@@ -1109,6 +1129,8 @@ static void populate_new_aces(char *nacl_base,
+@@ -1109,6 +1133,8 @@ static void populate_new_aces(char *nacl_base,
  	__u64 other_mode;
  	__u64 deny_user_mode = 0;
  	__u64 deny_group_mode = 0;
@@ -108,14 +113,11 @@ index d0f6a55..e8694b1 100644
  	bool sticky_set = false;
  	struct smb_ace *pnntace = NULL;
  
-@@ -1162,42 +1184,53 @@ static void populate_new_aces(char *nacl_base,
+@@ -1162,42 +1188,51 @@ static void populate_new_aces(char *nacl_base,
  	if (nmode & 01000)
  		sticky_set = true;
  
--	if (deny_user_mode) {
 +	mode_to_access_flags(user_mode, 0700, &user_access);
-+	if (!user_access)
-+		user_access = SET_MINIMUM_RIGHTS;
 +	user_access |= FILE_DELETE_CHILD;
 +	group_access = class_access_flags(group_mode, 0070, !sticky_set);
 +	other_access = class_access_flags(other_mode, 0007, !sticky_set);
@@ -124,7 +126,7 @@ index d0f6a55..e8694b1 100644
 +	deny_group_access = denied_access_flags(deny_group_mode, 0070,
 +						group_access);
 +
-+	if (deny_user_access) {
+ 	if (deny_user_mode) {
  		pnntace = (struct smb_ace *) (nacl_base + nsize);
 -		nsize += fill_ace_for_sid(pnntace, pownersid, deny_user_mode,
 -				0700, ACCESS_DENIED, false);
@@ -133,10 +135,8 @@ index d0f6a55..e8694b1 100644
  		num_aces++;
  	}
  
--	/* Group DENY ACE does not conflict with owner ALLOW ACE. Keep in preferred order*/
--	if (deny_group_mode && !(deny_group_mode & (user_mode >> 3))) {
-+	/* This takes nothing from the owner. Keep in preferred order */
-+	if (deny_group_access && !(deny_group_access & user_access)) {
+ 	/* Group DENY ACE does not conflict with owner ALLOW ACE. Keep in preferred order*/
+ 	if (deny_group_mode && !(deny_group_mode & (user_mode >> 3))) {
  		pnntace = (struct smb_ace *) (nacl_base + nsize);
 -		nsize += fill_ace_for_sid(pnntace, pgrpsid, deny_group_mode,
 -				0070, ACCESS_DENIED, false);
@@ -152,10 +152,8 @@ index d0f6a55..e8694b1 100644
 +			ACCESS_ALLOWED);
  	num_aces++;
  
--	/* Group DENY ACE conflicts with owner ALLOW ACE. So keep it after. */
--	if (deny_group_mode && (deny_group_mode & (user_mode >> 3))) {
-+	/* The group DENY ACE would take from the owner. So keep it after. */
-+	if (deny_group_access && (deny_group_access & user_access)) {
+ 	/* Group DENY ACE conflicts with owner ALLOW ACE. So keep it after. */
+ 	if (deny_group_mode && (deny_group_mode & (user_mode >> 3))) {
  		pnntace = (struct smb_ace *) (nacl_base + nsize);
 -		nsize += fill_ace_for_sid(pnntace, pgrpsid, deny_group_mode,
 -				0070, ACCESS_DENIED, false);

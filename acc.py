@@ -22,8 +22,8 @@ NAME = {R: 'r', WD: 'w', AD: 'a', REA: 'rea', WEA: 'wea', X: 'x', DC: 'delchild'
         RA: 'ra', WA: 'wa', DEL: 'delete', RC: 'rc', WDAC: 'writedac', WO: 'writeowner'}
 
 def want(cls, sticky):
-    s = {REA, RA, RC}
-    if cls & 4: s.add(R)
+    s = {RC}
+    if cls & 4: s |= {R, REA}
     if cls & 2: s |= {WD, AD, WEA, WA} | (set() if sticky else {DC})
     if cls & 1: s.add(X)
     return s
@@ -58,6 +58,7 @@ for name, isdir in (('t\\f', False), ('t\\d', True)):
             w = want(cls, mode & 0o1000)
             for b in NAME:
                 if u == 'own' and b not in (R, WD, X): continue
+                if b == RA: continue	# stat() needs no bit
                 h = has(users[u], name, b, isdir)
                 if h == (b in w): continue
                 d = wide if h else narrow
