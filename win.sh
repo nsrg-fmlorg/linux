@@ -1,0 +1,32 @@
+# cifs with cifsacl in WSL2 against the Windows host. $1: make or test, $2: step of the modes
+uname -r; H=$(ip route show default | awk '{print $3; exit}'); B=/run/c; SH=//$H/share; mkdir -p $B/m
+cd "$(dirname "$0")" || exit 1
+pw=$(tr -d '\r\n' < pw); umask 077
+for u in own gm bob; do printf 'username=%s\npassword=%s\n' $u "$pw" > $B/cr.$u; done; umask 022
+mount -t cifs $SH $B/m -o credentials=$B/cr.own,uid=3000,gid=4000,vers=3.1.1,cifsacl,actimeo=0,closetimeo=0 || { echo FAIL mount; dmesg | tail; exit 1; }
+M=$B/m; cacl() { getcifsacl $M/$1 | grep -E '^(ACL|OWNER|GROUP)'; }
+if [ $1 = make ]; then
+	mkdir $M/t; echo a > $M/t/f; mkdir $M/t/d $M/t/r $M/t/s; ls -la $M/t; cacl t/f; umount $M; exit
+fi
+for u in own gm bob; do mkdir -p $B/w$u; mount -t cifs $SH $B/w$u -o credentials=$B/cr.$u,vers=3.1.1,noperm,actimeo=0,cache=none,closetimeo=0,nosharesock || echo FAIL $u; done
+chmod 1777 $M/t; cacl t/f
+timeout 1200 python3 acc2.py $H $M "$pw" $2 2>&1 || echo "FAIL acc2.py"
+echo "== who can really delete a file of own in a directory"
+n=0; more=0; less=0
+for m in 0700 0755 0750 0775 0757 0777 0711 0555 1700 1755 1775 1777; do for u in gm bob; do
+	chmod 0777 $M/t/r; echo a > $M/t/r/v$n; chmod 0600 $M/t/r/v$n; chmod $m $M/t/r
+	o=$((0$m)); [ $u = gm ] && c=$((o >> 3 & 2)) || c=$((o & 2)); [ $((o & 512)) != 0 ] && c=0
+	rm -f $B/w$u/t/r/v$n 2>/dev/null; sleep 0.1
+	if [ -e $M/t/r/v$n ]; then [ $c = 0 ] || { less=$((less+1)); echo "  $m $u cannot delete"; }
+	else [ $c != 0 ] || { more=$((more+1)); echo "  $m $u deletes"; }; fi; n=$((n+1))
+done; done
+echo "RESULT delete: $n tries, more than the mode $more, less $less"
+for m in 0600 0755 1755 1777 0604; do chmod $m $M/t/r; echo "-- $m: $(stat -c %a $M/t/r)"; cacl t/r; done
+echo "== modefromsid"
+mkdir $B/ms; mount -t cifs $SH $B/ms -o credentials=$B/cr.own,uid=3000,gid=4000,vers=3.1.1,cifsacl,modefromsid,actimeo=0,closetimeo=0,nosharesock || echo FAIL ms
+b=0; n=0
+for a in 0 1 2 3 4 5 6 7; do for x in 0 1 2 3 4 5 6 7; do for y in 0 1 2 3 4 5 6 7; do for z in 0 1 2 3 4 5 6 7; do
+	chmod $a$x$y$z $B/ms/t/s; n=$((n+1)); g=$(stat -c %a $B/ms/t/s); [ $((0$g)) = $((0$a$x$y$z)) ] || { b=$((b+1)); [ $b -gt 3 ] || echo "  $a$x$y$z reads back $g"; }
+done; done; done; done
+echo "RESULT modefromsid: $n modes, read back different $b"
+echo "RESULT splats: $(dmesg | grep -v Speculative | grep -cE 'BUG|KASAN:|UBSAN:|WARNING:|refcount_t')"
