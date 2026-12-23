@@ -59,6 +59,12 @@ chmod 0700 $M/t/r; cacl t/r -U own%pw --set "ACL:own:ALLOWED/0x0/0x001f01ff,ACL:
 echo "== the DACL of an unpatched client"
 cacl t/r -U own%pw --set "ACL:own:ALLOWED/0x0/0x001f01ff,ACL:S-1-1-0:ALLOWED/0x0/0x001f01f9"; echo "RESULT old 0755: $(stat -c %a $M/t/r)"
 
+echo "== an inherited ACE keeps its rights"
+for o in 0755 1755 1750; do
+	chmod 0777 $M/t/r; cacl t/r -U own%pw --add "ACL:gm:ALLOWED/0x13/0x001f01ff" >/dev/null; echo a > $M/t/r/v; chmod 0600 $M/t/r/v; chmod $o $M/t/r
+	rm -f $B/wgm/t/r/v 2>/dev/null; [ -e $B/wown/t/r/v ] && x=NO || x=yes; echo "RESULT inherited full control, $o: deletes: $x, reads back $(stat -c %a $M/t/r)"
+done
+cacl t/r -U own%pw --numeric | grep ^ACL; rm -f $M/t/r/v
 echo "== modefromsid"
 mkdir $B/ms; mount -t cifs $SH $B/ms -o username=own,password=pw,uid=3000,gid=4000,vers=3.1.1,cifsacl,modefromsid,actimeo=0,closetimeo=0,nosharesock || echo FAIL ms
 mkdir $M/t/s; b=0; n=0

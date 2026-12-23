@@ -3,7 +3,7 @@ on:
   push:
     branches: [cifs-chmod-ci]
 concurrency:
-  group: cifs-chmod
+  group: cifs-chmod-2
   cancel-in-progress: true
 jobs:
   cifs:
