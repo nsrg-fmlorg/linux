@@ -107,7 +107,7 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -qy --no-install-recommends \
             python3-pip qemu-system-x86 ethtool nftables libteam-utils \
-            tcpdump iproute2 clang llvm libbpf-dev
+            tcpdump iproute2 clang llvm libbpf-dev openvswitch-switch
           sudo pip3 install --break-system-packages virtme-ng
           sudo chmod 666 /dev/kvm
 
