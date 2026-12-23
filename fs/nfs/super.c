@@ -1052,6 +1052,9 @@ static void nfs_fill_super(struct super_block *sb, struct nfs_fs_context *ctx)
 	sb->s_blocksize = 0;
 	sb->s_xattr = server->nfs_client->cl_nfs_mod->xattr;
 	sb->s_op = server->nfs_client->cl_nfs_mod->sops;
+#ifdef CONFIG_FS_NFS4_ACL
+	sb->s_nfs4_acl_op = server->nfs_client->cl_nfs_mod->acl_ops;
+#endif
 	if (server->bsize)
 		sb->s_blocksize =
 			nfs_block_size(server->bsize, &sb->s_blocksize_bits);

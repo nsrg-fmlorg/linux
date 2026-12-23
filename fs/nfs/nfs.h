@@ -19,6 +19,9 @@ struct nfs_subversion {
 	const struct nfs_rpc_ops *rpc_ops;	/* NFS operations */
 	const struct super_operations *sops;	/* NFS Super operations */
 	const struct xattr_handler * const *xattr;	/* NFS xattr handlers */
+#ifdef CONFIG_FS_NFS4_ACL
+	const struct nfs4_acl_operations *acl_ops;	/* NFSv4 ACLs */
+#endif
 };
 
 struct nfs_subversion *find_nfs_version(unsigned int);

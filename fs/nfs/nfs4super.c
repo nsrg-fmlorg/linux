@@ -42,6 +42,9 @@ struct nfs_subversion nfs_v4 = {
 	.rpc_ops	= &nfs_v4_clientops,
 	.sops		= &nfs4_sops,
 	.xattr		= nfs4_xattr_handlers,
+#ifdef CONFIG_FS_NFS4_ACL
+	.acl_ops	= &nfs4_acl_ops,
+#endif
 };
 
 static int nfs4_write_inode(struct inode *inode, struct writeback_control *wbc)
