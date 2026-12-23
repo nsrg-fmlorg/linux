@@ -1,0 +1,150 @@
+From a0673b528ddf23c6162b2fd067a9dece8ebe63f8 Mon Sep 17 00:00:00 2001
+From: Showta Ishizaki <zakinko@snowrabbit.org>
+Date: Thu, 24 Dec 2026 01:17:59 +0900
+Subject: [PATCH 2/2] smb: client: give FILE_DELETE_CHILD only to those who can
+ write
+
+On a mount with cifsacl, chmod without a sticky bit gives the group and
+everyone FILE_DELETE_CHILD, whatever the mode is. So in a directory with
+0755 anyone can delete the files of the owner.
+
+The right was given to all because parse_dacl() takes a DACL where only
+the owner has it for a sticky bit. Give it only along with w, and do not
+see a sticky bit if neither the group nor others can write. To keep the
+bit of a mode like 1755, deny FILE_DELETE_CHILD to everyone, after the
+ACE that allows it to the owner.
+
+This also stops showing a sticky bit on a directory where the server
+gives the owner full control and others only read.
+
+A directory keeps the ACL that it has until the next chmod.
+
+Fixes: f2156d35c958 ("cifs: Enable sticky bit with cifsacl mount option.")
+Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
+---
+ fs/smb/client/cifsacl.c | 42 ++++++++++++++++++++++++++++++++---------
+ 1 file changed, 33 insertions(+), 9 deletions(-)
+
+diff --git a/fs/smb/client/cifsacl.c b/fs/smb/client/cifsacl.c
+index 068b864..ec76dcf 100644
+--- a/fs/smb/client/cifsacl.c
++++ b/fs/smb/client/cifsacl.c
+@@ -787,11 +787,10 @@ static __u32 class_access_flags(umode_t mode, umode_t bits_to_use,
+ 	__u32 access_req;
+ 
+ 	mode_to_access_flags(mode, bits_to_use, &access_req);
+-	access_req &= ~(DELETE | WRITE_DAC | WRITE_OWNER);
++	access_req &= ~(FILE_DELETE_CHILD | DELETE | WRITE_DAC | WRITE_OWNER);
+ 	if (!(mode & 0222))
+ 		access_req &= ~(FILE_WRITE_EA | FILE_WRITE_ATTRIBUTES);
+-	/* parse_dacl() takes a DACL without this one for a sticky bit */
+-	if (allow_delete_child)
++	else if (allow_delete_child)
+ 		access_req |= FILE_DELETE_CHILD;
+ 
+ 	return access_req ? access_req : SET_MINIMUM_RIGHTS;
+@@ -802,9 +801,9 @@ static __u32 class_access_flags(umode_t mode, umode_t bits_to_use,
+  * later ACE. This must not take away what the class itself is allowed.
+  */
+ static __u32 denied_access_flags(umode_t deny_mode, umode_t bits_to_use,
+-				 __u32 allowed)
++				 bool deny_delete_child, __u32 allowed)
+ {
+-	return class_access_flags(deny_mode, bits_to_use, false) &
++	return class_access_flags(deny_mode, bits_to_use, deny_delete_child) &
+ 	       ~(allowed | SET_MINIMUM_RIGHTS);
+ }
+ 
+@@ -977,6 +976,8 @@ static void parse_dacl(struct smb_acl *pdacl, char *end_of_acl,
+ 	num_aces = le16_to_cpu(pdacl->num_aces);
+ 	if (num_aces > 0) {
+ 		umode_t denied_mode = 0;
++		bool exact_mode = false;
++		bool sticky_ace = false;
+ 
+ 		ppace = kmalloc_objs(struct smb_ace *, num_aces);
+ 		if (!ppace)
+@@ -1001,6 +1002,7 @@ static void parse_dacl(struct smb_acl *pdacl, char *end_of_acl,
+ 				fattr->cf_mode &= ~07777;
+ 				fattr->cf_mode |=
+ 					le32_to_cpu(ppace[i]->sid.sub_auth[2]) & 07777;
++				exact_mode = true;
+ 				break;
+ 			} else {
+ 				if (compare_sids(&(ppace[i]->sid), pownersid) == 0) {
+@@ -1022,6 +1024,9 @@ static void parse_dacl(struct smb_acl *pdacl, char *end_of_acl,
+ 							&fattr->cf_mode,
+ 							&denied_mode,
+ 							ACL_EVERYONE_MASK);
++					if (ppace[i]->type == ACCESS_DENIED &&
++					    ppace[i]->access_req & cpu_to_le32(FILE_DELETE_CHILD))
++						sticky_ace = true;
+ 				}
+ 			}
+ 
+@@ -1035,6 +1040,13 @@ static void parse_dacl(struct smb_acl *pdacl, char *end_of_acl,
+ 		}
+ 
+ 		kfree(ppace);
++
++		/*
++		 * The group and others have no FILE_DELETE_CHILD if they cannot
++		 * write. That alone does not make a sticky bit.
++		 */
++		if (!exact_mode && !sticky_ace && !(fattr->cf_mode & 0022))
++			fattr->cf_mode &= ~01000;
+ 	}
+ 
+ 	return;
+@@ -1191,9 +1203,9 @@ static void populate_new_aces(char *nacl_base,
+ 	group_access = class_access_flags(group_mode, 0070, !sticky_set);
+ 	other_access = class_access_flags(other_mode, 0007, !sticky_set);
+ 	deny_user_access = denied_access_flags(deny_user_mode, 0700,
+-					       user_access);
++					       !sticky_set, user_access);
+ 	deny_group_access = denied_access_flags(deny_group_mode, 0070,
+-						group_access);
++						!sticky_set, group_access);
+ 
+ 	if (deny_user_access) {
+ 		pnntace = (struct smb_ace *) (nacl_base + nsize);
+@@ -1228,6 +1240,18 @@ static void populate_new_aces(char *nacl_base,
+ 			ACCESS_ALLOWED);
+ 	num_aces++;
+ 
++	/*
++	 * If others cannot write, they do not get FILE_DELETE_CHILD anyway, so
++	 * say that there is a sticky bit. This comes after the ACE for the
++	 * owner, who keeps the right.
++	 */
++	if (sticky_set && !(other_mode & 0002)) {
++		pnntace = (struct smb_ace *) (nacl_base + nsize);
++		nsize += fill_ace_for_sid(pnntace, &sid_everyone,
++				FILE_DELETE_CHILD, ACCESS_DENIED);
++		num_aces++;
++	}
++
+ 	pnntace = (struct smb_ace *) (nacl_base + nsize);
+ 	nsize += fill_ace_for_sid(pnntace, &sid_everyone, other_access,
+ 			ACCESS_ALLOWED);
+@@ -1862,7 +1886,7 @@ id_mode_to_cifs_acl(struct inode *inode, const char *path, __u64 *pnmode,
+ 	mode_from_sid = sbflags & CIFS_MOUNT_MODE_FROM_SID;
+ 	id_from_sid = sbflags & CIFS_MOUNT_UID_FROM_ACL;
+ 
+-	/* Potentially, five new ACEs can be added to the ACL for U,G,O mapping */
++	/* Potentially, six new ACEs can be added to the ACL for U,G,O mapping */
+ 	if (pnmode && *pnmode != NO_CHANGE_64) { /* chmod */
+ 		nsecdesclen = sizeof(struct smb_acl) +
+ 			2 * sizeof(struct smb_sid);
+@@ -1872,7 +1896,7 @@ id_mode_to_cifs_acl(struct inode *inode, const char *path, __u64 *pnmode,
+ 		else if (mode_from_sid)
+ 			nsecdesclen += secdesclen + 2 * sizeof(struct smb_ace);
+ 		else /* cifsacl */
+-			nsecdesclen += secdesclen + 5 * sizeof(struct smb_ace);
++			nsecdesclen += secdesclen + 6 * sizeof(struct smb_ace);
+ 	} else { /* chown */
+ 		/* When ownership changes, changes new owner sid length could be different */
+ 		nsecdesclen = sizeof(struct smb_ntsd) + (sizeof(struct smb_sid) * 2);
+-- 
+2.54.0 (Apple Git-157)
+

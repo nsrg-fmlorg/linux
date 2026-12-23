@@ -1,0 +1,69 @@
+# cifs with cifsacl against Samba: files, directories, the sticky bit, modefromsid.
+uname -r; ip link set lo up; B=/run/c; H=$1
+mkdir -p $B; mount -t tmpfs tmpfs $B; mkdir -p $B/share $B/m $B/p; for d in l s c pid n; do mkdir $B/$d; done
+truncate -s 64M $B/img; mkfs.ext4 -q $B/img; mount -o loop $B/img $B/share; chmod 777 $B/share
+cat > $B/smb.conf <<C
+[global]
+	server role = standalone server
+	passdb backend = tdbsam:$B/p/passdb.tdb
+	private dir = $B/p
+	lock directory = $B/l
+	state directory = $B/s
+	cache directory = $B/c
+	pid directory = $B/pid
+	ncalrpc dir = $B/n
+	log file = $B/log
+	interfaces = lo
+	bind interfaces only = yes
+	smb ports = 445
+	disable netbios = yes
+	load printers = no
+	printcap name = /dev/null
+[share]
+	path = $B/share
+	read only = no
+	vfs objects = acl_xattr
+	acl_xattr:ignore system acls = yes
+	create mask = 0777
+	directory mask = 0777
+C
+for u in own gm bob; do printf 'pw\npw\n' | smbpasswd -c $B/smb.conf -a -s $u; done
+smbd -s $B/smb.conf -D; for i in $(seq 50); do smbclient -s $B/smb.conf -N -L 127.0.0.1 >/dev/null 2>&1 && break; sleep 0.2; done
+modprobe cifs
+SH=//127.0.0.1/share; M=$B/m
+mount -t cifs $SH $M -o username=own,password=pw,uid=3000,gid=4000,vers=3.1.1,cifsacl,actimeo=0,closetimeo=0 || { echo FAIL mount; tail -30 $B/log; dmesg | tail; exit 1; }
+cacl() { smbcacls -s $B/smb.conf $SH "$@"; }
+for u in own gm bob; do mkdir $B/w$u; mount -t cifs $SH $B/w$u -o username=$u,password=pw,vers=3.1.1,noperm,actimeo=0,cache=none,closetimeo=0,nosharesock || echo FAIL $u; done
+mkdir $M/t; chmod 1777 $M/t; echo a > $M/t/f; mkdir $M/t/d
+timeout 500 python3 $H/acc.py $B/smb.conf $M ${STEP:-1} 2>&1 || echo "FAIL acc.py"
+
+echo "== who can really delete a file of own in a directory"
+n=0; more=0; less=0; mkdir $M/t/r
+for m in 0700 0755 0750 0775 0757 0777 0733 0711 0555 0577 1700 1755 1750 1775 1757 1777; do for u in gm bob; do
+	chmod 0777 $M/t/r; echo a > $M/t/r/v; chmod 0600 $M/t/r/v; chmod $m $M/t/r
+	o=$((0$m)); [ $u = gm ] && c=$((o >> 3 & 2)) || c=$((o & 2)); [ $((o & 512)) != 0 ] && c=0
+	rm -f $B/w$u/t/r/v 2>/dev/null; n=$((n+1))
+	if [ -e $B/wown/t/r/v ]; then [ $c = 0 ] || { less=$((less+1)); echo "  $m $u cannot delete"; }
+	else [ $c != 0 ] || { more=$((more+1)); echo "  $m $u deletes"; }; fi
+done; done
+echo "RESULT delete: $n tries, more than the mode $more, less $less"
+chmod 1777 $M/t/r; rm -f $M/t/r/*
+echo b > $B/wbob/t/r/b && rm $B/wbob/t/r/b && echo "RESULT sticky: bob deletes his own file: yes" || echo "RESULT sticky: bob deletes his own file: NO"
+echo b > $B/wbob/t/r/b; rm $M/t/r/b && echo "RESULT sticky: the owner of the directory deletes it: yes" || echo "RESULT sticky: the owner of the directory deletes it: NO"
+
+echo "== chmod after sticky"
+chmod 1755 $M/t/r; chmod g+w $M/t/r; echo "RESULT 1755 then g+w: $(stat -c %a $M/t/r)"
+for m in 0755 1755 1777; do chmod $m $M/t/r; echo "-- $m"; cacl t/r -U own%pw --numeric | grep ^ACL; done
+echo "== a directory as Windows makes it: owner full, everyone read"
+chmod 0700 $M/t/r; cacl t/r -U own%pw --set "ACL:own:ALLOWED/0x0/0x001f01ff,ACL:S-1-1-0:ALLOWED/0x0/0x001200a9"; echo "RESULT full + read: $(stat -c %a $M/t/r)"
+echo "== the DACL of an unpatched client"
+cacl t/r -U own%pw --set "ACL:own:ALLOWED/0x0/0x001f01ff,ACL:S-1-1-0:ALLOWED/0x0/0x001f01f9"; echo "RESULT old 0755: $(stat -c %a $M/t/r)"
+
+echo "== modefromsid"
+mkdir $B/ms; mount -t cifs $SH $B/ms -o username=own,password=pw,uid=3000,gid=4000,vers=3.1.1,cifsacl,modefromsid,actimeo=0,closetimeo=0,nosharesock || echo FAIL ms
+mkdir $M/t/s; b=0; n=0
+for a in 0 1 2 3 4 5 6 7; do for x in 0 1 2 3 4 5 6 7; do for y in 0 1 2 3 4 5 6 7; do for z in 0 1 2 3 4 5 6 7; do
+	chmod $a$x$y$z $B/ms/t/s; n=$((n+1)); g=$(stat -c %a $B/ms/t/s); [ $((0$g)) = $((0$a$x$y$z)) ] || { b=$((b+1)); [ $b -gt 3 ] || echo "  $a$x$y$z reads back $g"; }
+done; done; done; done
+echo "RESULT modefromsid: $n modes, read back different $b"
+echo "RESULT splats: $(dmesg | grep -cE 'BUG|KASAN:|UBSAN:|WARNING:|refcount_t')"; dmesg | grep -E 'BUG|KASAN:|UBSAN:|WARNING:' | head

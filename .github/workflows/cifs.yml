@@ -1,0 +1,73 @@
+name: cifs-chmod
+on:
+  push:
+    branches: [cifs-chmod-ci]
+concurrency:
+  group: cifs-chmod
+  cancel-in-progress: true
+jobs:
+  cifs:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - name: Packages and users
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends qemu-system-x86 busybox-static \
+            samba samba-vfs-modules python3-samba smbclient cifs-utils keyutils libnl-genl-3-200 acl attr \
+            build-essential bc bison flex libelf-dev libssl-dev dwarves ccache sparse \
+            virtiofsd zstd kmod iproute2 >/dev/null
+          sudo pip3 install -q --break-system-packages virtme-ng
+          sudo chmod 666 /dev/kvm
+          (cd $RUNNER_TEMP && git clone -q --depth 1 https://git.kernel.org/pub/scm/devel/sparse/sparse.git && make -s -C sparse sparse >/dev/null 2>&1; ls -l sparse/sparse)
+          sudo groupadd -g 4000 smbg; sudo groupadd -g 4001 othg
+          sudo useradd -M -u 3000 -g smbg own; sudo useradd -M -u 3001 -g smbg gm
+          sudo useradd -M -u 3002 -g othg bob
+      - uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/ccache
+          key: ccache-cifs-${{ github.run_id }}
+          restore-keys: ccache-cifs-
+      - name: Source and configuration
+        run: |
+          mkdir -p $RUNNER_TEMP/linux $RUNNER_TEMP/out; cd $RUNNER_TEMP/linux
+          git init -q
+          for i in 1 2 3; do
+            git fetch -q --depth 1 https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git 204d9a62039b78714199e4e77b03d07618af1f3e && break
+            git fetch -q --depth 1 https://github.com/torvalds/linux 204d9a62039b78714199e4e77b03d07618af1f3e && break; sleep 10; done
+          git checkout -q FETCH_HEAD; git log -1 --format=%H
+          vng --kconfig $(sed 's/^/--configitem /' $GITHUB_WORKSPACE/k/kconfig)
+          make -s olddefconfig
+          for i in $(cat $GITHUB_WORKSPACE/k/kconfig); do grep -qx "$i" .config || echo "not set: $i"; done
+      - name: Build before and after
+        run: |
+          export CCACHE_MAXSIZE=2G; cd $RUNNER_TEMP/linux; O=fs/smb/client/cifsacl.o
+          make -s -j$(nproc) CC="ccache gcc" bzImage; cp arch/x86/boot/bzImage $RUNNER_TEMP/before
+          ccache -s | head -5
+          rm -f $O; make -k KCFLAGS=-Wno-error W=123 C=2 CHECK=$RUNNER_TEMP/sparse/sparse $O > $RUNNER_TEMP/out/w.before 2>&1 || :
+          for f in $GITHUB_WORKSPACE/k/cifs/*.patch; do
+            echo "== $(basename $f)"; patch -s -p1 < $f; scripts/checkpatch.pl --strict --terse $f || :
+            make -s W=1 CC="ccache gcc" $O 2>&1 | grep -E 'smb/' || :
+          done
+          rm -f $O; make -k KCFLAGS=-Wno-error W=123 C=2 CHECK=$RUNNER_TEMP/sparse/sparse $O > $RUNNER_TEMP/out/w.after 2>&1 || :
+          for t in before after; do echo "== $t"; grep -E 'smb/(client/cifsacl)\.[ch]:.*(warning|error|CHECK)' $RUNNER_TEMP/out/w.$t | sed 's/:[0-9]*:[0-9]*:/:/' | sort | uniq -c > $RUNNER_TEMP/out/s.$t; wc -l < $RUNNER_TEMP/out/s.$t; done
+          head -n 12 $RUNNER_TEMP/out/w.after; tail -n 3 $RUNNER_TEMP/out/w.after; cat $RUNNER_TEMP/out/s.after
+          diff $RUNNER_TEMP/out/s.before $RUNNER_TEMP/out/s.after || :
+          make -s -j$(nproc) CC="ccache gcc" bzImage; cp arch/x86/boot/bzImage $RUNNER_TEMP/after
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: ~/.cache/ccache
+          key: ccache-cifs-${{ github.run_id }}
+      - name: Run
+        timeout-minutes: 16
+        run: |
+          for k in before after; do
+            for t in cifs; do
+              timeout 840 script -qec "vng -r $RUNNER_TEMP/$k --disable-microvm --user root --cpus 2 --memory 2G --rwdir $RUNNER_TEMP --exec 'sh $PWD/$t.sh $PWD > $RUNNER_TEMP/out/$t.$k 2>&1'" /dev/null > $RUNNER_TEMP/out/$t.$k.con 2>&1 < /dev/null &
+            done
+          done
+          wait || true
+          for t in cifs; do for k in before after; do echo "##### $t $k"; cat $RUNNER_TEMP/out/$t.$k || true; tail -n 8 $RUNNER_TEMP/out/$t.$k.con; done; done
+          grep -h ^RESULT $RUNNER_TEMP/out/*.before; echo; grep -h ^RESULT $RUNNER_TEMP/out/*.after
