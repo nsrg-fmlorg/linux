@@ -1,0 +1,46 @@
+From e5984a6f42c476a1c45a1183895e9baa180fa127 Mon Sep 17 00:00:00 2001
+From: Showta Ishizaki <zakinko@snowrabbit.org>
+Date: Thu, 24 Dec 2026 01:18:51 +0900
+Subject: [PATCH] NFSv4: do not cut a numeric owner down to 32 bits
+
+nfs_map_string_to_numeric() parses an owner or group that the server sent
+as a number into an unsigned long and stores that in a __u32.  On a 64-bit
+machine "4294967296" becomes 0, so a file whose owner cannot be a valid uid
+shows up as root's.  The flexfiles layout driver decodes the uid and gid
+for its data servers with the same function, and would use 0 there.
+
+Parse into 32 bits, so that such a string is no number.  An owner then goes
+to the idmapper like any other name, and a layout is refused.
+
+Fixes: 5cf36cfdc8ca ("NFSv4: If the server sends us a numeric uid/gid then accept it")
+Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
+---
+ fs/nfs/nfs4idmap.c | 6 +-----
+ 1 file changed, 1 insertion(+), 5 deletions(-)
+
+diff --git a/fs/nfs/nfs4idmap.c b/fs/nfs/nfs4idmap.c
+index bc397110d..86c02aade 100644
+--- a/fs/nfs/nfs4idmap.c
++++ b/fs/nfs/nfs4idmap.c
+@@ -164,17 +164,13 @@ void nfs_fattr_map_and_free_names(struct nfs_server *server, struct nfs_fattr *f
+ 
+ int nfs_map_string_to_numeric(const char *name, size_t namelen, __u32 *res)
+ {
+-	unsigned long val;
+ 	char buf[16];
+ 
+ 	if (memchr(name, '@', namelen) != NULL || namelen >= sizeof(buf))
+ 		return 0;
+ 	memcpy(buf, name, namelen);
+ 	buf[namelen] = '\0';
+-	if (kstrtoul(buf, 0, &val) != 0)
+-		return 0;
+-	*res = val;
+-	return 1;
++	return kstrtou32(buf, 0, res) == 0;
+ }
+ EXPORT_SYMBOL_GPL(nfs_map_string_to_numeric);
+ 
+-- 
+2.54.0 (Apple Git-157)
+
