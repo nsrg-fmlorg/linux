@@ -47,8 +47,8 @@ jobs:
         run: |
           mkdir out
           for i in ubuntu:24.04 public.ecr.aws/ubuntu/ubuntu:24.04 mirror.gcr.io/library/ubuntu:24.04; do docker pull -q $i && break; done
-          docker run --name r $i sh -c 'apt-get update -q && apt-get install -qy --no-install-recommends cifs-utils python3-pip iproute2 kmod keyutils && pip3 install -q --break-system-packages smbprotocol' > log 2>&1 || { tail -20 log; exit 1; }
-          docker export r | gzip -1 > out/root.tar.gz; ls -l out
+          docker run --name rootfs $i sh -c 'apt-get update -q && apt-get install -qy --no-install-recommends cifs-utils python3-pip iproute2 kmod keyutils && pip3 install -q --break-system-packages smbprotocol' > log 2>&1 || { tail -20 log; exit 1; }
+          docker export rootfs | gzip -1 > out/root.tar.gz; ls -l out
       - uses: actions/upload-artifact@v4
         with: { name: out-root, path: out, retention-days: 2, compression-level: 0 }
   windows:
