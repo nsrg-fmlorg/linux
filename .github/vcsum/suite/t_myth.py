@@ -409,9 +409,19 @@ def f8(res, secs=15):
              "empty bond in turn, two senders on the bond", "the type changed",
              "%d rounds, types %s, %d sent" % (rounds, sorted(types),
                                                sent[0]))
-    K.judge_new(res, "myth/f8/race", "Fable 8: the bond's type and "
-                "header_ops read by af_packet while bond_setup_by_slave() "
-                "writes them", before)
+    # netdev_compute_master_upper_features() writes hard_header_len and
+    # needed_headroom of the bond without the series as well: listed,
+    # judged are the writes of the type change.
+    new = K.reports()[len(before):]
+    ours = sorted(set(l for l in new if re.search(
+        r"bond_setup_by_slave|bond_ether_setup|ether_setup|"
+        r"packet_vnet_hdr|dev_has_eth_header|netdev_lowers_start_eth", l)))
+    res.line(not ours, "myth/f8/race", "Fable 8: the bond's type and "
+             "header_ops read by af_packet while bond_setup_by_slave() "
+             "writes them", "no KCSAN report that names the type change",
+             "%d reports, %d of them: %s (all: %s)" % (
+                 len(new), len(ours), "; ".join(ours)[:300] or "-",
+                 "; ".join(sorted(set(new)))[:400] or "-"))
 
 
 def main():
