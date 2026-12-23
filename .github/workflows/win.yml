@@ -2,54 +2,9 @@ name: cifs-chmod-windows
 on:
   push:
     branches: [cifs-chmod-win]
+permissions: { actions: read, contents: read }
 jobs:
-  kernel:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 60
-    steps:
-      - uses: actions/checkout@v4
-      - name: Packages
-        run: |
-          sudo apt-get update -q
-          sudo apt-get install -qy --no-install-recommends build-essential bc bison flex libelf-dev libssl-dev dwarves ccache >/dev/null
-      - uses: actions/cache/restore@v4
-        with:
-          path: ~/.cache/ccache
-          key: ccache-wsl618-${{ github.run_id }}
-          restore-keys: ccache-wsl618-
-      - name: Build
-        run: |
-          mkdir -p $RUNNER_TEMP/linux out; cd $RUNNER_TEMP/linux; git init -q
-          # WSL2 does not start with a mainline kernel, so take the kernel that Microsoft makes for it
-          c=973583ffa754d182305783311dfd0635c68f53a5
-          for i in 1 2 3; do git fetch -q --depth 1 https://github.com/microsoft/WSL2-Linux-Kernel $c && break; sleep 10; done
-          git checkout -q FETCH_HEAD; git log -1 --format=%H; cp arch/x86/configs/config-wsl .config
-          for i in CIFS CIFS_XATTR; do scripts/config -e $i; done
-          make -s olddefconfig; grep -E 'CONFIG_(CIFS|HYPERV|HYPERV_VSOCKETS|VIRTIO_FS|EXT4_FS|OVERLAY_FS|HYPERV_STORAGE|HYPERV_NET)=' .config
-          make -s -j$(nproc) CC="ccache gcc" LOCALVERSION=-before bzImage; cp arch/x86/boot/bzImage $GITHUB_WORKSPACE/out/before
-          for f in $GITHUB_WORKSPACE/k/cifs/*.patch; do patch -s -f -p1 -i $f; done
-          make -s -j$(nproc) CC="ccache gcc" LOCALVERSION=-after bzImage; cp arch/x86/boot/bzImage $GITHUB_WORKSPACE/out/after
-      - uses: actions/cache/save@v4
-        if: always()
-        with:
-          path: ~/.cache/ccache
-          key: ccache-wsl618-${{ github.run_id }}
-      - uses: actions/upload-artifact@v4
-        with: { name: out-kernel, path: out, retention-days: 2, compression-level: 0 }
-  root:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 10
-    steps:
-      - name: Root file system
-        run: |
-          mkdir out
-          for i in ubuntu:24.04 public.ecr.aws/ubuntu/ubuntu:24.04 mirror.gcr.io/library/ubuntu:24.04; do docker pull -q $i && break; done
-          docker run --name rootfs $i sh -c 'apt-get update -q && apt-get install -qy --no-install-recommends cifs-utils python3-pip iproute2 kmod keyutils && pip3 install -q --break-system-packages smbprotocol' > log 2>&1 || { tail -20 log; exit 1; }
-          docker export rootfs | gzip -1 > out/root.tar.gz; ls -l out
-      - uses: actions/upload-artifact@v4
-        with: { name: out-root, path: out, retention-days: 2, compression-level: 0 }
   windows:
-    needs: [kernel, root]
     runs-on: windows-2025
     timeout-minutes: 45
     strategy:
@@ -63,7 +18,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { pattern: out-*, path: out, merge-multiple: true }
+        with: { pattern: out-*, path: out, merge-multiple: true, run-id: 51399848579, github-token: "${{ github.token }}" }
       - name: Share and users
         run: |
           mkdir C:\k, C:\share | Out-Null
