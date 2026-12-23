@@ -233,7 +233,7 @@ def m3(res, secs=20):
              "%d PARTIAL, %d complete, %d sent" % (bad, good, sent[0]))
 
 
-def m4(res, nports=1000, secs=3):
+def m4_rate(nports, secs):
     sh("ip link add br0 type bridge; ip link set br0 type bridge "
        "ageing_time 0", check=True)
     with open("/run/m4.batch", "w") as f:
@@ -264,9 +264,16 @@ def m4(res, nports=1000, secs=3):
         for i in range(nports):
             f.write("link del d%d\n" % i)
     sh("ip -batch /run/m4.batch", timeout=600)
-    res.line(True, "myth/m4/rate", "packet socket on a bridge with %d "
-             "ports, the destination a static entry, frames per second, "
-             "two rounds" % nports, "measured", "; ".join(out))
+    return "; ".join(out)
+
+
+def m4(res, secs=3):
+    # One port is the reference: runners differ, the ratio does not.
+    for nports in (1, 1000, 1):
+        res.line(True, "myth/m4/rate/%d ports" % nports, "packet socket "
+                 "on a bridge with %d ports, the destination a static "
+                 "entry, frames per second, two rounds" % nports,
+                 "measured", m4_rate(nports, secs))
 
 
 def f1(res):
