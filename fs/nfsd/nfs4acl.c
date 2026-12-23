@@ -173,6 +173,14 @@ void nfsd4_set_passthrough_acls(struct dentry *dentry, struct nfsd_attrs *attr)
 		attr->na_paclerr = vfs_set_nfs4_acl_locked(&nop_mnt_idmap, dentry,
 							   NFS4ACL_ACL,
 							   attr->na_acl);
+	if (attr->na_dacl)
+		attr->na_daclerr = vfs_set_nfs4_acl_locked(&nop_mnt_idmap, dentry,
+							   NFS4ACL_DACL,
+							   attr->na_dacl);
+	if (attr->na_sacl)
+		attr->na_saclerr = vfs_set_nfs4_acl_locked(&nop_mnt_idmap, dentry,
+							   NFS4ACL_SACL,
+							   attr->na_sacl);
 }
 
 int
@@ -935,6 +943,64 @@ __be32 nfsd4_acl_to_attr(struct svc_rqst *rqstp, struct inode *inode,
 		return nfserr_attrnotsupp;
 	else
 		return nfserrno(host_error);
+}
+
+static __be32 nfsd4_check_acl41(const struct nfs4_acl *acl, u32 type0,
+				u32 type1)
+{
+	u32 i;
+
+	/* RFC 8881 6.4.3.2 */
+	if (acl->flag & ~(NFS4_ACL_AUTO_INHERIT | NFS4_ACL_PROTECTED |
+			  NFS4_ACL_DEFAULTED))
+		return nfserr_inval;
+	for (i = 0; i < acl->naces; i++)
+		if (acl->aces[i].type != type0 && acl->aces[i].type != type1)
+			return nfserr_attrnotsupp;
+	return nfs_ok;
+}
+
+/**
+ * nfsd4_acl41_to_attr - check the dacl and sacl of a request and take them
+ * @rqstp: RPC execution context
+ * @dacl: the dacl to set, or NULL
+ * @sacl: the sacl to set, or NULL
+ * @attr: where they go; it does not own them
+ *
+ * check_attr_support() has made sure that the filesystem has them.
+ *
+ * Return: nfs_ok or an NFS status in network byte order.
+ */
+__be32 nfsd4_acl41_to_attr(struct svc_rqst *rqstp, struct nfs4_acl *dacl,
+			   struct nfs4_acl *sacl, struct nfsd_attrs *attr)
+{
+	__be32 status;
+
+	if (dacl) {
+		/* RFC 8881 6.2.2 */
+		status = nfsd4_check_acl41(dacl,
+					   NFS4_ACE_ACCESS_ALLOWED_ACE_TYPE,
+					   NFS4_ACE_ACCESS_DENIED_ACE_TYPE);
+		if (status)
+			return status;
+		status = nfsd4_acl_map_names(rqstp, dacl, true);
+		if (status)
+			return status;
+	}
+	if (sacl) {
+		/* RFC 8881 6.2.3 */
+		status = nfsd4_check_acl41(sacl,
+					   NFS4_ACE_SYSTEM_AUDIT_ACE_TYPE,
+					   NFS4_ACE_SYSTEM_ALARM_ACE_TYPE);
+		if (status)
+			return status;
+		status = nfsd4_acl_map_names(rqstp, sacl, true);
+		if (status)
+			return status;
+	}
+	attr->na_dacl = dacl;
+	attr->na_sacl = sacl;
+	return nfs_ok;
 }
 
 static short
