@@ -26,7 +26,15 @@ cat > $B/smb.conf <<C
 	acl_xattr:ignore system acls = yes
 	create mask = 0777
 	directory mask = 0777
+[xattr]
+	path = $B/share/xattr
+	read only = no
+	vfs objects = acl_xattr
+[posix]
+	path = $B/share/posix
+	read only = no
 C
+mkdir $B/share/xattr $B/share/posix; chmod 777 $B/share/xattr $B/share/posix
 for u in own gm bob; do printf 'pw\npw\n' | smbpasswd -c $B/smb.conf -a -s $u; done
 smbd -s $B/smb.conf -D; for i in $(seq 50); do smbclient -s $B/smb.conf -N -L 127.0.0.1 >/dev/null 2>&1 && break; sleep 0.2; done
 modprobe cifs
@@ -65,6 +73,17 @@ for o in 0755 1755 1750; do
 	rm -f $B/wgm/t/r/v 2>/dev/null; [ -e $B/wown/t/r/v ] && x=NO || x=yes; echo "RESULT inherited full control, $o: deletes: $x, reads back $(stat -c %a $M/t/r)"
 done
 cacl t/r -U own%pw --numeric | grep ^ACL; rm -f $M/t/r/v
+echo "== Samba with its defaults, with and without acl_xattr"
+for s in xattr posix; do
+	mkdir $B/m$s; mount -t cifs //127.0.0.1/$s $B/m$s -o username=own,password=pw,uid=3000,gid=4000,vers=3.1.1,cifsacl,actimeo=0,closetimeo=0,nosharesock || echo FAIL $s
+	mkdir $B/m$s/d; n=0; e=0; b=0; : > $B/e
+	for a in 0 1; do for x in 0 1 2 3 4 5 6 7; do for y in 0 1 2 3 4 5 6 7; do for z in 0 1 2 3 4 5 6 7; do
+		n=$((n+1)); chmod $a$x$y$z $B/m$s/d 2>>$B/e || e=$((e+1)); g=$(stat -c %a $B/m$s/d)
+		[ $((0$g)) = $((0$a$x$y$z)) ] || { b=$((b+1)); [ $((0$a$x$y$z & 511)) = $((0$g & 511)) ] || w=$((w+1)); }
+	done; done; done; done
+	echo "RESULT share $s: $n modes, chmod failed $e, read back different $b, of them rwx ${w:-0}"; w=0; head -n 2 $B/e
+	for m in 0755 1755 0775; do chmod $m $B/m$s/d; echo "-- $s $m: $(stat -c %a $B/m$s/d), on disk $(stat -c %a $B/share/$s/d)"; smbcacls -s $B/smb.conf //127.0.0.1/$s d -U own%pw --numeric | grep ^ACL; done
+done
 echo "== modefromsid"
 mkdir $B/ms; mount -t cifs $SH $B/ms -o username=own,password=pw,uid=3000,gid=4000,vers=3.1.1,cifsacl,modefromsid,actimeo=0,closetimeo=0,nosharesock || echo FAIL ms
 mkdir $M/t/s; b=0; n=0

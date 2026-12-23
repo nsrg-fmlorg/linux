@@ -3,7 +3,7 @@ on:
   push:
     branches: [cifs-chmod-ci]
 concurrency:
-  group: cifs-chmod-2
+  group: cifs-chmod-${{ github.sha }}
   cancel-in-progress: true
 jobs:
   cifs:

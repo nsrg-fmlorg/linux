@@ -1,6 +1,6 @@
-From e73ea1a7d989e06308e226d3e1c74dd648b4f48c Mon Sep 17 00:00:00 2001
+From ba4c1ef46fd90c843c1e6f476b7b40994fe42aea Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
-Date: Thu, 24 Dec 2026 01:36:57 +0900
+Date: Thu, 24 Dec 2026 01:43:14 +0900
 Subject: [PATCH 1/2] smb: client: use the rights that the mode means in chmod
  with cifsacl
 
@@ -34,7 +34,7 @@ Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
  1 file changed, 64 insertions(+), 31 deletions(-)
 
 diff --git a/fs/smb/client/cifsacl.c b/fs/smb/client/cifsacl.c
-index d0f6a55..2d390f2 100644
+index d0f6a55..e8694b1 100644
 --- a/fs/smb/client/cifsacl.c
 +++ b/fs/smb/client/cifsacl.c
 @@ -776,27 +776,47 @@ static __u16 cifs_copy_ace(struct smb_ace *dst, struct smb_ace *src, struct smb_
@@ -135,7 +135,7 @@ index d0f6a55..2d390f2 100644
  
 -	/* Group DENY ACE does not conflict with owner ALLOW ACE. Keep in preferred order*/
 -	if (deny_group_mode && !(deny_group_mode & (user_mode >> 3))) {
-+	/* This DENY ACE takes nothing from the owner. Keep in preferred order */
++	/* This takes nothing from the owner. Keep in preferred order */
 +	if (deny_group_access && !(deny_group_access & user_access)) {
  		pnntace = (struct smb_ace *) (nacl_base + nsize);
 -		nsize += fill_ace_for_sid(pnntace, pgrpsid, deny_group_mode,
