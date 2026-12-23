@@ -52,8 +52,6 @@ def hdrdiff(sent, got):
 def ovs_up():
     if sh("which ovs-vswitchd ovsdb-server ovs-vsctl")[0]:
         return "no Open vSwitch programs"
-    if not os.path.exists("/sys/module/openvswitch"):
-        return "no openvswitch in this kernel"
     os.makedirs(D, exist_ok=True)
     for k in ("OVS_RUNDIR", "OVS_LOGDIR", "OVS_DBDIR", "OVS_SYSCONFDIR"):
         os.environ[k] = D
