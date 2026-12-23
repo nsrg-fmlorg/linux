@@ -456,6 +456,8 @@ def u1(res, secs=10):
     rounds, failed, types, joined = 0, 0, set(), 0
     t0 = time.time()
     while time.time() - t0 < secs:
+        # ether_setup() on the way back sets the MTU to 1500 again.
+        sh("ip link set b0 mtu 65535 up")
         rc, o = sh("ip link set g0 master b0")
         failed += 1 if rc else 0
         types.add(open("/sys/class/net/b0/type").read().strip())
