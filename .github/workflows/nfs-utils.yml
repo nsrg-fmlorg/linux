@@ -24,6 +24,7 @@ jobs:
           cd "$RUNNER_TEMP/u"; git log -1 --oneline
           ./autogen.sh > /dev/null 2>&1
           ./configure --disable-gss --disable-nfsdctl --disable-ldap > c.log 2>&1 || { tail -30 c.log; exit 1; }
+          make -s -C support/nfs libnfsconf.la > /dev/null 2>&1
           t() {
             make -s -C support/nfsidmap CFLAGS="-O2 -Wall -Wextra -Wconversion" > "$1.log" 2>&1 || { tail -30 "$1.log"; exit 1; }
             gcc -Isupport/nfsidmap -o "id-$1" $C/id.c -Lsupport/nfsidmap/.libs -lnfsidmap
