@@ -35,6 +35,9 @@
 #ifndef LINUX_NFS4_ACL_H
 #define LINUX_NFS4_ACL_H
 
+#include <linux/fs.h>
+#include <linux/nfs4_acl.h>
+
 struct nfs4_acl;
 struct svc_fh;
 struct svc_rqst;
@@ -47,8 +50,25 @@ __be32 nfs4_acl_write_who(struct xdr_stream *xdr, int who);
 
 int nfsd4_get_nfs4_acl(struct svc_rqst *rqstp, struct dentry *dentry,
 		struct nfs4_acl **acl);
-__be32 nfsd4_acl_to_attr(enum nfs_ftype4 type, struct nfs4_acl *acl,
+int nfsd4_get_passthrough_acl(struct dentry *dentry, enum nfs4_acl_type type,
+			      struct nfs4_acl **acl);
+void nfsd4_set_passthrough_acls(struct dentry *dentry, struct nfsd_attrs *attr);
+__be32 nfsd4_acl_to_attr(struct svc_rqst *rqstp, struct inode *inode,
+			 enum nfs_ftype4 type, struct nfs4_acl *acl,
 			 struct nfsd_attrs *attr);
+
+/* A filesystem that has NFSv4 ACLs of its own: they are passed on as they are. */
+static inline bool nfsd4_acl_passthrough(const struct inode *inode,
+					 enum nfs4_acl_type type)
+{
+	return sb_has_nfs4_acl(inode->i_sb, type);
+}
+
+static inline bool nfsd4_acl_supported(const struct inode *inode)
+{
+	return IS_POSIXACL(inode) || nfsd4_acl_passthrough(inode, NFS4ACL_ACL);
+}
+
 void sort_pacl_range(struct posix_acl *pacl, int start, int end);
 
 #endif /* LINUX_NFS4_ACL_H */

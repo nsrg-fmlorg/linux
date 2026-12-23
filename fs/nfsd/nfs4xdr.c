@@ -294,7 +294,7 @@ nfsd4_decode_bitmap4(struct nfsd4_compoundargs *argp, u32 *bmval, u32 bmlen)
 static __be32
 nfsd4_decode_nfsace4(struct nfsd4_compoundargs *argp, struct nfs4_ace *ace)
 {
-	__be32 *p, status;
+	__be32 *p;
 	u32 length;
 
 	if (xdr_stream_decode_u32(argp->xdr, &ace->type) < 0)
@@ -310,16 +310,21 @@ nfsd4_decode_nfsace4(struct nfsd4_compoundargs *argp, struct nfs4_ace *ace)
 	if (!p)
 		return nfserr_bad_xdr;
 	ace->whotype = nfs4_acl_get_whotype((char *)p, length);
-	if (ace->whotype != NFS4_ACL_WHO_NAMED)
-		status = nfs_ok;
-	else if (ace->flag & NFS4_ACE_IDENTIFIER_GROUP)
-		status = nfsd_map_name_to_gid(argp->rqstp,
-				(char *)p, length, &ace->who_gid);
-	else
-		status = nfsd_map_name_to_uid(argp->rqstp,
-				(char *)p, length, &ace->who_uid);
-
-	return status;
+	if (ace->whotype != NFS4_ACL_WHO_NAMED) {
+		/* RFC 8881 6.2.1.5: not a group, whatever the flag says. */
+		ace->flag &= ~NFS4_ACE_IDENTIFIER_GROUP;
+		return nfs_ok;
+	}
+	/*
+	 * What to do with a name that has no local id depends on the
+	 * filesystem, which is not known yet.  See nfsd4_acl_map_names().
+	 */
+	ace->who_str = svcxdr_savemem(argp, p, length);
+	if (!ace->who_str)
+		return nfserr_jukebox;
+	ace->whotype = NFS4_ACL_WHO_STRING;
+	ace->who_strlen = length;
+	return nfs_ok;
 }
 
 /* A counted array of nfsace4's */
@@ -3090,10 +3095,15 @@ static __be32 nfsd4_encode_nfsace4(struct xdr_stream *xdr, struct svc_rqst *rqst
 	if (status != nfs_ok)
 		return nfserr_resource;
 	/* access mask */
-	status = nfsd4_encode_acemask4(xdr, ace->access_mask & NFS4_ACE_MASK_ALL);
+	status = nfsd4_encode_acemask4(xdr, ace->access_mask &
+				       (NFS4_ACE_MASK_ALL |
+					NFS4_ACE_WRITE_RETENTION |
+					NFS4_ACE_WRITE_RETENTION_HOLD));
 	if (status != nfs_ok)
 		return nfserr_resource;
 	/* who */
+	if (ace->whotype == NFS4_ACL_WHO_STRING)
+		return nfsd4_encode_opaque(xdr, ace->who_str, ace->who_strlen);
 	if (ace->whotype != NFS4_ACL_WHO_NAMED)
 		return nfs4_acl_write_who(xdr, ace->whotype);
 	if (ace->flag & NFS4_ACE_IDENTIFIER_GROUP)
@@ -3343,7 +3353,7 @@ static __be32 nfsd4_encode_fattr4_supported_attrs(struct xdr_stream *xdr,
 	u32 supp[3];
 
 	memcpy(supp, nfsd_suppattrs[minorversion], sizeof(supp));
-	if (!IS_POSIXACL(d_inode(args->dentry)))
+	if (!nfsd4_acl_supported(d_inode(args->dentry)))
 		supp[0] &= ~FATTR4_WORD0_ACL;
 	if (!args->contextsupport)
 		supp[2] &= ~FATTR4_WORD2_SECURITY_LABEL;
@@ -3475,7 +3485,7 @@ static __be32 nfsd4_encode_fattr4_aclsupport(struct xdr_stream *xdr,
 {
 	u32 mask;
 
-	mask = 0;
+	mask = sb_nfs4_aclsupport(args->dentry->d_sb);
 	if (IS_POSIXACL(d_inode(args->dentry)))
 		mask = ACL4_SUPPORT_ALLOW_ACL | ACL4_SUPPORT_DENY_ACL;
 	return nfsd4_encode_uint32_t(xdr, mask);
@@ -3775,7 +3785,7 @@ static __be32 nfsd4_encode_fattr4_suppattr_exclcreat(struct xdr_stream *xdr,
 	u32 supp[3];
 
 	memcpy(supp, nfsd_suppattrs[resp->cstate.minorversion], sizeof(supp));
-	if (!IS_POSIXACL(d_inode(args->dentry)))
+	if (!nfsd4_acl_supported(d_inode(args->dentry)))
 		supp[0] &= ~FATTR4_WORD0_ACL;
 	if (!args->contextsupport)
 		supp[2] &= ~FATTR4_WORD2_SECURITY_LABEL;
@@ -3877,7 +3887,9 @@ static __be32 nfsd4_encode_fattr4_acl_trueform(struct xdr_stream *xdr,
 {
 	aclmodel4 trueform = ACL_MODEL_NONE;
 
-	if (IS_POSIXACL(d_inode(args->dentry)))
+	if (nfsd4_acl_passthrough(d_inode(args->dentry), NFS4ACL_ACL))
+		trueform = ACL_MODEL_NFS4;
+	else if (IS_POSIXACL(d_inode(args->dentry)))
 		trueform = ACL_MODEL_POSIX_DRAFT;
 	if (!xdrgen_encode_aclmodel4(xdr, trueform))
 		return nfserr_resource;
@@ -4308,7 +4320,7 @@ out:
 	if (args.context.context)
 		security_release_secctx(&args.context);
 #endif /* CONFIG_NFSD_V4_SECURITY_LABEL */
-	kfree(args.acl);
+	kvfree(args.acl);
 	if (tempfh) {
 		fh_put(tempfh);
 		kfree(tempfh);

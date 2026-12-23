@@ -39,6 +39,7 @@
 #include <linux/posix_acl.h>
 
 #include "nfsfh.h"
+#include "idmap.h"
 #include "nfsd.h"
 #include "nfserr.h"
 #include "acl.h"
@@ -126,6 +127,54 @@ static short ace2type(struct nfs4_ace *);
 static void _posix_to_nfsv4_one(struct posix_acl *, struct nfs4_acl *,
 				unsigned int);
 
+/* RFC 8881 6.2.1.4.1: only a dacl or sacl may have the flag. */
+static void nfsd4_acl_clear_inherited(struct nfs4_acl *acl)
+{
+	u32 i;
+
+	for (i = 0; i < acl->naces; i++)
+		acl->aces[i].flag &= ~NFS4_ACE_INHERITED_ACE;
+}
+
+/**
+ * nfsd4_get_passthrough_acl - read an NFSv4 ACL of the filesystem
+ * @dentry: the object
+ * @type: acl, dacl or sacl
+ * @acl: set to the ACL, which the caller must kvfree(), on success only
+ *
+ * The filesystem decides whether the current user may read the ACL.
+ *
+ * Return: 0 or a negative errno.
+ */
+int nfsd4_get_passthrough_acl(struct dentry *dentry, enum nfs4_acl_type type,
+			      struct nfs4_acl **acl)
+{
+	struct nfs4_acl *ret;
+
+	ret = vfs_get_nfs4_acl(dentry, type);
+	if (IS_ERR(ret))
+		return PTR_ERR(ret);
+	if (type == NFS4ACL_ACL)
+		nfsd4_acl_clear_inherited(ret);
+	*acl = ret;
+	return 0;
+}
+
+/**
+ * nfsd4_set_passthrough_acls - set the NFSv4 ACLs of a request
+ * @dentry: the object, with its inode locked
+ * @attr: the attributes to set; the result of each goes to its error field
+ *
+ * The result is -EAGAIN while a delegation is recalled.
+ */
+void nfsd4_set_passthrough_acls(struct dentry *dentry, struct nfsd_attrs *attr)
+{
+	if (attr->na_acl)
+		attr->na_paclerr = vfs_set_nfs4_acl_locked(&nop_mnt_idmap, dentry,
+							   NFS4ACL_ACL,
+							   attr->na_acl);
+}
+
 int
 nfsd4_get_nfs4_acl(struct svc_rqst *rqstp, struct dentry *dentry,
 		struct nfs4_acl **acl)
@@ -135,6 +184,9 @@ nfsd4_get_nfs4_acl(struct svc_rqst *rqstp, struct dentry *dentry,
 	struct posix_acl *pacl = NULL, *dpacl = NULL;
 	unsigned int flags = 0;
 	int size = 0;
+
+	if (nfsd4_acl_passthrough(inode, NFS4ACL_ACL))
+		return nfsd4_get_passthrough_acl(dentry, NFS4ACL_ACL, acl);
 
 	pacl = get_inode_acl(inode, ACL_TYPE_ACCESS);
 	if (!pacl)
@@ -787,14 +839,92 @@ out_estate:
 	return ret;
 }
 
-__be32 nfsd4_acl_to_attr(enum nfs_ftype4 type, struct nfs4_acl *acl,
+static __be32 nfsd4_ace_map_name(struct svc_rqst *rqstp, struct nfs4_ace *ace)
+{
+	__be32 status;
+	kuid_t uid;
+	kgid_t gid;
+
+	if (ace->flag & NFS4_ACE_IDENTIFIER_GROUP) {
+		status = nfsd_map_name_to_gid(rqstp, ace->who_str,
+					      ace->who_strlen, &gid);
+		if (status)
+			return status;
+		ace->who_gid = gid;
+	} else {
+		status = nfsd_map_name_to_uid(rqstp, ace->who_str,
+					      ace->who_strlen, &uid);
+		if (status)
+			return status;
+		ace->who_uid = uid;
+	}
+	ace->whotype = NFS4_ACL_WHO_NAMED;
+	return nfs_ok;
+}
+
+/* RFC 8881 6.2.1.5: a special identifier has no domain after its "@". */
+static bool nfsd4_ace_is_special(const struct nfs4_ace *ace)
+{
+	return ace->who_str[ace->who_strlen - 1] == '@';
+}
+
+/* Each unknown name costs an upcall, and a client can send any number. */
+#define NFSD4_ACL_MAX_UNKNOWN	16
+
+/*
+ * Map the names in @acl to local ids.  A POSIX ACL cannot hold an unknown one,
+ * which ends the request.  An NFSv4 ACL can: with @passthrough it stays a
+ * string for the filesystem to judge, and so does a special identifier.  After
+ * NFSD4_ACL_MAX_UNKNOWN of them the rest are not looked up and stay strings
+ * too.  An empty name is refused wherever it is, since no one could read it
+ * back.
+ */
+static __be32 nfsd4_acl_map_names(struct svc_rqst *rqstp, struct nfs4_acl *acl,
+				  bool passthrough)
+{
+	struct nfs4_ace *ace;
+	u32 unknown = 0;
+	__be32 status;
+
+	for (ace = acl->aces; ace < acl->aces + acl->naces; ace++) {
+		if (ace->whotype != NFS4_ACL_WHO_STRING)
+			continue;
+		if (!ace->who_strlen)
+			return nfserr_inval;
+		if (passthrough && (unknown == NFSD4_ACL_MAX_UNKNOWN ||
+				    nfsd4_ace_is_special(ace)))
+			continue;
+		status = nfsd4_ace_map_name(rqstp, ace);
+		if (status == nfserr_badowner && passthrough)
+			unknown++;
+		else if (status)
+			return status;
+	}
+	return nfs_ok;
+}
+
+__be32 nfsd4_acl_to_attr(struct svc_rqst *rqstp, struct inode *inode,
+			 enum nfs_ftype4 type, struct nfs4_acl *acl,
 			 struct nfsd_attrs *attr)
 {
 	int host_error;
 	unsigned int flags = 0;
+	bool passthrough;
+	__be32 status;
 
 	if (!acl)
 		return nfs_ok;
+
+	passthrough = nfsd4_acl_passthrough(inode, NFS4ACL_ACL);
+	status = nfsd4_acl_map_names(rqstp, acl, passthrough);
+	if (status)
+		return status;
+
+	if (passthrough) {
+		nfsd4_acl_clear_inherited(acl);
+		attr->na_acl = acl;
+		return nfs_ok;
+	}
 
 	if (type == NF4DIR)
 		flags = NFS4_ACL_DIR;

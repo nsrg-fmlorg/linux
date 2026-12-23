@@ -102,6 +102,7 @@ struct nfsd_attrs {
 	struct xdr_netobj	*na_seclabel;	/* input */
 	struct posix_acl	*na_pacl;	/* input */
 	struct posix_acl	*na_dpacl;	/* input */
+	struct nfs4_acl		*na_acl;	/* input, not owned */
 
 	int			na_labelerr;	/* output */
 	int			na_dpaclerr;	/* output */
@@ -120,7 +121,7 @@ static inline bool nfsd_attrs_valid(struct nfsd_attrs *attrs)
 
 	return (iap->ia_valid || (attrs->na_seclabel &&
 		attrs->na_seclabel->len) ||
-		attrs->na_pacl || attrs->na_dpacl);
+		attrs->na_pacl || attrs->na_dpacl || attrs->na_acl);
 }
 
 struct nfsd_net;

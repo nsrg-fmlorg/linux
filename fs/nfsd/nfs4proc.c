@@ -145,7 +145,8 @@ check_attr_support(struct nfsd4_compound_state *cstate, u32 *bmval,
 
 	if (!nfsd_attrs_supported(cstate->minorversion, bmval))
 		return nfserr_attrnotsupp;
-	if ((bmval[0] & FATTR4_WORD0_ACL) && !IS_POSIXACL(d_inode(dentry)))
+	if ((bmval[0] & FATTR4_WORD0_ACL) &&
+	    !nfsd4_acl_supported(d_inode(dentry)))
 		return nfserr_attrnotsupp;
 	if ((bmval[2] & (FATTR4_WORD2_POSIX_DEFAULT_ACL |
 					FATTR4_WORD2_POSIX_ACCESS_ACL)) &&
@@ -402,8 +403,8 @@ nfsd4_create_file(struct svc_rqst *rqstp, struct svc_fh *fhp,
 			/* Cannot specify both NFSv4 and Posix ACLs */
 			return nfserr_inval;
 		}
-		status = nfsd4_acl_to_attr(NF4REG, open->op_acl,
-						   &attrs);
+		status = nfsd4_acl_to_attr(rqstp, d_inode(fhp->fh_dentry),
+					   NF4REG, open->op_acl, &attrs);
 		if (status)
 			return status;
 	} else {
@@ -990,8 +991,10 @@ nfsd4_create(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
 			status = nfserr_inval;
 			goto out_aftermask;
 		}
-		status = nfsd4_acl_to_attr(create->cr_type, create->cr_acl,
-								&attrs);
+		status = nfsd4_acl_to_attr(rqstp,
+					   d_inode(cstate->current_fh.fh_dentry),
+					   create->cr_type, create->cr_acl,
+					   &attrs);
 		if (status != nfs_ok)
 			goto out_aftermask;
 	}
@@ -1426,6 +1429,12 @@ nfsd4_deleg_set_times(struct svc_rqst *rqstp, struct svc_fh *fhp,
 	return nfserrno(host_err);
 }
 
+/* -EOVERFLOW: the filesystem cannot represent a user or group in the ACL. */
+static __be32 nfsd4_acl_errno(int error)
+{
+	return error == -EOVERFLOW ? nfserr_badowner : nfserrno(error);
+}
+
 static __be32
 nfsd4_setattr(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
 	      union nfsd4_op_u *u)
@@ -1514,7 +1523,8 @@ nfsd4_setattr(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
 		}
 
 		inode = cstate->current_fh.fh_dentry->d_inode;
-		status = nfsd4_acl_to_attr(S_ISDIR(inode->i_mode) ? NF4DIR : NF4REG,
+		status = nfsd4_acl_to_attr(rqstp, inode,
+					   S_ISDIR(inode->i_mode) ? NF4DIR : NF4REG,
 					   setattr->sa_acl, &attrs);
 		if (status)
 			goto out;
@@ -1527,7 +1537,7 @@ nfsd4_setattr(struct svc_rqst *rqstp, struct nfsd4_compound_state *cstate,
 		if (!status)
 			status = nfserrno(attrs.na_dpaclerr);
 		if (!status)
-			status = nfserrno(attrs.na_paclerr);
+			status = nfsd4_acl_errno(attrs.na_paclerr);
 		if (status)
 			goto out;
 		/*
