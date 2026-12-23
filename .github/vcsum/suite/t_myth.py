@@ -434,21 +434,25 @@ def f8(res, secs=15):
 def u1(res, secs=10):
     # The first slave changes the type of the bond and then fails to
     # attach: its MTU cannot be the bond's.  bond_enslave() sets the
-    # bond back to Ethernet at err_undo_flags.
+    # bond back to Ethernet at err_undo_flags.  ether_setup() there
+    # leaves the bond with a max_mtu of 1500, so that the join fails
+    # only once for a bond: a new bond each round.
     sh("ip link add g0 type gre remote 10.9.9.9 local 10.9.9.8; "
        "ip link add dm0 type dummy", check=True)
-    sh("ip link add b0 type bond mode active-backup miimon 0", check=True)
-    sh("ip link set b0 mtu 65535 up", check=True)
     stop = threading.Event()
     sent = [0]
 
     def blast():
-        s = T.psock("b0")
         p, d = T.frame(b"UNDOBOND")
         while not stop.is_set():
-            if T.ssend(s, d) is None:
-                sent[0] += 1
-        s.close()
+            try:
+                s = T.psock("b0")
+            except Exception:
+                continue
+            for _ in range(5000):
+                if T.ssend(s, d) is None:
+                    sent[0] += 1
+            s.close()
 
     th = [threading.Thread(target=blast, daemon=True) for _ in range(2)]
     for t in th:
@@ -456,31 +460,31 @@ def u1(res, secs=10):
     rounds, failed, types, joined = 0, 0, set(), 0
     t0 = time.time()
     while time.time() - t0 < secs:
-        # ether_setup() on the way back sets the MTU to 1500 again.
-        sh("ip link set b0 mtu 65535 up")
+        sh("ip link add b0 type bond mode active-backup miimon 0; "
+           "ip link set b0 mtu 65535 up", check=True)
+        time.sleep(0.05)
         rc, o = sh("ip link set g0 master b0")
         failed += 1 if rc else 0
         types.add(open("/sys/class/net/b0/type").read().strip())
         if not rc:
             sh("ip link set g0 nomaster")
         sh("ip link set b0 up")
-        if rounds % 8 == 7:
-            sh("ip link set b0 mtu 1500")
-            if not sh("ip link set dm0 master b0")[0]:
-                joined += 1
-            sh("ip link set b0 up")
-            time.sleep(0.05)
-            sh("ip link set dm0 nomaster; ip link set b0 mtu 65535 up")
+        if not sh("ip link set dm0 master b0")[0]:
+            joined += 1
+        sh("ip link set b0 up")
+        time.sleep(0.05)
+        sh("ip link del b0")
         rounds += 1
     stop.set()
     for t in th:
         t.join()
-    sh("ip link del b0; ip link del g0; ip link del dm0")
-    res.line(failed == rounds and types == {"1"} and joined > 0,
+    sh("ip link del g0; ip link del dm0")
+    res.line(failed == rounds and types == {"1"} and joined == rounds and
+             sent[0] > 0,
              "myth/u1/undo", "a gre device fails to join an empty bond after "
              "it changed the type of the bond, two senders on the bond, a "
-             "dummy joins in between", "every join of the gre device fails "
-             "and the bond is Ethernet again",
+             "dummy joins after it", "every join of the gre device fails, "
+             "the bond is Ethernet again and the dummy joins",
              "%d rounds, %d failed, types %s, the dummy joined %d times, "
              "%d sent" % (rounds, failed, sorted(types), joined, sent[0]))
 
