@@ -164,17 +164,13 @@ void nfs_fattr_map_and_free_names(struct nfs_server *server, struct nfs_fattr *f
 
 int nfs_map_string_to_numeric(const char *name, size_t namelen, __u32 *res)
 {
-	unsigned long val;
 	char buf[16];
 
 	if (memchr(name, '@', namelen) != NULL || namelen >= sizeof(buf))
 		return 0;
 	memcpy(buf, name, namelen);
 	buf[namelen] = '\0';
-	if (kstrtoul(buf, 0, &val) != 0)
-		return 0;
-	*res = val;
-	return 1;
+	return kstrtou32(buf, 0, res) == 0;
 }
 EXPORT_SYMBOL_GPL(nfs_map_string_to_numeric);
 
