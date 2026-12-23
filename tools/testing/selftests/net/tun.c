@@ -2,6 +2,7 @@
 
 #define _GNU_SOURCE
 
+#include <endian.h>
 #include <errno.h>
 #include <fcntl.h>
 #include <sched.h>
@@ -872,6 +873,7 @@ FIXTURE_SETUP(tun_vnet_udptnl)
 	int tunnel_type = variant->tunnel_type;
 	struct sockaddr_storage ssa, dsa;
 	void *sip, *dip, *smac, *dmac;
+	int le = 1;
 
 	if (unshare(CLONE_NEWNET))
 		SKIP(return, "Cannot create network namespace: %s",
@@ -884,6 +886,8 @@ FIXTURE_SETUP(tun_vnet_udptnl)
 	self->fd = tun_open(self->ifname, flags, TUN_VNET_TNL_SIZE, features,
 			    param_hwaddr_outer_src);
 	ASSERT_GE(self->fd, 0);
+	/* A header with the tunnel fields is a little-endian one. */
+	ASSERT_EQ(ioctl(self->fd, TUNSETVNETLE, &le), 0);
 
 	family = (tunnel_type & UDP_TUNNEL_OUTER_IPV4) ? AF_INET : AF_INET6;
 	prefix = (family == AF_INET) ? IPPREFIX_LEN : IP6PREFIX_LEN;
@@ -1107,7 +1111,7 @@ TEST_F(tun_vnet_udptnl, recv_gso_packet)
 	EXPECT_EQ(ret, variant->data_size);
 
 	if (!variant->no_gso) {
-		EXPECT_EQ(vh->gso_size, variant->gso_size);
+		EXPECT_EQ(le16toh(vh->gso_size), variant->gso_size);
 		gso_type |= (variant->tunnel_type & UDP_TUNNEL_OUTER_IPV4) ?
 				    (VIRTIO_NET_HDR_GSO_UDP_TUNNEL_IPV4) :
 				    (VIRTIO_NET_HDR_GSO_UDP_TUNNEL_IPV6);
