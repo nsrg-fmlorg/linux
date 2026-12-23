@@ -5,6 +5,16 @@
 set -u
 uname -r
 B=/run/rd
+(	# If it stops, say where.
+	sleep "${STUCK:-400}"
+	for p in /proc/[0-9]*; do
+		case "$(cat $p/comm 2>/dev/null)" in
+		nfsd|rpc.mountd|mount.nfs*|ls|umount*|exportfs|tcpdump|tshark)
+			echo "STUCK: $p $(cat $p/comm) $(awk '/^State/ { print $2 }' $p/status)"
+			cat $p/stack 2>/dev/null ;;
+		esac
+	done
+) &
 mkdir -p $B
 mount -t tmpfs t $B
 mkdir $B/child $B/parent $B/exp $B/cl
@@ -22,7 +32,9 @@ o=rw,insecure,no_subtree_check
 exportfs -i -o $o,no_root_squash,fsid=0 127.0.0.1:$B
 exportfs -i -o $o,no_root_squash,fsid=11 127.0.0.1:$B/child
 exportfs -i -o $o,no_root_squash,fsid=12 127.0.0.1:$B/parent
-rpc.mountd
+# The parent is an NFS mount from this same server.  mountd looks at it while it
+# answers nfsd, so that takes a second thread to answer the request that makes.
+rpc.mountd -t "${THREADS:-8}"
 echo 10 > /proc/fs/nfsd/nfsv4leasetime
 echo 10 > /proc/fs/nfsd/nfsv4gracetime
 rpc.nfsd 8
