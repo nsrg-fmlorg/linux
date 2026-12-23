@@ -27,7 +27,7 @@ jobs:
           [IO.File]::WriteAllText('C:\k\pw', $pw); $s = ConvertTo-SecureString $pw -AsPlainText -Force
           foreach ($u in 'own','gm','bob') { New-LocalUser $u -Password $s | Out-Null }
           New-LocalGroup smbg | Out-Null; Add-LocalGroupMember smbg own, gm
-          icacls C:\share /inheritance:r /grant "Everyone:F" "SYSTEM:(OI)(CI)F" "Administrators:(OI)(CI)F"
+          icacls C:\share /inheritance:r /grant "Everyone:F" "SYSTEM:(OI)(CI)F" "Administrators:(OI)(CI)F" "CREATOR OWNER:(OI)(CI)(IO)F"
           New-SmbShare -Name share -Path C:\share -FullAccess Everyone | Out-Null
           New-NetFirewallRule -DisplayName smb-wsl -Direction Inbound -Protocol TCP -LocalPort 445 -Action Allow | Out-Null
           [IO.File]::WriteAllText("$env:USERPROFILE\.wslconfig", "[wsl2]`nkernel=C:\\k\\bzImage`n")
