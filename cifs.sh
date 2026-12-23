@@ -51,7 +51,7 @@ for m in 0700 0755 0750 0775 0757 0777 0733 0711 0555 0577 1700 1755 1750 1775 1
 	chmod 0777 $M/t/r; echo a > $M/t/r/v; chmod 0600 $M/t/r/v; chmod $m $M/t/r
 	o=$((0$m)); [ $u = gm ] && c=$((o >> 3 & 2)) || c=$((o & 2)); [ $((o & 512)) != 0 ] && c=0
 	rm -f $B/w$u/t/r/v 2>/dev/null; n=$((n+1))
-	if [ -e $B/wown/t/r/v ]; then [ $c = 0 ] || { less=$((less+1)); echo "  $m $u cannot delete"; }
+	if [ -e $B/share/t/r/v ]; then [ $c = 0 ] || { less=$((less+1)); echo "  $m $u cannot delete"; }
 	else [ $c != 0 ] || { more=$((more+1)); echo "  $m $u deletes"; }; fi
 done; done
 echo "RESULT delete: $n tries, more than the mode $more, less $less"
@@ -70,7 +70,7 @@ cacl t/r -U own%pw --set "ACL:own:ALLOWED/0x0/0x001f01ff,ACL:S-1-1-0:ALLOWED/0x0
 echo "== an inherited ACE keeps its rights"
 for o in 0755 1755 1750; do
 	chmod 0777 $M/t/r; cacl t/r -U own%pw --add "ACL:gm:ALLOWED/0x13/0x001f01ff" >/dev/null; echo a > $M/t/r/v; chmod 0600 $M/t/r/v; chmod $o $M/t/r
-	rm -f $B/wgm/t/r/v 2>/dev/null; [ -e $B/wown/t/r/v ] && x=NO || x=yes; echo "RESULT inherited full control, $o: deletes: $x, reads back $(stat -c %a $M/t/r)"
+	rm -f $B/wgm/t/r/v 2>/dev/null; [ -e $B/share/t/r/v ] && x=NO || x=yes; echo "RESULT inherited full control, $o: deletes: $x, reads back $(stat -c %a $M/t/r)"
 done
 cacl t/r -U own%pw --numeric | grep ^ACL; rm -f $M/t/r/v
 echo "== Samba with its defaults, with and without acl_xattr"
@@ -87,8 +87,10 @@ done
 echo "== modefromsid"
 mkdir $B/ms; mount -t cifs $SH $B/ms -o username=own,password=pw,uid=3000,gid=4000,vers=3.1.1,cifsacl,modefromsid,actimeo=0,closetimeo=0,nosharesock || echo FAIL ms
 mkdir $M/t/s; b=0; n=0
+grep $B/ms /proc/mounts
+for o in 0750 1755; do chmod $o $B/ms/t/s; echo "-- chmod $o: rc $?, reads back $(stat -c %a $B/ms/t/s), cifsacl mount $(stat -c %a $M/t/s)"; cacl t/s -U own%pw --numeric | grep ^ACL; getcifsacl $B/ms/t/s | grep ACL; done
 for a in 0 1 2 3 4 5 6 7; do for x in 0 1 2 3 4 5 6 7; do for y in 0 1 2 3 4 5 6 7; do for z in 0 1 2 3 4 5 6 7; do
 	chmod $a$x$y$z $B/ms/t/s; n=$((n+1)); g=$(stat -c %a $B/ms/t/s); [ $((0$g)) = $((0$a$x$y$z)) ] || { b=$((b+1)); [ $b -gt 3 ] || echo "  $a$x$y$z reads back $g"; }
 done; done; done; done
 echo "RESULT modefromsid: $n modes, read back different $b"
-echo "RESULT splats: $(dmesg | grep -cE 'BUG|KASAN:|UBSAN:|WARNING:|refcount_t')"; dmesg | grep -E 'BUG|KASAN:|UBSAN:|WARNING:' | head
+echo "RESULT splats: $(dmesg | grep -v Speculative | grep -cE 'BUG|KASAN:|UBSAN:|WARNING:|refcount_t')"; dmesg | grep -v Speculative | grep -E 'BUG|KASAN:|UBSAN:|WARNING:' | head
