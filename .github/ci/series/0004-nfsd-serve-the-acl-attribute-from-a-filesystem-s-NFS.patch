@@ -1,47 +1,63 @@
-From 84ea1de7d901f2d47ed97b2dd4332e9bcb95b98a Mon Sep 17 00:00:00 2001
+From b5ec1aba3420b48c89b564981af5fe9434f3e3ef Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
-Date: Wed, 23 Dec 2026 00:55:11 +0900
-Subject: [PATCH 3/4] nfsd: pass the ACL attribute through on a re-export
+Date: Thu, 24 Dec 2026 00:27:01 +0900
+Subject: [PATCH 4/5] nfsd: serve the acl attribute from a filesystem's NFSv4
+ ACLs
 
 nfsd knows only POSIX ACLs, and an NFSv4 client mount has none.  On a
 re-export the acl attribute is therefore reported as unsupported, although
 both ends speak NFSv4 ACLs.
 
-Read and write the ACL on the server underneath without going through
-POSIX ACLs, pass on that server's aclsupport, and report ACL_MODEL_NFS4 as
-the true form.  The ACL is read as the user that its own export maps the
-client to, whichever operation asks.  A principal that the server
-underneath refuses is NFS4ERR_BADOWNER for the client too.
-ACE4_INHERITED_ACE is cleared both ways, as RFC 8881 6.2.1.4.1 requires of
-the acl attribute, so a client can write back what it read.
+Where the filesystem offers NFSv4 ACLs, read and write those without going
+through POSIX ACLs, pass on its aclsupport, and report ACL_MODEL_NFS4 as the
+true form.  The ACL is read as the user that its own export maps the client
+to, whichever operation asks.  A principal that the filesystem cannot
+represent is NFS4ERR_BADOWNER.  ACE4_INHERITED_ACE is cleared both ways, as
+RFC 8881 6.2.1.4.1 requires of the acl attribute, so a client can write
+back what it read.
 
 Every other filesystem keeps the conversion it has, but two things change
 in what they share.  The names in an ACL are now looked up when it is
 converted, not while it is decoded, because only then is it known whether
 the filesystem can keep a name that has no local id.  The lookups still
 end at the first unknown name with NFS4ERR_BADOWNER, but a request can now
-fail first for another reason, such as an unsupported attribute.  On a
-re-export they end there too, so that one ACL cannot cause an upcall for
+fail first for another reason, such as an unsupported attribute.  With
+NFSv4 ACLs they end there too, so that one ACL cannot cause an upcall for
 each unknown name in it, and the rest of the names go down as they came.
-And decoding drops ACE4_IDENTIFIER_GROUP from a special identifier, where
-RFC 8881 6.2.1.5 says to ignore it; the POSIX conversion already did.
+A special identifier such as SYSTEM@ (RFC 8881 6.2.1.5) names no account
+to look up: it is kept, and the next name is looked up.  And decoding drops
+ACE4_IDENTIFIER_GROUP from OWNER@, GROUP@ and EVERYONE@, where RFC 8881
+6.2.1.5 says to ignore it; the POSIX conversion already did.
 
 ACE4_WRITE_RETENTION and ACE4_WRITE_RETENTION_HOLD are no longer masked
 off when an ACL is sent: one made from a POSIX ACL never has them, and the
-server's can.
+filesystem's can.
 
 Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
 ---
- fs/nfsd/acl.h      |  28 ++++++++-
- fs/nfsd/nfs4acl.c  | 144 ++++++++++++++++++++++++++++++++++++++++++++-
+ fs/nfsd/Kconfig    |   1 +
+ fs/nfsd/acl.h      |  28 +++++++-
+ fs/nfsd/nfs4acl.c  | 157 ++++++++++++++++++++++++++++++++++++++++++++-
  fs/nfsd/nfs4proc.c |  16 +++--
- fs/nfsd/nfs4xdr.c  |  48 +++++++++------
+ fs/nfsd/nfs4xdr.c  |  48 ++++++++------
  fs/nfsd/vfs.c      |   5 +-
  fs/nfsd/vfs.h      |   3 +-
- 6 files changed, 212 insertions(+), 32 deletions(-)
+ 7 files changed, 226 insertions(+), 32 deletions(-)
 
+diff --git a/fs/nfsd/Kconfig b/fs/nfsd/Kconfig
+index 7e9ba3ecb..f4f6bc45c 100644
+--- a/fs/nfsd/Kconfig
++++ b/fs/nfsd/Kconfig
+@@ -77,6 +77,7 @@ config NFSD_V4
+ 	bool "NFS server support for NFS version 4"
+ 	depends on NFSD && PROC_FS
+ 	select FS_POSIX_ACL
++	select FS_NFS4_ACL if NFS_V4
+ 	select RPCSEC_GSS_KRB5
+ 	select GRACE_PERIOD
+ 	select NFS_V4_2_SSC_HELPER if NFS_V4_2
 diff --git a/fs/nfsd/acl.h b/fs/nfsd/acl.h
-index 2003523d0e65..20032cf07c06 100644
+index 2003523d0..97d2bf96b 100644
 --- a/fs/nfsd/acl.h
 +++ b/fs/nfsd/acl.h
 @@ -35,7 +35,11 @@
@@ -49,7 +65,7 @@ index 2003523d0e65..20032cf07c06 100644
  #define LINUX_NFS4_ACL_H
  
 +#include <linux/fs.h>
-+#include <linux/nfs_reexport.h>
++#include <linux/nfs4_acl.h>
 +
  struct nfs4_acl;
 +struct svc_export;
@@ -73,11 +89,11 @@ index 2003523d0e65..20032cf07c06 100644
 +			 enum nfs_ftype4 type, struct nfs4_acl *acl,
  			 struct nfsd_attrs *attr);
 +
-+/* A re-exported NFSv4 mount: its server's ACLs are passed through as they are. */
++/* A filesystem that has NFSv4 ACLs of its own: they are passed on as they are. */
 +static inline bool nfsd4_acl_passthrough(const struct inode *inode,
 +					 enum nfs4_acl_type type)
 +{
-+	return nfs_reexport_supports_acl(inode->i_sb, type);
++	return sb_has_nfs4_acl(inode->i_sb, type);
 +}
 +
 +static inline bool nfsd4_acl_supported(const struct inode *inode)
@@ -89,16 +105,10 @@ index 2003523d0e65..20032cf07c06 100644
  
  #endif /* LINUX_NFS4_ACL_H */
 diff --git a/fs/nfsd/nfs4acl.c b/fs/nfsd/nfs4acl.c
-index a0cf164109f1..a8d8e50124a8 100644
+index a0cf16410..55a8152eb 100644
 --- a/fs/nfsd/nfs4acl.c
 +++ b/fs/nfsd/nfs4acl.c
-@@ -34,12 +34,15 @@
-  *  SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
-  */
- 
-+#include <linux/filelock.h>
- #include <linux/fs.h>
- #include <linux/slab.h>
+@@ -39,7 +39,9 @@
  #include <linux/posix_acl.h>
  
  #include "nfsfh.h"
@@ -108,7 +118,7 @@ index a0cf164109f1..a8d8e50124a8 100644
  #include "nfserr.h"
  #include "acl.h"
  #include "vfs.h"
-@@ -126,9 +129,80 @@ static short ace2type(struct nfs4_ace *);
+@@ -126,9 +128,80 @@ static short ace2type(struct nfs4_ace *);
  static void _posix_to_nfsv4_one(struct posix_acl *, struct nfs4_acl *,
  				unsigned int);
  
@@ -122,15 +132,15 @@ index a0cf164109f1..a8d8e50124a8 100644
 +}
 +
 +/**
-+ * nfsd4_get_passthrough_acl - read an ACL from a re-exported mount
++ * nfsd4_get_passthrough_acl - read an NFSv4 ACL of the filesystem
 + * @rqstp: RPC execution context
 + * @exp: the export that @dentry is in
 + * @dentry: the object
 + * @type: acl, dacl or sacl
 + * @acl: set to the ACL, which the caller must kvfree(), on success only
 + *
-+ * The server underneath decides who may read the ACL, so ask as the user that
-+ * @exp maps the client to, whichever operation wants it.
++ * The filesystem decides who may read the ACL, so ask as the user that @exp
++ * maps the client to, whichever operation wants it.
 + *
 + * Return: 0 or a negative errno.
 + */
@@ -138,13 +148,18 @@ index a0cf164109f1..a8d8e50124a8 100644
 +			      struct dentry *dentry, enum nfs4_acl_type type,
 +			      struct nfs4_acl **acl)
 +{
-+	const struct cred *saved = get_current_cred();
++	const struct cred *saved;
 +	struct nfs4_acl *ret;
 +	int error;
 +
++	if (!nfsd4_acl_passthrough(d_inode(dentry), type))
++		return -EOPNOTSUPP;
++
++	saved = get_current_cred();
 +	error = nfsd_setuser(&rqstp->rq_cred, exp);
-+	ret = error ? ERR_PTR(error) : nfs_reexport_get_acl(dentry, type);
-+	put_cred(override_creds(saved));
++	ret = error ? ERR_PTR(error) : vfs_get_nfs4_acl(&nop_mnt_idmap, dentry,
++							type);
++	put_cred(revert_creds(saved));
 +	if (IS_ERR(ret))
 +		return PTR_ERR(ret);
 +	if (type == NFS4ACL_ACL)
@@ -153,24 +168,19 @@ index a0cf164109f1..a8d8e50124a8 100644
 +	return 0;
 +}
 +
-+/*
-+ * nfsd grants no delegation on a re-export, but an application on this host
-+ * can hold one (F_SETDELEG).
-+ */
++/* No errno says NFS4ERR_BADOWNER, so nfserrno() knows it under its own name. */
 +static int nfsd4_set_passthrough_acl(struct dentry *dentry,
 +				     enum nfs4_acl_type type,
-+				     const struct nfs4_acl *acl)
++				     struct nfs4_acl *acl)
 +{
 +	int error;
 +
-+	error = try_break_deleg(d_inode(dentry), 0, NULL);
-+	if (error)
-+		return error;
-+	return nfs_reexport_set_acl(dentry, type, acl);
++	error = vfs_set_nfs4_acl_locked(&nop_mnt_idmap, dentry, type, acl);
++	return error == -EOVERFLOW ? -NFS4ERR_BADOWNER : error;
 +}
 +
 +/**
-+ * nfsd4_set_passthrough_acls - set the ACLs of a request on a re-exported mount
++ * nfsd4_set_passthrough_acls - set the NFSv4 ACLs of a request
 + * @dentry: the object, with its inode locked
 + * @attr: the attributes to set; the result of each goes to its error field
 + *
@@ -191,7 +201,7 @@ index a0cf164109f1..a8d8e50124a8 100644
  {
  	struct inode *inode = d_inode(dentry);
  	int error = 0;
-@@ -136,6 +210,10 @@ nfsd4_get_nfs4_acl(struct svc_rqst *rqstp, struct dentry *dentry,
+@@ -136,6 +209,10 @@ nfsd4_get_nfs4_acl(struct svc_rqst *rqstp, struct dentry *dentry,
  	unsigned int flags = 0;
  	int size = 0;
  
@@ -202,7 +212,7 @@ index a0cf164109f1..a8d8e50124a8 100644
  	pacl = get_inode_acl(inode, ACL_TYPE_ACCESS);
  	if (!pacl)
  		pacl = posix_acl_from_mode(inode->i_mode, GFP_KERNEL);
-@@ -787,15 +865,75 @@ static int nfs4_acl_nfsv4_to_posix(struct nfs4_acl *acl,
+@@ -787,15 +864,89 @@ out_estate:
  	return ret;
  }
  
@@ -230,25 +240,38 @@ index a0cf164109f1..a8d8e50124a8 100644
 +	return nfs_ok;
 +}
 +
++/* RFC 8881 6.2.1.5: a special identifier has no domain after its "@". */
++static bool nfsd4_ace_is_special(const struct nfs4_ace *ace)
++{
++	return ace->who_str[ace->who_strlen - 1] == '@';
++}
++
 +/*
 + * Map the names in @acl to local ids.  Each unknown name costs an upcall, and
 + * a client can send any number of them, so the first one ends the mapping.  A
-+ * POSIX ACL cannot hold it.  A re-export can: with @passthrough it stays a
-+ * string, as do the names after it, for the server underneath to judge.
++ * POSIX ACL cannot hold it.  An NFSv4 ACL can: with @passthrough it stays a
++ * string, as do the names after it, for the filesystem to judge.  So
++ * does a special identifier, but that needs no lookup and ends nothing.  An
++ * empty name is refused wherever it is, since no one could read it back.
 + */
 +static __be32 nfsd4_acl_map_names(struct svc_rqst *rqstp, struct nfs4_acl *acl,
 +				  bool passthrough)
 +{
++	struct nfs4_ace *ace;
++	bool unknown = false;
 +	__be32 status;
-+	u32 i;
 +
-+	for (i = 0; i < acl->naces; i++) {
-+		if (acl->aces[i].whotype != NFS4_ACL_WHO_STRING)
++	for (ace = acl->aces; ace < acl->aces + acl->naces; ace++) {
++		if (ace->whotype != NFS4_ACL_WHO_STRING)
 +			continue;
-+		status = nfsd4_ace_map_name(rqstp, &acl->aces[i]);
++		if (!ace->who_strlen)
++			return nfserr_inval;
++		if (passthrough && (unknown || nfsd4_ace_is_special(ace)))
++			continue;
++		status = nfsd4_ace_map_name(rqstp, ace);
 +		if (status == nfserr_badowner && passthrough)
-+			return nfs_ok;
-+		if (status)
++			unknown = true;
++		else if (status)
 +			return status;
 +	}
 +	return nfs_ok;
@@ -258,14 +281,15 @@ index a0cf164109f1..a8d8e50124a8 100644
 +			 enum nfs_ftype4 type, struct nfs4_acl *acl,
  			 struct nfsd_attrs *attr)
  {
-+	bool passthrough = nfsd4_acl_passthrough(inode, NFS4ACL_ACL);
  	int host_error;
  	unsigned int flags = 0;
++	bool passthrough;
 +	__be32 status;
  
  	if (!acl)
  		return nfs_ok;
  
++	passthrough = nfsd4_acl_passthrough(inode, NFS4ACL_ACL);
 +	status = nfsd4_acl_map_names(rqstp, acl, passthrough);
 +	if (status)
 +		return status;
@@ -280,7 +304,7 @@ index a0cf164109f1..a8d8e50124a8 100644
  		flags = NFS4_ACL_DIR;
  
 diff --git a/fs/nfsd/nfs4proc.c b/fs/nfsd/nfs4proc.c
-index e396245b8fcc..2021a140cf9d 100644
+index 2c339098f..90d72f074 100644
 --- a/fs/nfsd/nfs4proc.c
 +++ b/fs/nfsd/nfs4proc.c
 @@ -145,7 +145,8 @@ check_attr_support(struct nfsd4_compound_state *cstate, u32 *bmval,
@@ -328,7 +352,7 @@ index e396245b8fcc..2021a140cf9d 100644
  		if (status)
  			goto out;
 diff --git a/fs/nfsd/nfs4xdr.c b/fs/nfsd/nfs4xdr.c
-index 32c477eb4f92..467e3bcbca56 100644
+index 32c477eb4..bf981d1c3 100644
 --- a/fs/nfsd/nfs4xdr.c
 +++ b/fs/nfsd/nfs4xdr.c
 @@ -294,7 +294,7 @@ nfsd4_decode_bitmap4(struct nfsd4_compoundargs *argp, u32 *bmval, u32 bmlen)
@@ -403,7 +427,7 @@ index 32c477eb4f92..467e3bcbca56 100644
  	u32 mask;
  
 -	mask = 0;
-+	mask = nfs_reexport_aclsupport(args->dentry->d_sb);
++	mask = sb_nfs4_aclsupport(args->dentry->d_sb);
  	if (IS_POSIXACL(d_inode(args->dentry)))
  		mask = ACL4_SUPPORT_ALLOW_ACL | ACL4_SUPPORT_DENY_ACL;
  	return nfsd4_encode_uint32_t(xdr, mask);
@@ -436,7 +460,7 @@ index 32c477eb4f92..467e3bcbca56 100644
  		if (err == -EOPNOTSUPP)
  			attrmask[0] &= ~FATTR4_WORD0_ACL;
  		else if (err == -EINVAL) {
-@@ -4308,7 +4320,7 @@ nfsd4_encode_fattr4(struct svc_rqst *rqstp, struct xdr_stream *xdr,
+@@ -4308,7 +4320,7 @@ out:
  	if (args.context.context)
  		security_release_secctx(&args.context);
  #endif /* CONFIG_NFSD_V4_SECURITY_LABEL */
@@ -446,7 +470,7 @@ index 32c477eb4f92..467e3bcbca56 100644
  		fh_put(tempfh);
  		kfree(tempfh);
 diff --git a/fs/nfsd/vfs.c b/fs/nfsd/vfs.c
-index 929f3c0ec4a0..cb420377073b 100644
+index 929f3c0ec..cb4203770 100644
 --- a/fs/nfsd/vfs.c
 +++ b/fs/nfsd/vfs.c
 @@ -35,11 +35,11 @@
@@ -470,7 +494,7 @@ index 929f3c0ec4a0..cb420377073b 100644
  	};
  	int	i;
  
-@@ -692,6 +693,8 @@ nfsd_setattr(struct svc_rqst *rqstp, struct svc_fh *fhp,
+@@ -692,6 +693,8 @@ retry:
  		else
  			attr->na_paclerr = -EINVAL;
  	}
@@ -480,7 +504,7 @@ index 929f3c0ec4a0..cb420377073b 100644
  	/*
  	 * RFC 1813 Section 3.3.2 does not mandate that an NFS server
 diff --git a/fs/nfsd/vfs.h b/fs/nfsd/vfs.h
-index 9054f002df35..a76aa5411a76 100644
+index 9054f002d..a76aa5411 100644
 --- a/fs/nfsd/vfs.h
 +++ b/fs/nfsd/vfs.h
 @@ -102,6 +102,7 @@ struct nfsd_attrs {

@@ -44,25 +44,26 @@ jobs:
       - name: Warnings before and after the series
         run: |
           T="$RUNNER_TEMP"
-          dirs="fs/nfs/ fs/nfsd/ fs/nfs_common/"
+          dirs="fs/nfs/ fs/nfsd/ fs/nfs_common/"; vfs=fs/super.o
           kdoc="fs/nfsd/acl.h fs/nfsd/nfs4acl.c fs/nfsd/nfs4proc.c fs/nfsd/nfs4xdr.c fs/nfsd/vfs.c fs/nfsd/vfs.h fs/nfs/nfs4proc.c fs/nfs/nfs4super.c include/linux/nfs4.h include/linux/nfs_xdr.h"
           run() {
             tag=$1
             for w in 1 2 3; do
-              find $dirs -name '*.o' -delete
-              make -k -j$(nproc) W=$w $dirs > "$T/$tag-W$w.log" 2>&1 || true
+              find $dirs -name '*.o' -delete; rm -f $vfs
+              make -k -j$(nproc) W=$w $dirs $vfs > "$T/$tag-W$w.log" 2>&1 || true
               ls fs/nfsd/nfs4xdr.o fs/nfs/nfs4proc.o > /dev/null || { tail -20 "$T/$tag-W$w.log"; exit 1; }
             done
-            find $dirs -name '*.o' -delete
-            make -k -j$(nproc) C=2 $dirs > "$T/$tag-sparse.log" 2>&1 || true
+            find $dirs -name '*.o' -delete; rm -f $vfs
+            make -k -j$(nproc) C=2 $dirs $vfs > "$T/$tag-sparse.log" 2>&1 || true
             ls fs/nfsd/nfs4xdr.o fs/nfs/nfs4proc.o > /dev/null || { tail -20 "$T/$tag-sparse.log"; exit 1; }
             scripts/kernel-doc -none -Wall $kdoc $2 > "$T/$tag-kdoc.log" 2>&1 || true
           }
           run base
           git -c user.name=ci -c user.email=ci@invalid am -q "$T"/gh/ci/series/*.patch
           make -s olddefconfig
-          run new "fs/nfs/nfs4acl.c fs/nfs_common/nfs_reexport.c include/linux/nfs_reexport.h"
-          ls fs/nfs/nfs4acl.o fs/nfs_common/nfs_reexport.o
+          vfs="$vfs fs/nfs4_acl.o"
+          run new "fs/nfs/nfs4acl.c fs/nfs4_acl.c include/linux/nfs4_acl.h"
+          ls fs/nfs/nfs4acl.o fs/nfs4_acl.o
           fail=0
           for k in W1 W2 W3 sparse kdoc; do
             # Line numbers move with the series; compare the rest.

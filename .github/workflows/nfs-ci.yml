@@ -16,14 +16,12 @@ jobs:
   test:
     runs-on: ubuntu-24.04
     timeout-minutes: 90
-    continue-on-error: ${{ matrix.series == 'before' }}
     strategy:
       fail-fast: false
       matrix:
         # base: the exports of other filesystems and pynfs, to compare with.
-        # v3: built in.  debug: modules, with KASAN and lockdep.
-        # before: the previous revision, where the review test has to fail.
-        series: [base, before, v3, debug]
+        # vfs: built in.  debug: modules, with KASAN and lockdep.
+        series: [base, vfs, debug]
     env:
       CCACHE_DIR: /home/runner/.cache/ccache
       CCACHE_MAXSIZE: 2G
@@ -41,7 +39,6 @@ jobs:
           git fetch -q --depth 1 origin $BASE
           git checkout -q $BASE
           S=series
-          [ ${{ matrix.series }} != before ] || S=series-before
           if [ ${{ matrix.series }} != base ]; then
             git -c user.name=ci -c user.email=ci@invalid am -q "$RUNNER_TEMP"/gh/ci/$S/*.patch "$RUNNER_TEMP"/gh/ci/ci-only/*.patch
           fi
@@ -83,7 +80,7 @@ jobs:
           for item in $(grep -v '^#' $cfg); do
             grep -qx "$item" .config || { echo "not set: $item"; missing=1; }
           done
-          grep -E 'CONFIG_(NFSD|NFS_V4|NFS_COMMON|NFS_V4_ACL_REEXPORT|NFS_V4_2_SSC_HELPER)=' .config
+          grep -E 'CONFIG_(NFSD|NFS_V4|NFS_COMMON|FS_NFS4_ACL|NFS_V4_2_SSC_HELPER)=' .config
           exit $missing
 
       - name: Build
@@ -100,8 +97,7 @@ jobs:
           C=.github/ci
           case ${{ matrix.series }} in
           base)  tests="$C/test-acl-localfs.sh $C/test-pynfs.sh $C/test-acl-review.sh" ;;
-          before) tests="$C/test-acl-review.sh" ;;
-          v3)    tests=$(ls $C/test-*.sh | grep -v module) ;;
+          vfs)   tests=$(ls $C/test-*.sh | grep -v module) ;;
           debug) tests=$(ls $C/test-*.sh | grep -v pynfs) ;;
           esac
           for t in $tests; do
@@ -136,19 +132,19 @@ jobs:
       - name: Exports of other filesystems, and pynfs, before and after
         run: |
           fail=0
-          for s in base v3 debug; do
+          for s in base vfs debug; do
             tr -d '\r' < logs-$s/test-acl-localfs.sh.log | grep '^LOCALFS:' > $s.lfs
             wc -l $s.lfs
           done
           [ -s base.lfs ] || fail=1
-          for s in v3 debug; do
+          for s in vfs debug; do
             diff base.lfs $s.lfs && echo "SAME: exports of ext4, xfs and tmpfs, base and $s" || fail=1
           done
-          for s in base v3; do
+          for s in base vfs; do
             tr -d '\r' < logs-$s/test-pynfs.sh.log | grep '^PYNFS.*: ' |
               grep -E 'FAILURE|WARNING|Of those|Failed|Passed|rc ' | sort > $s.pynfs
             cat $s.pynfs
           done
           [ -s base.pynfs ] || fail=1
-          diff base.pynfs v3.pynfs && echo "SAME: pynfs" || fail=1
+          diff base.pynfs vfs.pynfs && echo "SAME: pynfs" || fail=1
           exit $fail

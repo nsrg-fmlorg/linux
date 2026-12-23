@@ -1,22 +1,22 @@
-From fd1c39b99912428dd8ac63b85c031c4215e9b56a Mon Sep 17 00:00:00 2001
+From b8dfb673d815917697d0928478280d86646e3940 Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
-Date: Wed, 23 Dec 2026 00:55:22 +0900
-Subject: [PATCH 4/4] nfsd: serve dacl and sacl on a re-export
+Date: Thu, 24 Dec 2026 00:27:14 +0900
+Subject: [PATCH 5/5] nfsd: serve dacl and sacl from a filesystem's NFSv4 ACLs
 
 The dacl and sacl attributes of NFSv4.1 carry what acl cannot: the flags
 that automatic inheritance works with.  The NFSv4 client reads and writes
 them, but a client of a re-export is told that they do not exist.
 
-Pass them through where the server underneath has them, each on its own,
-since RFC 8881 6.4.3.2 allows a server to have one without the other.
-Every other filesystem still refuses them with NFS4ERR_ATTRNOTSUPP, but
-when the operation runs, no longer while it is decoded.
+Serve them where the filesystem has them, each on its own, since RFC 8881
+6.4.3.2 allows one without the other.  Every other filesystem still refuses
+them with NFS4ERR_ATTRNOTSUPP, but when the operation runs, no longer while
+it is decoded.
 
 What RFC 8881 has the server check is checked here: acl and either of the
 two may not be set in one request (6.4.1), each holds only its own ACE
 types (6.2.2, 6.2.3), and only three flags are defined (6.4.3.2).  The
-first two are NFS4ERR_ATTRNOTSUPP, and the client turns that error from
-the server underneath into -EIO.
+first two are NFS4ERR_ATTRNOTSUPP, and the NFSv4 client turns that error
+from its server into -EIO.
 
 Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
 ---
@@ -30,7 +30,7 @@ Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
  7 files changed, 222 insertions(+), 12 deletions(-)
 
 diff --git a/fs/nfsd/acl.h b/fs/nfsd/acl.h
-index 20032cf07c06..67ddd78544c7 100644
+index 97d2bf96b..c8f573aae 100644
 --- a/fs/nfsd/acl.h
 +++ b/fs/nfsd/acl.h
 @@ -58,6 +58,8 @@ void nfsd4_set_passthrough_acls(struct dentry *dentry, struct nfsd_attrs *attr);
@@ -40,10 +40,10 @@ index 20032cf07c06..67ddd78544c7 100644
 +__be32 nfsd4_acl41_to_attr(struct svc_rqst *rqstp, struct nfs4_acl *dacl,
 +			   struct nfs4_acl *sacl, struct nfsd_attrs *attr);
  
- /* A re-exported NFSv4 mount: its server's ACLs are passed through as they are. */
+ /* A filesystem that has NFSv4 ACLs of its own: they are passed on as they are. */
  static inline bool nfsd4_acl_passthrough(const struct inode *inode,
 diff --git a/fs/nfsd/attr4.h b/fs/nfsd/attr4.h
-index f942831bbdc7..4460ee8e3bdb 100644
+index f942831bb..4460ee8e3 100644
 --- a/fs/nfsd/attr4.h
 +++ b/fs/nfsd/attr4.h
 @@ -54,7 +54,8 @@
@@ -66,10 +66,10 @@ index f942831bbdc7..4460ee8e3bdb 100644
  #define MAYBE_FATTR4_WORD2_SECURITY_LABEL \
  	FATTR4_WORD2_SECURITY_LABEL
 diff --git a/fs/nfsd/nfs4acl.c b/fs/nfsd/nfs4acl.c
-index 21db680f46b0..ec46703b8bf6 100644
+index 55a8152eb..afdf952c3 100644
 --- a/fs/nfsd/nfs4acl.c
 +++ b/fs/nfsd/nfs4acl.c
-@@ -202,6 +202,12 @@ void nfsd4_set_passthrough_acls(struct dentry *dentry, struct nfsd_attrs *attr)
+@@ -197,6 +197,12 @@ void nfsd4_set_passthrough_acls(struct dentry *dentry, struct nfsd_attrs *attr)
  	if (attr->na_acl)
  		attr->na_paclerr = nfsd4_set_passthrough_acl(dentry, NFS4ACL_ACL,
  							     attr->na_acl);
@@ -82,7 +82,7 @@ index 21db680f46b0..ec46703b8bf6 100644
  }
  
  int
-@@ -963,6 +969,64 @@ __be32 nfsd4_acl_to_attr(struct svc_rqst *rqstp, struct inode *inode,
+@@ -958,6 +964,64 @@ __be32 nfsd4_acl_to_attr(struct svc_rqst *rqstp, struct inode *inode,
  		return nfserrno(host_error);
  }
  
@@ -148,7 +148,7 @@ index 21db680f46b0..ec46703b8bf6 100644
  ace2type(struct nfs4_ace *ace)
  {
 diff --git a/fs/nfsd/nfs4proc.c b/fs/nfsd/nfs4proc.c
-index 2021a140cf9d..515a21faacbb 100644
+index 90d72f074..0910992d3 100644
 --- a/fs/nfsd/nfs4proc.c
 +++ b/fs/nfsd/nfs4proc.c
 @@ -148,6 +148,16 @@ check_attr_support(struct nfsd4_compound_state *cstate, u32 *bmval,
@@ -236,7 +236,7 @@ index 2021a140cf9d..515a21faacbb 100644
  		if (status)
  			goto out;
  		/*
-@@ -3824,6 +3860,8 @@ static u32 nfsd4_getattr_rsize(const struct svc_rqst *rqstp,
+@@ -3829,6 +3865,8 @@ static u32 nfsd4_getattr_rsize(const struct svc_rqst *rqstp,
  
  	if (bmap0 & FATTR4_WORD0_ACL)
  		return nfsd4_max_payload(rqstp);
@@ -246,7 +246,7 @@ index 2021a140cf9d..515a21faacbb 100644
  		return nfsd4_max_payload(rqstp);
  
 diff --git a/fs/nfsd/nfs4xdr.c b/fs/nfsd/nfs4xdr.c
-index 467e3bcbca56..e6b1a7c819e2 100644
+index bf981d1c3..b6cffd16f 100644
 --- a/fs/nfsd/nfs4xdr.c
 +++ b/fs/nfsd/nfs4xdr.c
 @@ -367,6 +367,21 @@ nfsd4_decode_acl(struct nfsd4_compoundargs *argp, struct nfs4_acl **acl)
@@ -472,7 +472,7 @@ index 467e3bcbca56..e6b1a7c819e2 100644
  	args.contextsupport = false;
  
  #ifdef CONFIG_NFSD_V4_SECURITY_LABEL
-@@ -4321,6 +4413,8 @@ nfsd4_encode_fattr4(struct svc_rqst *rqstp, struct xdr_stream *xdr,
+@@ -4321,6 +4413,8 @@ out:
  		security_release_secctx(&args.context);
  #endif /* CONFIG_NFSD_V4_SECURITY_LABEL */
  	kvfree(args.acl);
@@ -482,7 +482,7 @@ index 467e3bcbca56..e6b1a7c819e2 100644
  		fh_put(tempfh);
  		kfree(tempfh);
 diff --git a/fs/nfsd/vfs.h b/fs/nfsd/vfs.h
-index a76aa5411a76..e367806d0946 100644
+index a76aa5411..e367806d0 100644
 --- a/fs/nfsd/vfs.h
 +++ b/fs/nfsd/vfs.h
 @@ -103,10 +103,14 @@ struct nfsd_attrs {
@@ -511,7 +511,7 @@ index a76aa5411a76..e367806d0946 100644
  
  struct nfsd_net;
 diff --git a/fs/nfsd/xdr4.h b/fs/nfsd/xdr4.h
-index ecd65f7639ee..53b803f64b5f 100644
+index ecd65f763..53b803f64 100644
 --- a/fs/nfsd/xdr4.h
 +++ b/fs/nfsd/xdr4.h
 @@ -119,6 +119,8 @@ struct nfsd4_create {

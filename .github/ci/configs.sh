@@ -34,7 +34,7 @@ CONFIG_NFSD_V4=y
 K
 	[ -z "$o" ] || echo "$o" >> "$RUNNER_TEMP/frag"
 	KCONFIG_ALLCONFIG="$RUNNER_TEMP/frag" make -s CC='ccache gcc' allnoconfig
-	got=$(grep -E '^CONFIG_(NFSD|NFSD_V4|NFS_FS|NFS_V4|NFS_V4_ACL_REEXPORT)=' .config | sed 's/CONFIG_//' | tr '\n' ' ')
+	got=$(grep -E '^CONFIG_(NFSD|NFSD_V4|NFS_FS|NFS_V4|FS_NFS4_ACL)=' .config | sed 's/CONFIG_//' | tr '\n' ' ')
 	# What was asked for, or the build says nothing.
 	for w in NFSD=$d NFS_V4=$f; do
 		case $w in

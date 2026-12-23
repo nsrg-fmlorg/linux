@@ -1,0 +1,158 @@
+From 2eb2239dee87c31fcd1ffe267c2569ddbd65608c Mon Sep 17 00:00:00 2001
+From: Showta Ishizaki <zakinko@snowrabbit.org>
+Date: Thu, 24 Dec 2026 00:23:55 +0900
+Subject: [PATCH 1/5] nfs4: move struct nfs4_acl to a header of its own
+
+The VFS and the NFSv4 client are about to use struct nfs4_acl, which so
+far is nfsd's.  Give it a header that does not bring in the protocol, and
+move enum nfs4_acl_type there from the client's.
+
+Add what an ACL needs to pass between a filesystem and nfsd unchanged.  A
+principal that has no local id is kept as the string it came as, because
+mapping it to nobody would change what the ACL says.  The flag word is the
+one that a dacl or sacl has in front of its ACEs.
+
+struct nfs4_ace grows by this, so nfsd4_decode_acl() now also limits the
+count by what kmalloc() can give.
+
+Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
+---
+ fs/nfsd/nfs4xdr.c        |  7 ++++++
+ include/linux/nfs4.h     | 24 +-------------------
+ include/linux/nfs4_acl.h | 49 ++++++++++++++++++++++++++++++++++++++++
+ include/linux/nfs_xdr.h  |  7 ------
+ 4 files changed, 57 insertions(+), 30 deletions(-)
+ create mode 100644 include/linux/nfs4_acl.h
+
+diff --git a/fs/nfsd/nfs4xdr.c b/fs/nfsd/nfs4xdr.c
+index 86fee595f..32c477eb4 100644
+--- a/fs/nfsd/nfs4xdr.c
++++ b/fs/nfsd/nfs4xdr.c
+@@ -340,6 +340,13 @@ nfsd4_decode_acl(struct nfsd4_compoundargs *argp, struct nfs4_acl **acl)
+ 		 * going on:
+ 		 */
+ 		return nfserr_fbig;
++	/*
++	 * An ACE takes more room decoded than on the wire, so a count that
++	 * fits the request can still ask kmalloc() for too much.
++	 */
++	if (count > (KMALLOC_MAX_SIZE - sizeof(struct svcxdr_tmpbuf) -
++		     sizeof(struct nfs4_acl)) / sizeof(struct nfs4_ace))
++		return nfserr_fbig;
+ 
+ 	*acl = svcxdr_tmpalloc(argp, nfs4_acl_bytes(count));
+ 	if (*acl == NULL)
+diff --git a/include/linux/nfs4.h b/include/linux/nfs4.h
+index 41b7cdcc6..d01e769b6 100644
+--- a/include/linux/nfs4.h
++++ b/include/linux/nfs4.h
+@@ -16,32 +16,10 @@
+ #include <linux/list.h>
+ #include <linux/uidgid.h>
+ #include <uapi/linux/nfs4.h>
++#include <linux/nfs4_acl.h>
+ #include <linux/sunrpc/msg_prot.h>
+ #include <linux/sunrpc/xdrgen/nfs4_1.h>
+ 
+-enum nfs4_acl_whotype {
+-	NFS4_ACL_WHO_NAMED = 0,
+-	NFS4_ACL_WHO_OWNER,
+-	NFS4_ACL_WHO_GROUP,
+-	NFS4_ACL_WHO_EVERYONE,
+-};
+-
+-struct nfs4_ace {
+-	uint32_t	type;
+-	uint32_t	flag;
+-	uint32_t	access_mask;
+-	int		whotype;
+-	union {
+-		kuid_t	who_uid;
+-		kgid_t	who_gid;
+-	};
+-};
+-
+-struct nfs4_acl {
+-	uint32_t	naces;
+-	struct nfs4_ace	aces[];
+-};
+-
+ #define NFS4_MAXLABELLEN	2048
+ 
+ struct nfs4_label {
+diff --git a/include/linux/nfs4_acl.h b/include/linux/nfs4_acl.h
+new file mode 100644
+index 000000000..bde7698e4
+--- /dev/null
++++ b/include/linux/nfs4_acl.h
+@@ -0,0 +1,49 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * NFSv4 ACLs (RFC 8881 section 6) in memory, and how a filesystem that has
++ * them offers them to the rest of the kernel.
++ */
++#ifndef _LINUX_NFS4_ACL_H
++#define _LINUX_NFS4_ACL_H
++
++#include <linux/types.h>
++#include <linux/uidgid.h>
++#include <uapi/linux/nfs4.h>
++
++enum nfs4_acl_whotype {
++	NFS4_ACL_WHO_NAMED = 0,
++	NFS4_ACL_WHO_OWNER,
++	NFS4_ACL_WHO_GROUP,
++	NFS4_ACL_WHO_EVERYONE,
++	NFS4_ACL_WHO_STRING,	/* a name with no local id */
++};
++
++enum nfs4_acl_type {
++	NFS4ACL_NONE = 0,
++	NFS4ACL_ACL,
++	NFS4ACL_DACL,
++	NFS4ACL_SACL,
++};
++
++struct nfs4_ace {
++	u32		type;
++	u32		flag;
++	u32		access_mask;
++	int		whotype;
++	union {
++		kuid_t	who_uid;
++		kgid_t	who_gid;
++		struct {
++			const char	*who_str;
++			u32		who_strlen;
++		};
++	};
++};
++
++struct nfs4_acl {
++	u32		flag;		/* dacl and sacl only */
++	u32		naces;
++	struct nfs4_ace	aces[];
++};
++
++#endif /* _LINUX_NFS4_ACL_H */
+diff --git a/include/linux/nfs_xdr.h b/include/linux/nfs_xdr.h
+index c0e29b4df..163f0d36c 100644
+--- a/include/linux/nfs_xdr.h
++++ b/include/linux/nfs_xdr.h
+@@ -835,13 +835,6 @@ struct nfs_setattrargs {
+ 	const struct nfs4_label		*label;
+ };
+ 
+-enum nfs4_acl_type {
+-	NFS4ACL_NONE = 0,
+-	NFS4ACL_ACL,
+-	NFS4ACL_DACL,
+-	NFS4ACL_SACL,
+-};
+-
+ struct nfs_setaclargs {
+ 	struct nfs4_sequence_args	seq_args;
+ 	struct nfs_fh *			fh;
+-- 
+2.54.0 (Apple Git-157)
+

@@ -1,35 +1,29 @@
-From b45dfd7c597baa190aae8aff87dfe04d1f148f44 Mon Sep 17 00:00:00 2001
+From e30e72a9b4d4325c6e6d305972c8b82c15ba6ac2 Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
-Date: Wed, 23 Dec 2026 01:06:42 +0900
+Date: Thu, 24 Dec 2026 00:33:38 +0900
 Subject: [PATCH] ci only: NFSv4 ACLs on tmpfs
 
 ---
- fs/nfs_common/nfs_reexport.c | 96 ++++++++++++++++++++++++++++++++++--
- fs/nfsd/nfs4xdr.c            | 31 ++++++++++++
- mm/shmem.c                   | 10 +++-
- 3 files changed, 133 insertions(+), 4 deletions(-)
+ fs/nfs4_acl.c     | 81 +++++++++++++++++++++++++++++++++++++++++++++++
+ fs/nfsd/nfs4xdr.c | 31 ++++++++++++++++++
+ mm/shmem.c        | 12 ++++++-
+ 3 files changed, 123 insertions(+), 1 deletion(-)
 
-diff --git a/fs/nfs_common/nfs_reexport.c b/fs/nfs_common/nfs_reexport.c
-index 4b9d7a59b45a..ae2169dbdd70 100644
---- a/fs/nfs_common/nfs_reexport.c
-+++ b/fs/nfs_common/nfs_reexport.c
-@@ -14,6 +14,93 @@
- 
- static const struct nfs_reexport_ops __rcu *nfs_reexport_client_ops;
- 
+diff --git a/fs/nfs4_acl.c b/fs/nfs4_acl.c
+index 39433b4d5..e73928d29 100644
+--- a/fs/nfs4_acl.c
++++ b/fs/nfs4_acl.c
+@@ -155,3 +155,84 @@ int vfs_set_nfs4_acl_locked(const struct mnt_idmap *idmap,
+ 	return 0;
+ }
+ EXPORT_SYMBOL_GPL(vfs_set_nfs4_acl_locked);
++
 +/* CI only: a tmpfs that keeps NFSv4 ACLs, so that there is a server with them. */
 +#include <linux/cred.h>
 +#include <linux/iversion.h>
-+#include <linux/magic.h>
 +#include <linux/slab.h>
 +#include <linux/xarray.h>
-+#define CI_TMPFS_NFS4ACL	0x40000000	/* s_iflags, set in mm/shmem.c */
 +static DEFINE_XARRAY(ci_acls);
-+
-+static bool ci_is_tmpfs(const struct super_block *sb)
-+{
-+	return sb->s_magic == TMPFS_MAGIC && (sb->s_iflags & CI_TMPFS_NFS4ACL);
-+}
 +
 +static struct nfs4_acl *ci_acl_dup(const struct nfs4_acl *acl)
 +{
@@ -97,48 +91,15 @@ index 4b9d7a59b45a..ae2169dbdd70 100644
 +	return 0;
 +}
 +
-+static const struct nfs_reexport_ops ci_tmpfs_ops = {
-+	.supports_acl	= ci_supports_acl,
++extern const struct nfs4_acl_operations ci_tmpfs_acl_ops;
++const struct nfs4_acl_operations ci_tmpfs_acl_ops = {
++	.supports	= ci_supports_acl,
 +	.aclsupport	= ci_aclsupport,
 +	.get_acl	= ci_get_acl,
 +	.set_acl	= ci_set_acl,
 +};
-+
- /**
-  * nfs_reexport_register - install the NFSv4 client's operations
-  * @ops: the operations, valid until nfs_reexport_unregister() returns
-@@ -51,7 +138,8 @@ bool nfs_reexport_supports_acl(const struct super_block *sb,
- 	bool ret;
- 
- 	rcu_read_lock();
--	ops = rcu_dereference(nfs_reexport_client_ops);
-+	ops = ci_is_tmpfs(sb) ? &ci_tmpfs_ops :
-+		rcu_dereference(nfs_reexport_client_ops);
- 	ret = ops && ops->supports_acl(sb, type);
- 	rcu_read_unlock();
- 	return ret;
-@@ -71,7 +159,8 @@ u32 nfs_reexport_aclsupport(const struct super_block *sb)
- 	u32 ret = 0;
- 
- 	rcu_read_lock();
--	ops = rcu_dereference(nfs_reexport_client_ops);
-+	ops = ci_is_tmpfs(sb) ? &ci_tmpfs_ops :
-+		rcu_dereference(nfs_reexport_client_ops);
- 	if (ops && ops->supports_acl(sb, NFS4ACL_ACL))
- 		ret = ops->aclsupport(sb);
- 	rcu_read_unlock();
-@@ -89,7 +178,8 @@ nfs_reexport_get_ops(const struct super_block *sb, enum nfs4_acl_type type)
- 	const struct nfs_reexport_ops *ops;
- 
- 	rcu_read_lock();
--	ops = rcu_dereference(nfs_reexport_client_ops);
-+	ops = ci_is_tmpfs(sb) ? &ci_tmpfs_ops :
-+		rcu_dereference(nfs_reexport_client_ops);
- 	if (ops && (!ops->supports_acl(sb, type) ||
- 		    !try_module_get(ops->owner)))
- 		ops = NULL;
 diff --git a/fs/nfsd/nfs4xdr.c b/fs/nfsd/nfs4xdr.c
-index 2fd04aaf3e4b..3cc29a05c7f8 100644
+index b6cffd16f..c41a65100 100644
 --- a/fs/nfsd/nfs4xdr.c
 +++ b/fs/nfsd/nfs4xdr.c
 @@ -3537,6 +3537,35 @@ static __be32 nfsd4_encode_fattr4_aclsupport(struct xdr_stream *xdr,
@@ -187,27 +148,29 @@ index 2fd04aaf3e4b..3cc29a05c7f8 100644
  	if (!acl) {
  		if (xdr_stream_encode_u32(xdr, 0) != XDR_UNIT)
 diff --git a/mm/shmem.c b/mm/shmem.c
-index a5713109c843..b3008bc7cb7c 100644
+index a5713109c..184d4fc3b 100644
 --- a/mm/shmem.c
 +++ b/mm/shmem.c
-@@ -5239,6 +5239,11 @@ static const struct dentry_operations shmem_ci_dentry_ops = {
+@@ -5239,6 +5239,13 @@ static const struct dentry_operations shmem_ci_dentry_ops = {
  };
  #endif
  
-+/* CI only: see fs/nfs_common/nfs_reexport.c. */
++/* CI only: see fs/nfs4_acl.c. */
 +#include <linux/moduleparam.h>
++#include <linux/nfs4_acl.h>
++extern const struct nfs4_acl_operations ci_tmpfs_acl_ops;
 +static int shmem_nfs4acl;
 +core_param(shmem_nfs4acl, shmem_nfs4acl, int, 0644);
 +
  static int shmem_fill_super(struct super_block *sb, struct fs_context *fc)
  {
  #ifdef CONFIG_TRANSPARENT_HUGEPAGE
-@@ -5333,12 +5338,15 @@ static int shmem_fill_super(struct super_block *sb, struct fs_context *fc)
+@@ -5333,12 +5340,15 @@ static int shmem_fill_super(struct super_block *sb, struct fs_context *fc)
  	sb->s_blocksize_bits = PAGE_SHIFT;
  	sb->s_magic = TMPFS_MAGIC;
  	sb->s_op = &shmem_ops;
 +	if (shmem_nfs4acl)
-+		sb->s_iflags |= 0x40000000;
++		sb->s_nfs4_acl_op = &ci_tmpfs_acl_ops;
  	sb->s_time_gran = 1;
  #ifdef CONFIG_TMPFS_XATTR
  	sb->s_xattr = shmem_xattr_handlers;
