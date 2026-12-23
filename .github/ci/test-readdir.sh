@@ -17,11 +17,16 @@ B=/run/rd
 ) &
 mkdir -p $B
 mount -t tmpfs t $B
-mkdir $B/child $B/parent $B/exp $B/cl
-mount -t tmpfs c $B/child
-mount -t tmpfs p $B/parent
-mkdir $B/parent/m
-for f in a b y z; do : > $B/parent/$f; done
+mkdir $B/exp $B/cl
+# A server of its own underneath: mountd looks at the mounts it exports, so one
+# that is mounted from itself waits for its own answer.
+unshare -n -m sh "$(dirname "$0")/lower.sh" &
+low=$!
+sleep 2
+ip link add v0 type veth peer name v1 netns $low || echo "FAIL: veth"
+ip addr add 10.9.9.1/24 dev v0
+ip link set v0 up
+ip link set lo up
 mount -t tmpfs v /var/lib/nfs
 mkdir -p /var/lib/nfs/rpc_pipefs /var/lib/nfs/v4recovery /var/lib/nfs/sm
 touch /var/lib/nfs/etab /var/lib/nfs/rmtab
@@ -30,16 +35,13 @@ mount -t nfsd nfsd /proc/fs/nfsd
 rpcbind -w 2>/dev/null || true
 o=rw,insecure,no_subtree_check
 exportfs -i -o $o,no_root_squash,fsid=0 127.0.0.1:$B
-exportfs -i -o $o,no_root_squash,fsid=11 127.0.0.1:$B/child
-exportfs -i -o $o,no_root_squash,fsid=12 127.0.0.1:$B/parent
-# The parent is an NFS mount from this same server.  mountd looks at it while it
-# answers nfsd, so that takes a second thread to answer the request that makes.
-rpc.mountd -t "${THREADS:-8}"
+rpc.mountd
 echo 10 > /proc/fs/nfsd/nfsv4leasetime
 echo 10 > /proc/fs/nfsd/nfsv4gracetime
 rpc.nfsd 8
-mount -t nfs -o vers=3,nolock,noac,noacl 127.0.0.1:$B/parent $B/exp || { echo "FAIL: mount parent"; exit 1; }
-mount -t nfs -o vers=4.1,noac 127.0.0.1:/child $B/exp/m || { echo "FAIL: mount child"; exit 1; }
+sleep 15
+mount -t nfs -o vers=3,nolock,noac,noacl 10.9.9.2:/mnt/parent $B/exp || { echo "FAIL: mount parent"; exit 1; }
+mount -t nfs -o vers=4.1,noac 10.9.9.2:/child $B/exp/m || { echo "FAIL: mount child"; exit 1; }
 
 uids() {
 	tshark -r /run/p -Y "rpc.msgtyp==0 && $1" -T fields -e rpc.auth.uid 2>/dev/null | sort -u | tr '\n' ' '
@@ -53,7 +55,7 @@ run() {	# options of the parent and of the child, and the user of each
 	exportfs -f
 	mount -t nfs -o vers=4.2,noac 127.0.0.1:/exp $B/cl || { echo "FAIL: mount"; return; }
 	echo 3 > /proc/sys/vm/drop_caches
-	tcpdump -U -Z root -i lo -s 0 -w /run/p port 2049 2>/dev/null &
+	tcpdump -U -Z root -i any -s 0 -w /run/p port 2049 2>/dev/null &
 	t=$!
 	sleep 2
 	n=$(ls -f $B/cl | grep -vc '^\.')
@@ -81,3 +83,5 @@ echo "MEASURE: creds before $c0, after 3000 listings $c1"
 umount $B/cl
 exportfs -ua
 rpc.nfsd 0
+umount $B/exp/m $B/exp
+kill $low

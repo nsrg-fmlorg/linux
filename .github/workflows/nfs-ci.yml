@@ -94,12 +94,6 @@ jobs:
           L="$RUNNER_TEMP/logs"; mkdir -p "$L"
           C=.github/ci
           tests=$C/test-readdir.sh
-          # Where does it stop with one mountd thread?
-          if [ "${{ matrix.series }}" = base ]; then
-            timeout 200 vng --run . --user root --cpus 4 --memory 4G \
-              --exec "env THREADS=1 STUCK=90 sh $C/test-readdir.sh" > "$L/one-thread.txt" 2>&1 || true
-            cat "$L/one-thread.txt"
-          fi
           for t in $tests; do
             echo "::group::$t"
             timeout 900 vng --run . --user root --cpus 4 --memory 4G \
