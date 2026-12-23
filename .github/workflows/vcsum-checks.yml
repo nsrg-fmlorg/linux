@@ -65,7 +65,7 @@ jobs:
 
       - name: UML vector and NET_CSUM_REDO (Sashiko 14-10)
         run: |
-          git fetch -q --depth 1 origin virtio-csum-v14r3
+          git fetch -q --depth 1 origin virtio-csum-v15-v14r3
           for ref in FETCH_HEAD $HEAD_C; do
             git checkout -q $ref
             make -s O=${{ runner.temp }}/um ARCH=um defconfig > /dev/null
