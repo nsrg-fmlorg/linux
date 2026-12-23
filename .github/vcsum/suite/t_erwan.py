@@ -102,6 +102,40 @@ def flows():
     return " || ".join(l.strip()[:260] for l in ls[:4]) or "none"
 
 
+def control(res, ovs, ents, eg, eg_off, dst):
+    # No checksum request: what the path does with a frame nobody
+    # touches.  Without this nothing below can be told from a path
+    # that forwards nothing.
+    for ename, send, ecap in ents:
+        for frag in (True, False):
+            n = nid()
+            fs, (a, b) = frames(n, frag, dst)
+            key = b"%05d" % (n % 100000)
+            eg.drain()
+            errs = [send(vh(0, 0, 0, 0, 0, 0, 10) + f) or "ok" for f in fs]
+            out = eg.get(all_for=1.0, pred=lambda r: key in r["frame"])
+            egs = ["%d bytes, ip header %s" % (
+                len(r["frame"][eg_off:]),
+                hdrdiff(fs[0][14:34], r["frame"][eg_off:eg_off + 20]))
+                for r in out]
+            res.line(True, "erwan/control/%s/%s" % (
+                ename, "2 fragments" if frag else "not fragmented"),
+                "%s, no checksum request" % ename, "recorded",
+                "write %s | left: %s%s" % (
+                    ", ".join(errs), "; ".join(egs) or "nothing",
+                    " | flows: " + flows() if ovs else ""))
+    if ovs:
+        for c in ("ovs-appctl dpctl/show", "ovs-ofctl dump-flows br-int",
+                  "ovs-ofctl dump-flows br-tun", "ovs-appctl dpctl/dump-flows",
+                  "ovs-appctl upcall/show",
+                  "tail -n 25 %s/ovs-vswitchd.log" % D):
+            rc, o = sh(c)
+            print("#   $ %s (rc %d)" % (c, rc))
+            for l in o.splitlines()[:40]:
+                print("#     " + l[:300])
+        sys.stdout.flush()
+
+
 def cases(res, ovs, ents, eg, eg_off, dst):
     for ename, send, ecap in ents:
         for frag in (True, False):
@@ -112,7 +146,7 @@ def cases(res, ovs, ents, eg, eg_off, dst):
                 for rnd in ("first", "again"):
                     n = nid()
                     fs, (a, b) = frames(n, frag, dst)
-                    key = b"E%06d" % n
+                    key = b"%05d" % (n % 100000)
                     ecap.drain()
                     eg.drain()
                     errs = []
@@ -214,8 +248,10 @@ def main():
             return errname(e)
 
     cga, cgt, eg = Cap("ga"), Cap("gt"), Cap("ta", outgoing=True)
-    cases(res, ovs, (("packet socket on a veth", lambda d: T.ssend(s, d),
-                      cga), ("tap", tapw, cgt)), eg, eg_off, dst)
+    ents = (("packet socket on a veth", lambda d: T.ssend(s, d), cga),
+            ("tap", tapw, cgt))
+    control(res, ovs, ents, eg, eg_off, dst)
+    cases(res, ovs, ents, eg, eg_off, dst)
     s.close()
     os.close(fdt)
     if ovs:
