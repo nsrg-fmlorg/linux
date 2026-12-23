@@ -1,6 +1,6 @@
-From ba4c1ef46fd90c843c1e6f476b7b40994fe42aea Mon Sep 17 00:00:00 2001
+From 7aa271b947e9d18c015cc09ee667cf0ab5da70c0 Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
-Date: Thu, 24 Dec 2026 01:43:14 +0900
+Date: Thu, 24 Dec 2026 01:47:10 +0900
 Subject: [PATCH 1/2] smb: client: use the rights that the mode means in chmod
  with cifsacl
 

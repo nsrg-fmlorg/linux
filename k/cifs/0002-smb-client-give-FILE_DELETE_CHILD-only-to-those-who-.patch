@@ -1,6 +1,6 @@
-From 9cdb33cc49efbef4b0247e9e9d629f74d8f50d0e Mon Sep 17 00:00:00 2001
+From 1d70f3df66140868014dd0f21e036f0819708e5e Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
-Date: Thu, 24 Dec 2026 01:43:14 +0900
+Date: Thu, 24 Dec 2026 01:47:10 +0900
 Subject: [PATCH 2/2] smb: client: give FILE_DELETE_CHILD only to those who can
  write
 
@@ -10,25 +10,27 @@ everyone FILE_DELETE_CHILD, whatever the mode is. So in a directory with
 
 The right was given to all because parse_dacl() takes a DACL where only
 the owner has it for a sticky bit. Give it only along with w, and do not
-see a sticky bit if neither the group nor others can write. To keep the
-bit of a mode like 1755, add a DENY ACE for everyone that denies nothing.
-It changes no access, so the inherited ACEs work as before.
+see a sticky bit if neither the group nor others can write.
+
+The ACL for 1755 is now the same as for 0755. The sticky bit means
+nothing there, so drop it from the mode that chmod sets, as is done for
+other modes that do not fit into an ACL. An ACE just to remember the bit
+does not work with all servers.
 
 A directory where the server gives the owner full control and others only
-read no longer shows a sticky bit. Neither does one that got 1755 before
-this change, until the next chmod. In both cases only the owner has
-FILE_DELETE_CHILD. An older client shows a sticky bit on the new 0755.
+read no longer shows a sticky bit. An older client shows one on the new
+0755.
 
 A directory keeps the ACL that it has until the next chmod.
 
 Fixes: f2156d35c958 ("cifs: Enable sticky bit with cifsacl mount option.")
 Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
 ---
- fs/smb/client/cifsacl.c | 45 ++++++++++++++++++++++++++++++++---------
- 1 file changed, 36 insertions(+), 9 deletions(-)
+ fs/smb/client/cifsacl.c | 32 +++++++++++++++++++++++++-------
+ 1 file changed, 25 insertions(+), 7 deletions(-)
 
 diff --git a/fs/smb/client/cifsacl.c b/fs/smb/client/cifsacl.c
-index e8694b1..6f46a48 100644
+index e8694b1..e4184d8 100644
 --- a/fs/smb/client/cifsacl.c
 +++ b/fs/smb/client/cifsacl.c
 @@ -712,7 +712,10 @@ static void access_flags_to_mode(__le32 ace_flags, int type, umode_t *pmode,
@@ -65,16 +67,15 @@ index e8694b1..6f46a48 100644
  	       ~(allowed | SET_MINIMUM_RIGHTS);
  }
  
-@@ -977,6 +979,8 @@ static void parse_dacl(struct smb_acl *pdacl, char *end_of_acl,
+@@ -977,6 +979,7 @@ static void parse_dacl(struct smb_acl *pdacl, char *end_of_acl,
  	num_aces = le16_to_cpu(pdacl->num_aces);
  	if (num_aces > 0) {
  		umode_t denied_mode = 0;
 +		bool exact_mode = false;
-+		bool sticky_ace = false;
  
  		ppace = kmalloc_objs(struct smb_ace *, num_aces);
  		if (!ppace)
-@@ -1001,6 +1005,7 @@ static void parse_dacl(struct smb_acl *pdacl, char *end_of_acl,
+@@ -1001,6 +1004,7 @@ static void parse_dacl(struct smb_acl *pdacl, char *end_of_acl,
  				fattr->cf_mode &= ~07777;
  				fattr->cf_mode |=
  					le32_to_cpu(ppace[i]->sid.sub_auth[2]) & 07777;
@@ -82,32 +83,35 @@ index e8694b1..6f46a48 100644
  				break;
  			} else {
  				if (compare_sids(&(ppace[i]->sid), pownersid) == 0) {
-@@ -1022,6 +1027,9 @@ static void parse_dacl(struct smb_acl *pdacl, char *end_of_acl,
- 							&fattr->cf_mode,
- 							&denied_mode,
- 							ACL_EVERYONE_MASK);
-+					if (ppace[i]->type == ACCESS_DENIED &&
-+					    !ppace[i]->access_req)
-+						sticky_ace = true;
- 				}
- 			}
- 
-@@ -1035,6 +1043,14 @@ static void parse_dacl(struct smb_acl *pdacl, char *end_of_acl,
+@@ -1035,6 +1039,13 @@ static void parse_dacl(struct smb_acl *pdacl, char *end_of_acl,
  		}
  
  		kfree(ppace);
 +
 +		/*
 +		 * The group and others have no FILE_DELETE_CHILD if they cannot
-+		 * write. That alone does not make a sticky bit, but the empty
-+		 * DENY ACE from populate_new_aces() does.
++		 * write. That does not make a sticky bit.
 +		 */
-+		if (!exact_mode && !sticky_ace && !(fattr->cf_mode & 0022))
++		if (!exact_mode && !(fattr->cf_mode & 0022))
 +			fattr->cf_mode &= ~01000;
  	}
  
  	return;
-@@ -1191,9 +1207,20 @@ static void populate_new_aces(char *nacl_base,
+@@ -1180,6 +1191,13 @@ static void populate_new_aces(char *nacl_base,
+ 
+ 	*pnmode = user_mode | group_mode | other_mode | (nmode & ~0777);
+ 
++	/*
++	 * If only the owner can write, a sticky bit changes nothing, and the
++	 * ACL is the same with and without it.
++	 */
++	if (!((group_mode | other_mode) & 0022))
++		*pnmode &= ~01000;
++
+ 	/* This tells if we should allow delete child for group and everyone. */
+ 	if (nmode & 01000)
+ 		sticky_set = true;
+@@ -1191,9 +1209,9 @@ static void populate_new_aces(char *nacl_base,
  	group_access = class_access_flags(group_mode, 0070, !sticky_set);
  	other_access = class_access_flags(other_mode, 0007, !sticky_set);
  	deny_user_access = denied_access_flags(deny_user_mode, 0700,
@@ -116,38 +120,9 @@ index e8694b1..6f46a48 100644
  	deny_group_access = denied_access_flags(deny_group_mode, 0070,
 -						group_access);
 +						!sticky_set, group_access);
-+
-+	/*
-+	 * If others cannot write, they do not get FILE_DELETE_CHILD anyway.
-+	 * Tell that there is a sticky bit with a DENY ACE that denies nothing.
-+	 */
-+	if (sticky_set && !(other_mode & 0002)) {
-+		pnntace = (struct smb_ace *) (nacl_base + nsize);
-+		nsize += fill_ace_for_sid(pnntace, &sid_everyone, 0,
-+				ACCESS_DENIED);
-+		num_aces++;
-+	}
  
  	if (deny_user_access) {
  		pnntace = (struct smb_ace *) (nacl_base + nsize);
-@@ -1862,7 +1889,7 @@ id_mode_to_cifs_acl(struct inode *inode, const char *path, __u64 *pnmode,
- 	mode_from_sid = sbflags & CIFS_MOUNT_MODE_FROM_SID;
- 	id_from_sid = sbflags & CIFS_MOUNT_UID_FROM_ACL;
- 
--	/* Potentially, five new ACEs can be added to the ACL for U,G,O mapping */
-+	/* Up to six new ACEs can be added to the ACL for U,G,O mapping */
- 	if (pnmode && *pnmode != NO_CHANGE_64) { /* chmod */
- 		nsecdesclen = sizeof(struct smb_acl) +
- 			2 * sizeof(struct smb_sid);
-@@ -1872,7 +1899,7 @@ id_mode_to_cifs_acl(struct inode *inode, const char *path, __u64 *pnmode,
- 		else if (mode_from_sid)
- 			nsecdesclen += secdesclen + 2 * sizeof(struct smb_ace);
- 		else /* cifsacl */
--			nsecdesclen += secdesclen + 5 * sizeof(struct smb_ace);
-+			nsecdesclen += secdesclen + 6 * sizeof(struct smb_ace);
- 	} else { /* chown */
- 		/* When ownership changes, changes new owner sid length could be different */
- 		nsecdesclen = sizeof(struct smb_ntsd) + (sizeof(struct smb_sid) * 2);
 -- 
 2.54.0 (Apple Git-157)
 

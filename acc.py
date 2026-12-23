@@ -42,12 +42,15 @@ def has(c, name, bit, isdir):
 users = {u: conn(u) for u in ('own', 'gm', 'bob')}
 for name, isdir in (('t\\f', False), ('t\\d', True)):
     path = os.path.join(mnt, name.replace('\\', '/'))
-    wide, narrow, back, n, shown = {}, {}, 0, 0, 0
+    wide, narrow, back, n, lost = {}, {}, 0, 0, 0
     for mode in range(0, 0o2000, step):
         os.chmod(path, mode)
         got = os.stat(path).st_mode & 0o7777
         n += 1
-        if got != mode:
+        # a sticky bit where only the owner can write means nothing
+        same = got == mode or (got == mode & 0o777 and not mode & 0o022)
+        lost += got != mode and same
+        if not same:
             back += 1
             if back <= 5: print('  %s %04o reads back %04o' % (name, mode, got))
         for u, sh in (('own', 6), ('gm', 3), ('bob', 0)):
@@ -60,6 +63,6 @@ for name, isdir in (('t\\f', False), ('t\\d', True)):
                 d = wide if h else narrow
                 d.setdefault((u, NAME[b]), []).append(mode)
     what = 'dir ' if isdir else 'file'
-    print('RESULT %s: %d modes, read back different %d' % (what, n, back))
+    print('RESULT %s: %d modes, read back different %d, without a needless sticky bit %d' % (what, n, back, lost))
     for t, d in (('more', wide), ('less', narrow)):
         print('RESULT %s: %s than the mode: %s' % (what, t, ', '.join('%s %s in %d (%04o)' % (u, b, len(m), m[0]) for (u, b), m in sorted(d.items())) or 'none'))
