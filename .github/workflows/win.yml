@@ -24,7 +24,7 @@ jobs:
           for i in 1 2 3; do git fetch -q --depth 1 https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git $c && break
             git fetch -q --depth 1 https://github.com/torvalds/linux $c && break; sleep 10; done
           git checkout -q FETCH_HEAD
-          curl -sSf -o .config https://raw.githubusercontent.com/microsoft/WSL2-Linux-Kernel/linux-msft-wsl-6.18.y/Microsoft/config-wsl
+          curl -sSf -o .config https://raw.githubusercontent.com/microsoft/WSL2-Linux-Kernel/linux-msft-wsl-6.18.y/arch/x86/configs/config-wsl
           sed -i 's/=m$/=y/' .config
           for i in CIFS CIFS_XATTR; do scripts/config -e $i; done
           scripts/config -d DEBUG_INFO_BTF -d DEBUG_INFO_DWARF5 -e DEBUG_INFO_NONE -d WERROR
