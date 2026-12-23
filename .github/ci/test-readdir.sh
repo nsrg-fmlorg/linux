@@ -6,7 +6,7 @@ set -u
 uname -r
 B=/run/rd
 (	# If it stops, say where.
-	sleep "${STUCK:-400}"
+	sleep "${STUCK:-1500}"
 	for p in /proc/[0-9]*; do
 		case "$(cat $p/comm 2>/dev/null)" in
 		nfsd|rpc.mountd|mount.nfs*|ls|umount*|exportfs|tcpdump|tshark)
@@ -15,6 +15,7 @@ B=/run/rd
 		esac
 	done
 ) &
+mount -t debugfs d /sys/kernel/debug 2>/dev/null
 mkdir -p $B
 mount -t tmpfs t $B
 mkdir $B/exp $B/cl
@@ -81,10 +82,25 @@ creds() { echo 3 > /proc/sys/vm/drop_caches; sleep 2; awk '$1 == "cred_jar" || $
 crossings() { i=0; while [ $i -lt $1 ]; do ls -f $B/cl > /dev/null; i=$((i+1)); done; }
 crossings 50
 c0=$(creds)
-crossings 3000
-c1=$(creds)
-echo "MEASURE: creds before $c0, after 3000 listings $c1"
-[ -n "$c0" ] && [ $((c1 - c0)) -lt 500 ] && echo "PASS: no cred leaks" || echo "FAIL: creds went from $c0 to $c1"
+for n in 1 2 3; do
+	crossings 3000
+	c1=$(creds)
+	echo "MEASURE: creds before $c0, after $((n * 3000)) listings $c1"
+done
+# KASAN holds freed objects back, so the count says nothing there.  kmemleak
+# finds what nothing points to any more.
+if [ -w /sys/kernel/debug/kmemleak ]; then
+	sleep 10
+	echo scan > /sys/kernel/debug/kmemleak
+	sleep 10
+	echo scan > /sys/kernel/debug/kmemleak
+	k=$(grep -cE 'prepare_creds|prepare_kernel_cred|cred_alloc' /sys/kernel/debug/kmemleak)
+	echo "MEASURE: kmemleak: $(grep -c '^unreferenced' /sys/kernel/debug/kmemleak) objects, $k of them creds"
+	head -60 /sys/kernel/debug/kmemleak
+	[ "$k" = 0 ] && echo "PASS: no cred leaks" || echo "FAIL: $k creds leaked"
+else
+	[ -n "$c0" ] && [ $((c1 - c0)) -lt 500 ] && echo "PASS: no cred leaks" || echo "FAIL: creds went from $c0 to $c1"
+fi
 umount $B/cl
 exportfs -ua
 rpc.nfsd 0

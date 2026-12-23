@@ -15,12 +15,12 @@ env:
 jobs:
   test:
     runs-on: ubuntu-24.04
-    timeout-minutes: 45
-    continue-on-error: ${{ matrix.series == 'base' }}
+    timeout-minutes: 75
+    continue-on-error: ${{ matrix.series != 'fix' && matrix.series != 'debug' }}
     strategy:
       fail-fast: false
       matrix:
-        series: [base, fix, debug]
+        series: [base, fix, debug, base-debug, leak]
     env:
       CCACHE_DIR: /home/runner/.cache/ccache
       CCACHE_MAXSIZE: 2G
@@ -38,9 +38,15 @@ jobs:
           git fetch -q --depth 1 origin $BASE
           git checkout -q $BASE
           S=series
-          if [ ${{ matrix.series }} != base ]; then
+          case ${{ matrix.series }} in base*) ;; *) true
+            
             git -c user.name=ci -c user.email=ci@invalid am -q "$RUNNER_TEMP"/gh/ci/$S/*.patch
-          fi
+            if [ ${{ matrix.series }} = leak ]; then
+              # Does the test see a leak?  Lose the reference on purpose.
+              sed -i 's/put_cred(revert_creds(saved));/revert_creds(saved);/' fs/nfsd/nfs4xdr.c
+              git diff --stat
+            fi ;;
+          esac
           mkdir -p .github && cp -r "$RUNNER_TEMP"/gh/. .github/
           git log --oneline -6
 
@@ -66,7 +72,7 @@ jobs:
       - name: Configure
         run: |
           cfg=.github/ci/kconfig
-          if [ ${{ matrix.series }} = debug ]; then
+          if [ ${{ matrix.series }} != base ] && [ ${{ matrix.series }} != fix ]; then
             # A later line for the same option wins.
             cat .github/ci/kconfig .github/ci/kconfig.debug > "$RUNNER_TEMP/k"
             tac "$RUNNER_TEMP/k" | grep -v '^#' | awk -F= '!s[$1]++' > "$RUNNER_TEMP/kconfig"
@@ -96,7 +102,7 @@ jobs:
           tests=$C/test-readdir.sh
           for t in $tests; do
             echo "::group::$t"
-            timeout 900 vng --run . --user root --cpus 4 --memory 4G \
+            timeout 1800 vng --run . --user root --cpus 4 --memory 4G \
               --exec "sh $C/run.sh $t" 2>&1 | tee "$L/$(basename $t).log"
             echo "::endgroup::"
           done
