@@ -1,6 +1,6 @@
-From 22c461086d650742effa85d6c648d6eb85eb331b Mon Sep 17 00:00:00 2001
+From 7bfefa471bb13413f9dfedd9ff57ad503bb62338 Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
-Date: Thu, 24 Dec 2026 16:51:44 +0900
+Date: Thu, 24 Dec 2026 16:57:23 +0900
 Subject: [PATCH v2 3/3] smb: client: show the group bits if owner and group
  have the same SID
 
@@ -17,22 +17,23 @@ write.
 Fixes: 0f22053e811c ("cifs: Fix unix perm bits to cifsacl conversion for "other" bits.")
 Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
 ---
- fs/smb/client/cifsacl.c | 19 +++++++++++++++++--
- 1 file changed, 17 insertions(+), 2 deletions(-)
+ fs/smb/client/cifsacl.c | 20 ++++++++++++++++++--
+ 1 file changed, 18 insertions(+), 2 deletions(-)
 
 diff --git a/fs/smb/client/cifsacl.c b/fs/smb/client/cifsacl.c
-index 2247e7f..709d522 100644
+index d80eea9..a04e258 100644
 --- a/fs/smb/client/cifsacl.c
 +++ b/fs/smb/client/cifsacl.c
-@@ -985,6 +985,7 @@ static void parse_dacl(struct smb_acl *pdacl, char *end_of_acl,
+@@ -985,6 +985,8 @@ static void parse_dacl(struct smb_acl *pdacl, char *end_of_acl,
  		umode_t denied_mode = 0;
  		umode_t mount_sticky = fattr->cf_mode & 01000;
  		bool exact_mode = false;
-+		bool same_sid = compare_sids(pownersid, pgrpsid) == 0;
++		bool same_sid = pownersid->num_subauth == pgrpsid->num_subauth &&
++				compare_sids(pownersid, pgrpsid) == 0;
  
  		ppace = kmalloc_objs(struct smb_ace *, num_aces);
  		if (!ppace)
-@@ -1018,6 +1019,18 @@ static void parse_dacl(struct smb_acl *pdacl, char *end_of_acl,
+@@ -1018,6 +1020,18 @@ static void parse_dacl(struct smb_acl *pdacl, char *end_of_acl,
  							&fattr->cf_mode,
  							&denied_mode,
  							ACL_OWNER_MASK);
@@ -51,7 +52,7 @@ index 2247e7f..709d522 100644
  				} else if (compare_sids(&(ppace[i]->sid), pgrpsid) == 0) {
  					access_flags_to_mode(ppace[i]->access_req,
  							ppace[i]->type,
-@@ -1050,7 +1063,7 @@ static void parse_dacl(struct smb_acl *pdacl, char *end_of_acl,
+@@ -1050,7 +1064,7 @@ static void parse_dacl(struct smb_acl *pdacl, char *end_of_acl,
  		 * write. That does not make a sticky bit. Keep one that comes
  		 * from file_mode or dir_mode.
  		 */
@@ -60,7 +61,7 @@ index 2247e7f..709d522 100644
  			fattr->cf_mode &= ~01000 | mount_sticky;
  	}
  
-@@ -1149,6 +1162,7 @@ static void populate_new_aces(char *nacl_base,
+@@ -1149,6 +1163,7 @@ static void populate_new_aces(char *nacl_base,
  	__u32 user_access, group_access, other_access;
  	__u32 deny_user_access, deny_group_access;
  	bool sticky_set = false;
@@ -68,7 +69,7 @@ index 2247e7f..709d522 100644
  	struct smb_ace *pnntace = NULL;
  
  	nmode = *pnmode;
-@@ -1184,6 +1198,7 @@ static void populate_new_aces(char *nacl_base,
+@@ -1184,6 +1199,7 @@ static void populate_new_aces(char *nacl_base,
  		 */
  		user_mode = nmode & (nmode << 3) & 0700;
  		group_mode = nmode & (nmode >> 3) & 0070;
@@ -76,7 +77,7 @@ index 2247e7f..709d522 100644
  	} else {
  		user_mode = nmode & 0700;
  		group_mode = nmode & 0070;
-@@ -1201,7 +1216,7 @@ static void populate_new_aces(char *nacl_base,
+@@ -1201,7 +1217,7 @@ static void populate_new_aces(char *nacl_base,
  	 * If only the owner can write, a sticky bit changes nothing, and the
  	 * ACL is the same with and without it.
  	 */

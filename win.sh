@@ -3,7 +3,7 @@ uname -r; H=$(ip route show default | awk '{print $3; exit}'); B=/run/c; SH=//$H
 cd "$(dirname "$0")" || exit 1
 pw=$(tr -d '\r\n' < pw); umask 077
 for u in own gm bob; do printf 'username=%s\npassword=%s\n' $u "$pw" > $B/cr.$u; done; umask 022
-mount -t cifs $SH $B/m -o credentials=$B/cr.own,uid=3000,gid=4000,vers=3.1.1,cifsacl,actimeo=0,closetimeo=0 || { echo FAIL mount; dmesg | tail; exit 1; }
+i=0; until mount -t cifs $SH $B/m -o credentials=$B/cr.own,uid=3000,gid=4000,vers=3.1.1,cifsacl,actimeo=0,closetimeo=0; do i=$((i+1)); [ $i -lt 10 ] || break; sleep 1; done; mountpoint -q $B/m || { echo FAIL mount; dmesg | tail; exit 1; }
 M=$B/m; cacl() { getcifsacl $M/$1 | grep -E '^(ACL|OWNER|GROUP)'; }
 if [ $1 = make ]; then
 	mkdir $M/t; echo a > $M/t/f; mkdir $M/t/d $M/t/r $M/t/s $M/t/one $M/t/k; ls -la $M/t; cacl t/f; umount $M; exit
