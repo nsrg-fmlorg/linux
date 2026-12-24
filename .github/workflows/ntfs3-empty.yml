@@ -1,0 +1,157 @@
+name: ntfs3 truncate to nothing
+
+# Builds the ntfs3 master (kernels ending in m: a newer one, c<commit>m: that commit) with KASAN and lockdep and runs t/plan.json.
+on:
+  push:
+    branches: [ufsntfs-ntfs3-empty]
+
+concurrency: { group: '${{ github.ref }}', cancel-in-progress: true }
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs: { k: '${{ steps.p.outputs.k }}', x: '${{ steps.p.outputs.x }}', w: '${{ steps.p.outputs.w }}' }
+    steps:
+      - uses: actions/checkout@v4
+      - id: p
+        run: for x in k x w; do echo "$x=$(jq -c .$x t/plan.json)" >> $GITHUB_OUTPUT; done; cat $GITHUB_OUTPUT
+
+  guest:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: |
+          sudo apt-get -q update; sudo apt-get -qy install ntfs-3g cpio
+          mkdir -p o r m; gcc -static -O2 -Wall -o r/init t/init.c; (cd r; echo init | cpio -o -H newc | gzip > ../o/initrd)
+          truncate -s 32M b; mkntfs -F -Q -q b; sudo ntfs-3g b m
+          sudo sh -c 'for i in $(seq 10); do for f in f g; do head -c 4096 /dev/urandom >> m/$f; sync; done; done; echo 0 > m/size'; sudo umount m; sleep 1; gzip < b > o/b.gz; ntfsinfo -f -F f b | tail -60
+      - uses: actions/upload-artifact@v4
+        with: { name: guest, path: o, retention-days: 3 }
+
+  volumes:
+    needs: plan
+    if: needs.plan.outputs.w == 'true'
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - shell: pwsh
+        run: ./t/mk.ps1 vol
+      - uses: actions/upload-artifact@v4
+        with: { name: volumes, path: vol, retention-days: 7 }
+
+  build:
+    needs: plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix: { k: '${{ fromJSON(needs.plan.outputs.k) }}' }
+    env: { K: '${{ matrix.k }}' }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with: { path: ~/.cache/ccache, key: 'ntfs3-streams-${{ matrix.k }}-${{ github.run_id }}', restore-keys: "ntfs3-streams-${{ matrix.k }}-\nntfs3-streams-allnm-\nntfs3-streams-" }
+      - run: |
+          set -e
+          sudo apt-get -q update; sudo apt-get -qy install flex bison bc libelf-dev libssl-dev dwarves ccache
+          U=https://github.com/Paragon-Software-Group/linux-ntfs3.git; case $K in *t) U=https://github.com/torvalds/linux.git;; esac
+          C=6ad211033e3e31dbbc8c6c1b8a0949adc7ddf2e9; case $K in c*m) C=$(jq -r .c.$K t/plan.json);; *t) C=master;; *m) C=3399c2334823973959d41809a8a1b1d467f75ff9;; esac
+          git init -q $HOME/linux; for i in 1 2 3 4; do git -C $HOME/linux fetch -q --depth 1 $U $C && break; sleep 30; done
+          git -C $HOME/linux checkout -q FETCH_HEAD; git -C $HOME/linux log -1 --format='%H %cs'
+          git clone -q --depth 1 https://git.kernel.org/pub/scm/devel/sparse/sparse.git $HOME/sparse && make -s -C $HOME/sparse -j4 && sudo make -s -C $HOME/sparse PREFIX=/usr/local install
+          P=$PWD/t/patches
+          export CCACHE_DIR=$HOME/.cache/ccache CCACHE_MAXSIZE=1G CCACHE_COMPILERCHECK=content
+          export KBUILD_BUILD_TIMESTAMP=2026-12-23 KBUILD_BUILD_USER=ci KBUILD_BUILD_HOST=ci
+          mk() { command make CC='ccache gcc' "$@"; }
+          cd $HOME/linux
+          mk -s x86_64_defconfig kvm_guest.config
+          scripts/config -e BLK_DEV_LOOP -e NTFS3_FS_POSIX_ACL -e FANOTIFY -e FHANDLE -e NLS_UTF8 -e NLS_ISO8859_1 -e VIRTIO_FS -e FUSE_FS -e OVERLAY_FS -e NET_9P -e NET_9P_VIRTIO -e 9P_FS -e TMPFS -e MAGIC_SYSRQ \
+            -e USER_NS -e MD -e BLK_DEV_DM -e DM_LOG_WRITES -e DEBUG_FS -e FAULT_INJECTION -e FAILSLAB -e NFSD -e NFSD_V4 -e NFS_FS -e NFS_V4 -e NFS_V4_2 -e FAULT_INJECTION_DEBUG_FS \
+            -d WERROR -d NTFS_FS -e NTFS3_FS -e NTFS3_LZX_XPRESS -e KASAN -e KASAN_GENERIC -d KASAN_INLINE -e KASAN_OUTLINE -e PROVE_LOCKING -e DEBUG_ATOMIC_SLEEP -e DETECT_HUNG_TASK
+          mk -s olddefconfig
+          for c in NTFS3_FS KASAN PROVE_LOCKING DETECT_HUNG_TASK DM_LOG_WRITES FAILSLAB FAULT_INJECTION_DEBUG_FS; do grep -q "^CONFIG_$c=y" .config || { echo "no $c"; exit 1; }; done
+          ap() { for f in "$@"; do patch -p1 -F0 -f -i $f < /dev/null > $HOME/pl || { cat $HOME/pl; echo "$f: failed"; exit 1; }; if grep -qiE 'fuzz|FAILED|reject' $HOME/pl; then cat $HOME/pl; exit 1; fi; echo "applied $(basename $f)"; done; }
+          w() { rm -f fs/ntfs3/*.o fs/ntfs3/lib/*.o; command make W=123 C=2 fs/ntfs3/ > $HOME/wl-$1 2>&1 || true; echo "$1: CHECK lines $(grep -c ' CHECK ' $HOME/wl-$1), CC lines $(grep -c ' CC ' $HOME/wl-$1)"; [ $(grep -c ' CC ' $HOME/wl-$1) -gt 10 ] || { tail -20 $HOME/wl-$1; exit 1; }; grep -E 'warning:|error:' $HOME/wl-$1 | sed -E 's/:[0-9]+(:[0-9]+)?:/:/' | sort > $HOME/ws-$1 || true; }
+          case $K in plain|plainm) L=;; v2|v2m) L=$P/$K.diff;; v3|v3m) L=$(ls $P/$K-*.diff);; *) exit 1;; esac
+          if [ -n "$L" ]; then
+            mk -s prepare; mk -s -j$(nproc) fs/ntfs3/; w before; w before
+            for p in $L; do ap $p; command make W=1 fs/ntfs3/ 2>&1 | grep -E 'error:' && exit 1; perl scripts/checkpatch.pl --strict --no-signoff $p || true; done
+            w after; w after; echo "== new warnings"; comm -13 $HOME/ws-before $HOME/ws-after; echo "=="
+            for c in W=1 W=2 W=3 C=2; do rm -f fs/ntfs3/*.o fs/ntfs3/lib/*.o; r=0; command make $c fs/ntfs3/ > $HOME/x 2>&1 || r=$?; echo "$c: exit $r"; grep 'error:' $HOME/x || true; done
+          fi
+          mk -s -j$(nproc) bzImage; mkdir $HOME/o; cp arch/x86/boot/bzImage $HOME/o/bz; git diff --stat; ccache -s | head -8
+      - uses: actions/upload-artifact@v4
+        with: { name: 'kernel-${{ matrix.k }}', path: ~/o, retention-days: 3 }
+
+  test:
+    needs: [plan, volumes, build]
+    if: ${{ !cancelled() && needs.build.result != 'skipped' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 130
+    strategy:
+      fail-fast: false
+      matrix: { include: '${{ fromJSON(needs.plan.outputs.x) }}' }
+    env: { K: '${{ matrix.k }}', S: '${{ matrix.s }}' }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: 'kernel-${{ matrix.k }}', path: k }
+      - uses: actions/download-artifact@v4
+        if: needs.plan.outputs.w == 'true'
+        with: { name: volumes, path: vol }
+      - run: |
+          sudo apt-get -q update
+          sudo apt-get -qy install virtme-ng qemu-system-x86 qemu-utils ntfs-3g attr psmisc dmsetup nfs-kernel-server nfs-common rpcbind iproute2 autoconf automake libtool pkg-config uuid-dev xfslibs-dev libaio-dev libacl1-dev libattr1-dev libgcrypt20-dev
+          sudo chmod 666 /dev/kvm; mkdir -p out vhd
+          case " $S " in *stress*)
+            for i in 1 2 3 4; do git clone -q --depth 1 --branch v2026.10.15 https://git.kernel.org/pub/scm/fs/xfs/xfstests-dev.git $HOME/xt && break; sleep 30; done
+            (cd $HOME/xt && make configure && ./configure && make -C lib && make -C ltp fsstress) > $HOME/xt.log 2>&1 || { tail -20 $HOME/xt.log; exit 1; };;
+          esac
+          git clone -q --depth 1 --branch 1.0.0 https://github.com/ntfsprogs-plus/ntfsprogs-plus.git $HOME/np
+          (cd $HOME/np && ./autogen.sh && ./configure --disable-shared && make -j4) > $HOME/np.log 2>&1 || tail -20 $HOME/np.log
+          c=$(find $HOME/np -name ntfsck -type f -perm -u+x | head -1); [ -n "$c" ] && sudo cp $c /usr/local/bin/ntfsck; ls -l /usr/local/bin/ntfsck
+          case " $S " in *' small '*)
+            git clone -q --depth 1 --branch 2022.10.3 https://github.com/tuxera/ntfs-3g.git $HOME/n3
+            (cd $HOME/n3 && sed -i 's/vol->indx_record_size = 4096;/vol->indx_record_size = atoi(getenv("IR"));/; s/vol->mft_record_size = 1024;/vol->mft_record_size = atoi(getenv("MR"));/' ntfsprogs/mkntfs.c && grep -c getenv ntfsprogs/mkntfs.c &&
+             ./autogen.sh && ./configure --disable-shared --disable-ntfs-3g && make -j4) > $HOME/n3.log 2>&1 || tail -20 $HOME/n3.log
+            sudo cp $HOME/n3/ntfsprogs/mkntfs /usr/local/bin/mkntfs.sizes;;
+          esac
+          for v in vol/*.vhd; do
+            [ -f $v ] || continue
+            s=$(sfdisk -J $v | python3 -c 'import json, sys; p = json.load(sys.stdin)["partitiontable"]["partitions"][0]; print(p["start"], p["size"])')
+            set -- $s; dd if=$v of=out/$(basename $v .vhd).raw bs=512 skip=$1 count=$2 conv=sparse status=none
+          done
+      - name: run
+        run: |
+          for s in $S; do
+            timeout 6000 vng --verbose --run $PWD/k/bz --user root --memory 6G --cpus 4 --rwdir=$PWD/out -- env FSS=$HOME/xt/ltp/fsstress python3 -I $PWD/t/k4.py $PWD/out $K $s < /dev/null > out/console-$K-$s.log 2>&1 || echo "vng $s exit $?"
+          done
+          rm -f out/win-*.raw
+          for i in out/img-*-$K.raw out/left-*-$K.raw; do
+            [ -f $i ] || continue
+            truncate -s $(($(stat -c %s $i) + 2097152)) v.raw; echo 'type=7,start=2048' | sfdisk -q v.raw
+            dd if=$i of=v.raw bs=1M seek=1 conv=notrunc,sparse status=none
+            qemu-img convert -f raw -O vpc -o subformat=fixed,force_size=on v.raw vhd/$(basename $i .raw).vhd; rm -f $i v.raw
+          done
+          echo "slug=$(echo "$K $S" | tr ' ' -)" >> $GITHUB_ENV
+          tail -n +1 out/*.txt; tail -n 5 out/console-*.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: 'out-${{ env.slug }}', path: 'out/*.*', retention-days: 30 }
+      - uses: actions/upload-artifact@v4
+        with: { name: 'vhd-${{ env.slug }}', path: vhd, retention-days: 3, if-no-files-found: ignore }
+
+  chkdsk:
+    needs: [plan, test]
+    if: ${{ !cancelled() && needs.plan.outputs.w == 'true' }}
+    runs-on: windows-2025
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { pattern: 'vhd-*', path: in, merge-multiple: true }
+      - shell: pwsh
+        run: ./t/chk.ps1 in 1

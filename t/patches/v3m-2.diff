@@ -1,0 +1,25 @@
+diff --git a/fs/ntfs3/attrib.c b/fs/ntfs3/attrib.c
+index 9eea810..3758e27 100644
+--- a/fs/ntfs3/attrib.c
++++ b/fs/ntfs3/attrib.c
+@@ -781,6 +781,20 @@ pack_runs:
+ 			mi->dirty = true;
+ 		}
+ 
++		if (le && mi == mi_b) {
++			/*
++			 * If the segment was before the base attribute in its
++			 * record, the base attribute has moved.
++			 */
++			le_b = NULL;
++			attr_b = ni_find_attr(ni, NULL, &le_b, type, name,
++					      name_len, NULL, &mi_b);
++			if (!attr_b) {
++				err = -EINVAL;
++				goto bad_inode;
++			}
++		}
++
+ 		attr_b->nres.alloc_size = cpu_to_le64(new_alloc_tmp);
+ 
+ 		if (vcn == new_alen) {
