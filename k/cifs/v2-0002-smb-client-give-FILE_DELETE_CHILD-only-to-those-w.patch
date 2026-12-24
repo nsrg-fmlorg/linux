@@ -1,6 +1,6 @@
-From 9517481bb77b43d5650b7e5a33aba304cde49e79 Mon Sep 17 00:00:00 2001
+From bf4dc61673314b7af439621590ef8b02193c388e Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
-Date: Thu, 24 Dec 2026 13:43:33 +0900
+Date: Thu, 24 Dec 2026 16:57:23 +0900
 Subject: [PATCH v2 2/3] smb: client: give FILE_DELETE_CHILD only to those who
  can write
 
@@ -21,7 +21,9 @@ A directory where the server gives the owner full control and others only
 read no longer shows a sticky bit, and neither does one that got 1755
 before. An older client shows one on the new 0755.
 
-A sticky bit in dir_mode is kept as before.
+A sticky bit in dir_mode is kept. With dir_mode=01755 this means that a
+directory also shows it after chmod 0755, where the ACL does not say
+otherwise any more.
 
 A directory keeps the ACL that it has until the next chmod.
 
@@ -32,7 +34,7 @@ Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
  1 file changed, 27 insertions(+), 7 deletions(-)
 
 diff --git a/fs/smb/client/cifsacl.c b/fs/smb/client/cifsacl.c
-index 9e1a966..2247e7f 100644
+index d554c29..d80eea9 100644
 --- a/fs/smb/client/cifsacl.c
 +++ b/fs/smb/client/cifsacl.c
 @@ -712,7 +712,10 @@ static void access_flags_to_mode(__le32 ace_flags, int type, umode_t *pmode,
