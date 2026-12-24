@@ -9,7 +9,6 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: |
-          sudo apt-get update -q; sudo apt-get install -qy --no-install-recommends samba samba-vfs-modules smbclient python3-samba acl attr >/dev/null
-          sudo systemctl stop smbd nmbd || :; sudo pkill -x smbd || :
-          sudo groupadd -g 4000 smbg; sudo useradd -M -u 3000 -g smbg own; sudo useradd -M -u 3001 -g smbg gm
-          sudo sh order.sh 2>&1
+          for i in ubuntu:26.04 public.ecr.aws/ubuntu/ubuntu:26.04 debian:sid; do docker pull -q $i && break; done
+          docker run --rm --privileged -v $PWD:/w -w /w $i sh -c 'export DEBIAN_FRONTEND=noninteractive; apt-get update -q >/dev/null; apt-get install -qy --no-install-recommends samba samba-vfs-modules smbclient python3-samba acl attr passwd >/dev/null 2>&1
+          groupadd -g 4000 smbg; useradd -M -u 3000 -g smbg own; useradd -M -u 3001 -g smbg gm; mkdir -p /t; mount -t tmpfs tmpfs /run; sh order.sh 2>&1' | grep -aE '^Version|^RESULT|^\[\(|on disk|malformed|cannot set|smb2_setinfo.c:|Traceback|Error|rror:'
