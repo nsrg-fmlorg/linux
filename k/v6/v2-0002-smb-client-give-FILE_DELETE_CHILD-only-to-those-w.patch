@@ -1,8 +1,8 @@
-From 81d9a8f7f01abde4aed85d0ed3ec7c343bcbd6ac Mon Sep 17 00:00:00 2001
+From 9517481bb77b43d5650b7e5a33aba304cde49e79 Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
-Date: Thu, 24 Dec 2026 01:50:48 +0900
-Subject: [PATCH 2/2] smb: client: give FILE_DELETE_CHILD only to those who can
- write
+Date: Thu, 24 Dec 2026 13:43:33 +0900
+Subject: [PATCH v2 2/3] smb: client: give FILE_DELETE_CHILD only to those who
+ can write
 
 On a mount with cifsacl, chmod without a sticky bit gives the group and
 everyone FILE_DELETE_CHILD, whatever the mode is. So in a directory with
@@ -21,16 +21,18 @@ A directory where the server gives the owner full control and others only
 read no longer shows a sticky bit, and neither does one that got 1755
 before. An older client shows one on the new 0755.
 
+A sticky bit in dir_mode is kept as before.
+
 A directory keeps the ACL that it has until the next chmod.
 
 Fixes: f2156d35c958 ("cifs: Enable sticky bit with cifsacl mount option.")
 Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
 ---
- fs/smb/client/cifsacl.c | 32 +++++++++++++++++++++++++-------
- 1 file changed, 25 insertions(+), 7 deletions(-)
+ fs/smb/client/cifsacl.c | 34 +++++++++++++++++++++++++++-------
+ 1 file changed, 27 insertions(+), 7 deletions(-)
 
 diff --git a/fs/smb/client/cifsacl.c b/fs/smb/client/cifsacl.c
-index 9e1a966..5fd0073 100644
+index 9e1a966..2247e7f 100644
 --- a/fs/smb/client/cifsacl.c
 +++ b/fs/smb/client/cifsacl.c
 @@ -712,7 +712,10 @@ static void access_flags_to_mode(__le32 ace_flags, int type, umode_t *pmode,
@@ -67,15 +69,16 @@ index 9e1a966..5fd0073 100644
  	       ~(allowed | FILE_READ_ATTRIBUTES | READ_CONTROL | SYNCHRONIZE);
  }
  
-@@ -981,6 +983,7 @@ static void parse_dacl(struct smb_acl *pdacl, char *end_of_acl,
+@@ -981,6 +983,8 @@ static void parse_dacl(struct smb_acl *pdacl, char *end_of_acl,
  	num_aces = le16_to_cpu(pdacl->num_aces);
  	if (num_aces > 0) {
  		umode_t denied_mode = 0;
++		umode_t mount_sticky = fattr->cf_mode & 01000;
 +		bool exact_mode = false;
  
  		ppace = kmalloc_objs(struct smb_ace *, num_aces);
  		if (!ppace)
-@@ -1005,6 +1008,7 @@ static void parse_dacl(struct smb_acl *pdacl, char *end_of_acl,
+@@ -1005,6 +1009,7 @@ static void parse_dacl(struct smb_acl *pdacl, char *end_of_acl,
  				fattr->cf_mode &= ~07777;
  				fattr->cf_mode |=
  					le32_to_cpu(ppace[i]->sid.sub_auth[2]) & 07777;
@@ -83,21 +86,22 @@ index 9e1a966..5fd0073 100644
  				break;
  			} else {
  				if (compare_sids(&(ppace[i]->sid), pownersid) == 0) {
-@@ -1039,6 +1043,13 @@ static void parse_dacl(struct smb_acl *pdacl, char *end_of_acl,
+@@ -1039,6 +1044,14 @@ static void parse_dacl(struct smb_acl *pdacl, char *end_of_acl,
  		}
  
  		kfree(ppace);
 +
 +		/*
 +		 * The group and others have no FILE_DELETE_CHILD if they cannot
-+		 * write. That does not make a sticky bit.
++		 * write. That does not make a sticky bit. Keep one that comes
++		 * from file_mode or dir_mode.
 +		 */
 +		if (!exact_mode && !(fattr->cf_mode & 0022))
-+			fattr->cf_mode &= ~01000;
++			fattr->cf_mode &= ~01000 | mount_sticky;
  	}
  
  	return;
-@@ -1184,6 +1195,13 @@ static void populate_new_aces(char *nacl_base,
+@@ -1184,6 +1197,13 @@ static void populate_new_aces(char *nacl_base,
  
  	*pnmode = user_mode | group_mode | other_mode | (nmode & ~0777);
  
@@ -111,7 +115,7 @@ index 9e1a966..5fd0073 100644
  	/* This tells if we should allow delete child for group and everyone. */
  	if (nmode & 01000)
  		sticky_set = true;
-@@ -1193,9 +1211,9 @@ static void populate_new_aces(char *nacl_base,
+@@ -1193,9 +1213,9 @@ static void populate_new_aces(char *nacl_base,
  	group_access = class_access_flags(group_mode, 0070, !sticky_set);
  	other_access = class_access_flags(other_mode, 0007, !sticky_set);
  	deny_user_access = denied_access_flags(deny_user_mode, 0700,

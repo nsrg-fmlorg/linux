@@ -43,7 +43,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        k: [before, after, v6]
+        k: [before, v6]
     env: { WSL_UTF8: 1 }
     defaults:
       run:
@@ -73,8 +73,15 @@ jobs:
           wsl -d t -u root sh /mnt/c/k/win.sh make
           foreach ($f in 't','t\f','t\d','t\r','t\s') {
             $a = Get-Acl "C:\share\$f"; $a.SetGroup([Security.Principal.NTAccount]'smbg'); Set-Acl "C:\share\$f" $a }
+          $a = Get-Acl C:\share\t\one; $a.SetGroup([Security.Principal.NTAccount]'own'); Set-Acl C:\share\t\one $a; (Get-Acl C:\share\t\one).Sddl
           (Get-Acl C:\share\t\f).Sddl
+      - name: One SID
+        timeout-minutes: 8
+        run: |
+          wsl -d t -u root sh /mnt/c/k/win.sh one
+          (Get-Acl C:\share\t\one).Sddl
       - name: Test
+        if: matrix.k == 'v6'
         run: |
           foreach ($p in @('1','0204','0402'), @('512','0602','0705')) {
             if ($p[0] -eq '1') { wsl -d t -u root sh /mnt/c/k/win.sh test $p[0] $p[1] $p[2] }
