@@ -1,4 +1,4 @@
-From 8c0c1ac5038bf3e42e1d5f88344d7d145c7812c4 Mon Sep 17 00:00:00 2001
+From 800a31bc734c28851acbabab57f9114f23a72c31 Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Thu, 24 Dec 2026 21:18:03 +0900
 Subject: [PATCH 2/2] smbd: map NT ACLs with a deny ACE after an allow ACE

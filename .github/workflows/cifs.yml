@@ -83,16 +83,29 @@ jobs:
           git am -q ../smb/0002-*.patch
           make -j$(nproc) > ../build2.log 2>&1 || { grep -A8 error: ../build2.log | head -60; exit 1; }
           t posixacl 'samba.tests.posixacl' || rc=1
-          python3 - <<'P'
-          p = 'source3/smbd/posix_acls.c'; s = open(p).read(); a = 'if (dir_acl && ace->attr == ALLOW_ACE &&'
-          assert s.count(a) == 1; open(p, 'w').write(s.replace(a, 'if (false && dir_acl && ace->attr == ALLOW_ACE &&'))
-          P
+          grep -q '(!dir_acl || ace1->type == ace2->type)' source3/smbd/posix_acls.c
+          sed -i 's/(!dir_acl || ace1->type == ace2->type)/true/; s/bool dir_acl)$/bool dir_acl _UNUSED_)/' source3/smbd/posix_acls.c; git diff | cat
           make -j$(nproc) > ../build3.log 2>&1 || { grep -A8 error: ../build3.log | head -60; exit 1; }
-          t without-the-check 'samba.tests.posixacl' && rc=1
-          grep -aE '^UNEXPECTED|AssertionError' ../t-without-the-check.log | sort | uniq -c | head
+          t without-the-type 'samba.tests.posixacl' && rc=1
+          grep -aE '^UNEXPECTED|AssertionError' ../t-without-the-type.log | sort | uniq -c | head
           exit $rc
       - uses: actions/upload-artifact@v4
         if: always()
         with:
           name: selftest
           path: '*.log'
+  wire:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build and test
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends samba samba-vfs-modules python3-samba smbclient acl attr \
+            libparse-yapp-perl libjson-perl libgnutls28-dev libacl1-dev libattr1-dev libpopt-dev libtasn1-bin comerr-dev zlib1g-dev pkg-config python3-dev \
+            build-essential bison flex >/dev/null
+          sudo systemctl stop smbd nmbd || true
+          sudo groupadd -g 4000 smbg; sudo useradd -M -u 3000 -g smbg own
+          for s in stock new nocheck; do sudo -E env RUNNER_TEMP=$RUNNER_TEMP sh build.sh $s > $RUNNER_TEMP/$s.out 2>&1 & done; wait; tail -n 3 $RUNNER_TEMP/*.out
+          for s in stock new nocheck; do sudo sh wire.sh $s || true; done
