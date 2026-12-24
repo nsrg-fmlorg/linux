@@ -51,9 +51,12 @@ for name, isdir in (('t\\f', False), ('t\\d', True)):
             if back <= 5: print('  %s %04o reads back %04o' % (name, mode, got))
         for u, sh in (('own', 6), ('gm', 3), ('bob', 0)):
             w = want(mode >> sh & 7, mode & 0o1000)
+            if u == 'own':
+                # the owner has these besides r, w and x, also as a group member
+                w |= {DC} | ({REA, WEA, WA, DEL, WDAC, WO} if mode >> 6 & 7 else set())
             for b in NAME:
-                if u == 'own' and b not in (R, WD, X): continue
                 h = has(users[u], name, b, isdir)
+                if u == 'own' and h and b not in (R, WD, X): continue
                 if h != (b in w):
                     (wide if h else narrow).setdefault((u, NAME[b]), []).append(mode)
     what = 'dir ' if isdir else 'file'

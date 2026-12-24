@@ -4,13 +4,46 @@ on:
     branches: [cifs-chmod-win]
 permissions: { actions: read, contents: read }
 jobs:
+  kernel:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends build-essential bc bison flex libelf-dev libssl-dev dwarves ccache >/dev/null
+      - uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/ccache
+          key: ccache-wsl618-${{ github.run_id }}
+          restore-keys: ccache-wsl618-
+      - name: Build
+        run: |
+          mkdir -p $RUNNER_TEMP/linux out; cd $RUNNER_TEMP/linux; git init -q
+          # WSL2 does not start with a mainline kernel, so take the kernel that Microsoft makes for it
+          c=973583ffa754d182305783311dfd0635c68f53a5
+          for i in 1 2 3; do git fetch -q --depth 1 https://github.com/microsoft/WSL2-Linux-Kernel $c && break; sleep 10; done
+          git checkout -q FETCH_HEAD; git log -1 --format=%H; cp arch/x86/configs/config-wsl .config
+          for i in CIFS CIFS_XATTR; do scripts/config -e $i; done
+          make -s olddefconfig; grep -E 'CONFIG_(CIFS|HYPERV|HYPERV_VSOCKETS|VIRTIO_FS|EXT4_FS|OVERLAY_FS|HYPERV_STORAGE|HYPERV_NET)=' .config
+          for f in $GITHUB_WORKSPACE/k/v6/*.patch; do patch -s -f -p1 -i $f; done
+          make -s -j$(nproc) CC="ccache gcc" LOCALVERSION=-v6 bzImage; cp arch/x86/boot/bzImage $GITHUB_WORKSPACE/out/v6
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: ~/.cache/ccache
+          key: ccache-wsl618-${{ github.run_id }}
+      - uses: actions/upload-artifact@v4
+        with: { name: v6, path: out, retention-days: 2, compression-level: 0 }
   windows:
+    needs: kernel
     runs-on: windows-2025
     timeout-minutes: 45
     strategy:
       fail-fast: false
       matrix:
-        k: [before, after]
+        k: [before, after, v6]
     env: { WSL_UTF8: 1 }
     defaults:
       run:
@@ -19,6 +52,8 @@ jobs:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: { pattern: out-*, path: out, merge-multiple: true, run-id: 51399848579, github-token: "${{ github.token }}" }
+      - uses: actions/download-artifact@v4
+        with: { name: v6, path: out }
       - name: Share and users
         run: |
           mkdir C:\k, C:\share | Out-Null
@@ -41,5 +76,10 @@ jobs:
           (Get-Acl C:\share\t\f).Sddl
       - name: Test
         run: |
-          wsl -d t -u root sh /mnt/c/k/win.sh test 1
-          (Get-Acl C:\share\t\r).Sddl
+          foreach ($p in @('1','0204','0402'), @('512','0602','0705')) {
+            if ($p[0] -eq '1') { wsl -d t -u root sh /mnt/c/k/win.sh test $p[0] $p[1] $p[2] }
+            else { wsl -d t -u root sh /mnt/c/k/win.sh set 0 $p[1] $p[2] }
+            foreach ($f in @('f',$p[1]), @('d',$p[2])) { $a = Get-Acl "C:\share\t\$($f[0])"
+              "RESULT order $($f[1]): canonical $($a.AreAccessRulesCanonical) $($a.Sddl)"
+              try { $a.AddAccessRule([Security.AccessControl.FileSystemAccessRule]::new('bob','Read','Allow')); "RESULT add a rule on $($f[1]): yes" } catch { "RESULT add a rule on $($f[1]): $($_.Exception.InnerException.Message)" } }
+          }

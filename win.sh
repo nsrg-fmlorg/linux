@@ -8,6 +8,7 @@ M=$B/m; cacl() { getcifsacl $M/$1 | grep -E '^(ACL|OWNER|GROUP)'; }
 if [ $1 = make ]; then
 	mkdir $M/t; echo a > $M/t/f; mkdir $M/t/d $M/t/r $M/t/s; ls -la $M/t; cacl t/f; umount $M; exit
 fi
+if [ $1 = set ]; then chmod $3 $M/t/f; chmod $4 $M/t/d; umount $M; exit; fi
 for u in own gm bob; do mkdir -p $B/w$u; mount -t cifs $SH $B/w$u -o credentials=$B/cr.$u,vers=3.1.1,noperm,actimeo=0,cache=none,closetimeo=0,nosharesock || echo FAIL $u; done
 chmod 1777 $M/t; cacl t/f
 timeout 1200 python3 acc2.py $H $M "$pw" $2 2>&1 || echo "FAIL acc2.py"
@@ -22,11 +23,13 @@ for m in 0700 0755 0750 0775 0757 0777 0711 0555 1700 1755 1775 1777; do for u i
 done; done
 echo "RESULT delete: $n tries, more than the mode $more, less $less"
 for m in 0600 0755 1755 1777 0604; do chmod $m $M/t/r; echo "-- $m: $(stat -c %a $M/t/r)"; cacl t/r; done
-echo "== modefromsid"
-mkdir $B/ms; mount -t cifs $SH $B/ms -o credentials=$B/cr.own,uid=3000,gid=4000,vers=3.1.1,cifsacl,modefromsid,actimeo=0,closetimeo=0,nosharesock || echo FAIL ms
-b=0; n=0
-for a in 0 1 2 3 4 5 6 7; do for x in 0 1 2 3 4 5 6 7; do for y in 0 1 2 3 4 5 6 7; do for z in 0 1 2 3 4 5 6 7; do
-	chmod $a$x$y$z $B/ms/t/s; n=$((n+1)); g=$(stat -c %a $B/ms/t/s); [ $((0$g)) = $((0$a$x$y$z)) ] || { b=$((b+1)); [ $b -gt 3 ] || echo "  $a$x$y$z reads back $g"; }
-done; done; done; done
-echo "RESULT modefromsid: $n modes, read back different $b"
+echo "== what the owner, who is in the group, can do"
+for m in 0204 0402 0602 0705; do
+	chmod 0777 $M/t/r; echo a > $M/t/r/w$m; chmod 0777 $M/t/f; r=
+	chmod $m $M/t/f; touch -d 2001-01-01 $B/wown/t/f 2>/dev/null && r="$r utimes:yes" || r="$r utimes:NO"
+	getfattr -d $B/wown/t/f >/dev/null 2>&1 && r="$r listxattr:yes" || r="$r listxattr:NO"
+	chmod $m $M/t/r; rm -f $B/wown/t/r/w$m 2>/dev/null && r="$r delete:yes" || r="$r delete:NO"
+	chmod 0777 $M/t/f && r="$r chmod-back:yes" || r="$r chmod-back:NO"; echo "RESULT owner $m:$r"
+done
+chmod $3 $M/t/f; chmod $4 $M/t/d; echo "-- $3 $(stat -c %a $M/t/f) $4 $(stat -c %a $M/t/d)"
 echo "RESULT splats: $(dmesg | grep -v Speculative | grep -cE 'BUG|KASAN:|UBSAN:|WARNING:|refcount_t')"
