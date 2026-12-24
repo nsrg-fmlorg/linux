@@ -61,11 +61,11 @@ jobs:
           path: ~/.cache/ccache
           key: ccache-cifs-${{ github.run_id }}
       - name: Run
-        timeout-minutes: 16
+        timeout-minutes: 20
         run: |
           for k in before after; do
             for t in cifs; do
-              timeout 840 script -qec "vng -r $RUNNER_TEMP/$k --disable-microvm --user root --cpus 1 --memory 2G --rwdir $RUNNER_TEMP --exec 'sh $PWD/$t.sh $PWD > $RUNNER_TEMP/out/$t.$k 2>&1'" /dev/null > $RUNNER_TEMP/out/$t.$k.con 2>&1 < /dev/null &
+              timeout 1100 script -qec "vng -r $RUNNER_TEMP/$k --disable-microvm --user root --cpus 1 --memory 2G --rwdir $RUNNER_TEMP --exec 'sh $PWD/$t.sh $PWD > $RUNNER_TEMP/out/$t.$k 2>&1'" /dev/null > $RUNNER_TEMP/out/$t.$k.con 2>&1 < /dev/null &
             done
           done
           wait || true

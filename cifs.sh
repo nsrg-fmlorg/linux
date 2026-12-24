@@ -73,6 +73,12 @@ for o in 0755 1755 1750; do
 	rm -f $B/wgm/t/r/v 2>/dev/null; [ -e $B/share/t/r/v ] && x=NO || x=yes; echo "RESULT inherited full control, $o: deletes: $x, reads back $(stat -c %a $M/t/r)"
 done
 cacl t/r -U own%pw --numeric | grep ^ACL; rm -f $M/t/r/v
+sh $H/same.sh $B/share $M
+echo "== dir_mode and file_mode with a sticky bit"
+mkdir $B/mk $M/t/k; echo a > $M/t/k/f; mount -t cifs $SH $B/mk -o username=own,password=pw,uid=3000,gid=4000,vers=3.1.1,cifsacl,actimeo=0,closetimeo=0,nosharesock,dir_mode=01755,file_mode=01644 || echo FAIL mk
+cacl t/k -U own%pw --set "ACL:own:ALLOWED/0x0/0x001f01ff,ACL:S-1-1-0:ALLOWED/0x0/0x001200a9" >/dev/null; echo "RESULT dir_mode=01755, owner full and others read: $(stat -c %04a $B/mk/t/k), without: $(stat -c %04a $M/t/k)"
+for m in 0755 1755 0775 0777 1777; do chmod $m $B/mk/t/k; echo "RESULT dir_mode=01755, chmod $m: $(stat -c %04a $B/mk/t/k)"; done
+chmod 0777 $M/t/k; chmod 0644 $M/t/k/f; echo "RESULT file_mode=01644, 0644: $(stat -c %04a $B/mk/t/k/f), without: $(stat -c %04a $M/t/k/f)"
 echo "== Samba with its defaults, with and without acl_xattr"
 for s in xattr posix; do
 	mkdir $B/m$s; mount -t cifs //127.0.0.1/$s $B/m$s -o username=own,password=pw,uid=3000,gid=4000,vers=3.1.1,cifsacl,actimeo=0,closetimeo=0,nosharesock || echo FAIL $s
