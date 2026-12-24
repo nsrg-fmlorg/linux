@@ -1,42 +1,44 @@
-From 82cdfa0bd53b50cf81fe4c00ca9a7dd149e0e2a9 Mon Sep 17 00:00:00 2001
+From 57c69c45eb6eb92863a8e6aae67ab876235f87a9 Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
-Date: Thu, 24 Dec 2026 21:08:42 +0900
+Date: Thu, 24 Dec 2026 21:18:03 +0900
 Subject: [PATCH 2/2] smbd: map NT ACLs with a deny ACE after an allow ACE
 
 The POSIX ACL mapping refuses an ACL with a deny ACE after an allow ACE, as
 merge_aces() and process_deny_list() rely on all deny ACEs coming first.
 
-Windows takes such an ACL, and there are clients that need one. If the owner of
-a file is also in its group, mode 0705 has to deny the group what others have
-only after the owner got it. The Linux client with cifsacl does that, so chmod
-0705 fails there.
+Windows takes such an ACL, and its own tools write one: inherited ACEs follow
+the ones that are set on the file, so an inherited deny comes after an explicit
+allow. Some modes need one too. If the owner of a file is also in its group,
+0705 has to deny the group what others have only after the owner got it. The
+Linux client does that with cifsacl, so chmod 0705 fails there.
 
 Go through such an ACL in its order before the rest of the code sees it, and
 replace it with one allow entry for each user, group and Everyone. Then there
-are no deny entries left that could be in the wrong place. As with an ACL in
-canonical order, an entry only has what its own ACEs allow, and what the groups
-of the user and Everyone have if there is only a deny ACE.
+are no deny entries left that could be in the wrong place. As with an ACL that
+has all deny ACEs first, an entry only has what its own ACEs allow, or what the
+groups of the user and Everyone have if there are only deny ACEs.
 
-An ACL in canonical order takes the same way as before.
+An ACL with all deny ACEs first is handled as before.
 
 BUG: https://bugzilla.samba.org/show_bug.cgi?id=10072
 
 Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
 ---
- selftest/knownfail.d/smb2.acls-with-sysacl |   1 -
- source3/smbd/posix_acls.c                  | 245 ++++++++++++++++-----
- 2 files changed, 195 insertions(+), 51 deletions(-)
- delete mode 100644 selftest/knownfail.d/smb2.acls-with-sysacl
+ selftest/knownfail.d/deny_after_allow |   2 -
+ source3/smbd/posix_acls.c             | 265 +++++++++++++++++++++-----
+ 2 files changed, 215 insertions(+), 52 deletions(-)
+ delete mode 100644 selftest/knownfail.d/deny_after_allow
 
-diff --git a/selftest/knownfail.d/smb2.acls-with-sysacl b/selftest/knownfail.d/smb2.acls-with-sysacl
+diff --git a/selftest/knownfail.d/deny_after_allow b/selftest/knownfail.d/deny_after_allow
 deleted file mode 100644
-index fe2702b..0000000
---- a/selftest/knownfail.d/smb2.acls-with-sysacl
+index 33d9557..0000000
+--- a/selftest/knownfail.d/deny_after_allow
 +++ /dev/null
-@@ -1 +0,0 @@
+@@ -1,2 +0,0 @@
 -^samba3.smb2.acls-with-sysacl.NON-CANONICAL-ORDER\(fileserver\)
+-^samba.tests.posixacl.samba.tests.posixacl.*.test_deny_after_allow_.*\(ad_dc.*:local\)
 diff --git a/source3/smbd/posix_acls.c b/source3/smbd/posix_acls.c
-index 52c880b..3b2968c 100644
+index 52c880b..0b1da7d 100644
 --- a/source3/smbd/posix_acls.c
 +++ b/source3/smbd/posix_acls.c
 @@ -1616,7 +1616,6 @@ static void check_owning_objs(canon_ace *ace, struct dom_sid *pfile_owner_sid, s
@@ -154,7 +156,7 @@ index 52c880b..3b2968c 100644
  ****************************************************************************/
  
  static void process_deny_list(connection_struct *conn, canon_ace **pp_ace_list )
-@@ -2405,6 +2366,178 @@ static void process_deny_list(connection_struct *conn, canon_ace **pp_ace_list )
+@@ -2405,6 +2366,195 @@ static void process_deny_list(connection_struct *conn, canon_ace **pp_ace_list )
  	*pp_ace_list = ace_list;
  }
  
@@ -205,21 +207,32 @@ index 52c880b..3b2968c 100644
 +		return true;
 +	}
 +
-+	switch (ace->owner_type) {
-+	case WORLD_ACE:
++	if (ace->owner_type == WORLD_ACE) {
 +		return true;
-+	case GID_ACE:
-+		return entry->owner_type == UID_ACE &&
-+		       uid_entry_in_group(conn, entry, ace);
-+	default:
++	}
++
++	if (ace->owner_type != GID_ACE || entry->owner_type != UID_ACE) {
 +		return false;
 +	}
++
++	/*
++	 * In a default ACL the owner and the group are those of a file that
++	 * will be created later. Don't rely on what that group is allowed, or
++	 * on the groups of that owner, but still apply what is denied.
++	 */
++	if (dir_acl && ace->attr == ALLOW_ACE &&
++	    (ace->type == SMB_ACL_GROUP_OBJ ||
++	     entry->type == SMB_ACL_USER_OBJ)) {
++		return false;
++	}
++
++	return uid_entry_in_group(conn, entry, ace);
 +}
 +
 +/****************************************************************************
-+ Go through the ACL in its order and work out the permissions for the POSIX
-+ entry of the given ACE. As in an NT access check, the first ACE that allows
-+ or denies a permission decides.
++ Go through the ACL in its order and turn new_ace, a copy of one of its
++ entries, into the allow entry for that user, group or Everyone. As in an NT
++ access check, the first ACE that allows or denies a permission decides.
 +
 + The result only has what the ACEs of the entry itself allow, as in an ACL in
 + canonical order. If there are only deny ACEs, or they leave nothing, it has
@@ -229,34 +242,37 @@ index 52c880b..3b2968c 100644
 + no need for it.
 +****************************************************************************/
 +
-+static bool get_ordered_perms(connection_struct *conn,
++static bool resolve_ace_order(connection_struct *conn,
 +			      canon_ace *ace_list,
-+			      canon_ace *entry,
-+			      bool dir_acl,
-+			      mode_t *perms)
++			      canon_ace *new_ace,
++			      bool dir_acl)
 +{
 +	canon_ace *ace = NULL;
 +	mode_t own = 0;
 +	mode_t allowed = 0;
 +	mode_t denied = 0;
++	uint8_t allow_flags = 0;
++	uint8_t deny_flags = 0;
 +	bool got_allow = false;
 +	bool got_deny = false;
 +
 +	for (ace = ace_list; ace != NULL; ace = ace->next) {
 +		mode_t undecided = ace->perms & ~(allowed | denied);
 +
-+		if (same_posix_entry(ace, entry, dir_acl)) {
++		if (same_posix_entry(ace, new_ace, dir_acl)) {
 +			if (ace->attr == ALLOW_ACE) {
 +				got_allow = true;
++				allow_flags |= ace->ace_flags;
 +				own |= ace->perms & ~denied;
 +			} else if (ace->perms != 0) {
 +				got_deny = true;
++				deny_flags |= ace->ace_flags;
 +			}
 +		}
 +
 +		/* Looking up the groups of a user is expensive. */
 +		if (undecided == 0 ||
-+		    !ace_applies_to_entry(conn, ace, entry, dir_acl)) {
++		    !ace_applies_to_entry(conn, ace, new_ace, dir_acl)) {
 +			continue;
 +		}
 +
@@ -267,20 +283,22 @@ index 52c880b..3b2968c 100644
 +		}
 +	}
 +
-+	*perms = (own == 0 && got_deny) ? allowed : own;
++	new_ace->attr = ALLOW_ACE;
++	new_ace->perms = (own == 0 && got_deny) ? allowed : own;
++	new_ace->ace_flags = got_allow ? allow_flags : deny_flags;
 +
 +	return got_allow || got_deny;
 +}
 +
 +/****************************************************************************
 + merge_aces() and process_deny_list() need all deny entries to come before the
-+ allow entries. Windows takes an ACL in any order, and some modes can't be
-+ written as an ACL in canonical order: for 0705 a deny for the group has to
-+ come after the allow for the owner, who may be in the group.
++ allow entries. Windows takes an ACL in any order. Its own tools put inherited
++ deny ACEs after the ACEs set on the file itself, and mode 0705 needs a deny for
++ the group after the allow for the owner, who may be in the group.
 +
 + Replace a list with a deny entry after an allow entry with one that has a
-+ single allow entry for each user, group and Everyone. Leave a list in
-+ canonical order alone.
++ single allow entry for each user, group and Everyone. Leave any other list
++ alone.
 +****************************************************************************/
 +
 +static bool apply_ace_order(connection_struct *conn,
@@ -290,26 +308,23 @@ index 52c880b..3b2968c 100644
 +	canon_ace *ace_list = *pp_ace_list;
 +	canon_ace *new_list = NULL;
 +	canon_ace *ace = NULL;
++	bool found;
 +
-+	if (!deny_after_allow(ace_list)) {
++	found = deny_after_allow(ace_list);
++	if (!found) {
 +		return true;
 +	}
 +
 +	for (ace = ace_list; ace != NULL; ace = ace->next) {
 +		canon_ace *new_ace = NULL;
-+		mode_t perms = 0;
 +
-+		for (new_ace = new_list; new_ace; new_ace = new_ace->next) {
-+			if (same_posix_entry(new_ace, ace, dir_acl)) {
-+				break;
-+			}
++		found = false;
++		for (new_ace = new_list;
++		     new_ace != NULL && !found;
++		     new_ace = new_ace->next) {
++			found = same_posix_entry(new_ace, ace, dir_acl);
 +		}
-+		if (new_ace != NULL) {
-+			new_ace->ace_flags |= ace->ace_flags;
-+			continue;
-+		}
-+
-+		if (!get_ordered_perms(conn, ace_list, ace, dir_acl, &perms)) {
++		if (found) {
 +			continue;
 +		}
 +
@@ -319,8 +334,12 @@ index 52c880b..3b2968c 100644
 +			free_canon_ace_list(new_list);
 +			return false;
 +		}
-+		new_ace->attr = ALLOW_ACE;
-+		new_ace->perms = perms;
++
++		found = resolve_ace_order(conn, ace_list, new_ace, dir_acl);
++		if (!found) {
++			TALLOC_FREE(new_ace);
++			continue;
++		}
 +		DLIST_ADD_END(new_list, new_ace);
 +	}
 +
@@ -333,7 +352,7 @@ index 52c880b..3b2968c 100644
  /****************************************************************************
   Unpack a struct security_descriptor into two canonical ace lists. We don't depend on this
   succeeding.
-@@ -2452,11 +2585,23 @@ static bool unpack_canon_ace(files_struct *fsp,
+@@ -2452,11 +2602,26 @@ static bool unpack_canon_ace(files_struct *fsp,
  		return True;
  	}
  
@@ -342,11 +361,14 @@ index 52c880b..3b2968c 100644
 +	 * lists where they don't.
 +	 */
 +
-+	if (!apply_ace_order(fsp->conn, &file_ace, false) ||
-+	    !apply_ace_order(fsp->conn, &dir_ace, true)) {
++	ok = apply_ace_order(fsp->conn, &file_ace, false);
++	if (ok) {
++		ok = apply_ace_order(fsp->conn, &dir_ace, true);
++	}
++	if (!ok) {
 +		free_canon_ace_list(file_ace);
 +		free_canon_ace_list(dir_ace);
-+		return False;
++		return false;
 +	}
 +
  	/*
