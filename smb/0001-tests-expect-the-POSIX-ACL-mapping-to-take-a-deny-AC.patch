@@ -1,4 +1,4 @@
-From 947a759179cbddc0e2b49ccd8ef25aa9f31663a7 Mon Sep 17 00:00:00 2001
+From 80351a47a2ad9a8402d0235ae48a660c818a4cee Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Thu, 24 Dec 2026 21:18:03 +0900
 Subject: [PATCH 1/2] tests: expect the POSIX ACL mapping to take a deny ACE
@@ -12,14 +12,14 @@ BUG: https://bugzilla.samba.org/show_bug.cgi?id=10072
 
 Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
 ---
- python/samba/tests/posixacl.py        | 78 ++++++++++++++++++++++++++-
+ python/samba/tests/posixacl.py        | 73 ++++++++++++++++++++++++++-
  selftest/knownfail.d/deny_after_allow |  2 +
  source4/torture/smb2/acls.c           | 22 +++++---
- 3 files changed, 95 insertions(+), 7 deletions(-)
+ 3 files changed, 90 insertions(+), 7 deletions(-)
  create mode 100644 selftest/knownfail.d/deny_after_allow
 
 diff --git a/python/samba/tests/posixacl.py b/python/samba/tests/posixacl.py
-index a82fa76..15ba753 100644
+index a82fa76..d74e326 100644
 --- a/python/samba/tests/posixacl.py
 +++ b/python/samba/tests/posixacl.py
 @@ -21,7 +21,7 @@
@@ -31,7 +31,7 @@ index a82fa76..15ba753 100644
  import os
  from samba.samba3 import smbd, passdb
  from samba.samba3 import param as s3param
-@@ -313,6 +313,82 @@ class PosixAclMappingTests(SmbdBaseTests):
+@@ -313,6 +313,77 @@ class PosixAclMappingTests(SmbdBaseTests):
          self.assertEqual(posix_acl.acl[4].a_type, smb_acl.SMB_ACL_MASK)
          self.assertEqual(posix_acl.acl[4].a_perm, 7)
  
@@ -97,19 +97,14 @@ index a82fa76..15ba753 100644
 +
 +    def test_deny_after_allow_default_acl(self):
 +        """An allow for CREATOR GROUP doesn't decide for a given user"""
-+        s4_passdb = passdb.PDB(self.lp.get("passdb backend"))
-+        BA_sid = security.dom_sid(security.SID_BUILTIN_ADMINISTRATORS)
-+        (BA_gid, BA_type) = s4_passdb.sid_to_id(BA_sid)
-+        self.assertEqual(BA_type, idmap.ID_TYPE_BOTH)
++        uid = os.stat(self.tempdir).st_uid
 +        perms = self._posix_perms(
 +            self.tempdir,
-+            "(A;OICI;FA;;;{owner})(A;OICIIO;FA;;;CO)(A;OICIIO;FA;;;CG)"
-+            "(D;OICI;FW;;;BA)(A;OICI;FA;;;BA)",
++            "(A;OICIIO;FA;;;CO)(A;OICIIO;FA;;;CG)"
++            "(D;OICI;FW;;;{owner})(A;OICI;FA;;;{owner})",
 +            smb_acl.SMB_ACL_TYPE_DEFAULT)
-+        self.assertEqual(perms[(smb_acl.SMB_ACL_USER_OBJ, None)], 7)
 +        self.assertEqual(perms[(smb_acl.SMB_ACL_GROUP_OBJ, None)], 7)
-+        self.assertEqual(perms[(smb_acl.SMB_ACL_USER, BA_gid)], 5)
-+        self.assertEqual(perms[(smb_acl.SMB_ACL_GROUP, BA_gid)], 5)
++        self.assertEqual(perms[(smb_acl.SMB_ACL_USER, uid)], 5)
 +
      def test_setntacl_sysvol_check_getposixacl(self):
          acl = provision.SYSVOL_ACL

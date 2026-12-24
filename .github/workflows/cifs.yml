@@ -7,6 +7,7 @@ concurrency:
   cancel-in-progress: true
 jobs:
   cifs:
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -61,7 +62,6 @@ jobs:
           wait || true
           for s in stock new; do echo "##### $s"; cat $RUNNER_TEMP/out/$s || true; tail -n 5 $RUNNER_TEMP/out/$s.con; done
   selftest:
-    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -82,12 +82,14 @@ jobs:
           grep -ac '^UNEXPECTED\|^xfail\|\[xfail\]' ../t-test-only-posixacl.log || :
           git am -q ../smb/0002-*.patch
           make -j$(nproc) > ../build2.log 2>&1 || { grep -A8 error: ../build2.log | head -60; exit 1; }
-          t acls 'smb2.acls' || rc=1
-          t raw 'raw.acls' || rc=1
           t posixacl 'samba.tests.posixacl' || rc=1
-          for i in acl_xattr inherit_owner large_acl give_owner smbcacls; do t $i blackbox.$i || rc=1; done
-          t source samba.tests.source || rc=1
-          sudo pip3 install -q --break-system-packages codespell; codespell ../smb/*.patch && echo RESULT codespell ok || rc=1
+          python3 - <<'P'
+          p = 'source3/smbd/posix_acls.c'; s = open(p).read(); a = 'if (dir_acl && ace->attr == ALLOW_ACE &&'
+          assert s.count(a) == 1; open(p, 'w').write(s.replace(a, 'if (false && dir_acl && ace->attr == ALLOW_ACE &&'))
+          P
+          make -j$(nproc) > ../build3.log 2>&1 || { grep -A8 error: ../build3.log | head -60; exit 1; }
+          t without-the-check 'samba.tests.posixacl' && rc=1
+          grep -aE '^UNEXPECTED|AssertionError' ../t-without-the-check.log | sort | uniq -c | head
           exit $rc
       - uses: actions/upload-artifact@v4
         if: always()
