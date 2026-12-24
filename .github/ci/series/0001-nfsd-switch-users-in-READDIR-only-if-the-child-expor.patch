@@ -1,14 +1,14 @@
-From a5dd8bc159f87d662c3eab8ed5ca5cfb71663873 Mon Sep 17 00:00:00 2001
+From 1f58e4a533b53779efdae49489a3afc6b9015f45 Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
-Date: Fri, 25 Dec 2026 07:48:08 +0900
+Date: Fri, 25 Dec 2026 07:51:02 +0900
 Subject: [PATCH] nfsd: switch users in READDIR only if the child export's
  differs
 
 nfsd4_encode_entry4_fattr() sets the user of the child export for every
-mount point that it crosses.  Most of the time that is the user it has
-already: the exports under one directory tend to have the same squash
-options.  Each switch still allocates a struct cred, and with root_squash
-a group list, and frees the cred through RCU.
+mount point that it crosses.  If the exports have the same squash options,
+that is the user it has already, but each switch still allocates a struct
+cred, and with root_squash or all_squash a group list, and frees the cred
+through RCU.
 
 Compare what nfsd_setuser() takes from the two exports, and leave the user
 alone if that is the same.
