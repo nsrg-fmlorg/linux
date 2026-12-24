@@ -29,11 +29,15 @@ jobs:
           cp -r .github "$RUNNER_TEMP/gh"
           git fetch -q --depth 1 origin $BASE
           git checkout -q $BASE
+          git -c user.name=ci -c user.email=ci@invalid am -q "$RUNNER_TEMP"/gh/ci/base-readdir.patch
       - name: Install packages
         run: |
           sudo apt-get update -q
           sudo apt-get install -qy --no-install-recommends \
-            build-essential ccache bc bison flex libelf-dev libssl-dev sparse python3-pip
+            build-essential ccache bc bison flex libelf-dev libssl-dev python3-pip
+          git clone -q --depth 1 https://git.kernel.org/pub/scm/devel/sparse/sparse.git "$RUNNER_TEMP/sparse"
+          make -s -C "$RUNNER_TEMP/sparse" -j$(nproc) sparse
+          echo "$RUNNER_TEMP/sparse" >> "$GITHUB_PATH"
           sudo pip3 install --break-system-packages virtme-ng ply gitpython
       - name: Configure
         run: |
@@ -45,7 +49,7 @@ jobs:
         run: |
           T="$RUNNER_TEMP"
           dirs="fs/nfs/ fs/nfsd/ fs/nfs_common/"; vfs=fs/super.o
-          kdoc="fs/nfsd/acl.h fs/nfsd/nfs4acl.c fs/nfsd/nfs4proc.c fs/nfsd/nfs4xdr.c fs/nfsd/vfs.c fs/nfsd/vfs.h fs/nfs/nfs4proc.c fs/nfs/nfs4idmap.c fs/nfs/flexfilelayout/flexfilelayout.c include/linux/nfs4.h include/linux/nfs_xdr.h"
+          kdoc="fs/nfsd/auth.c fs/nfsd/auth.h fs/nfsd/acl.h fs/nfsd/nfs4acl.c fs/nfsd/nfs4proc.c fs/nfsd/nfs4xdr.c fs/nfsd/vfs.c fs/nfsd/vfs.h fs/nfs/nfs4proc.c fs/nfs/nfs4idmap.c fs/nfs/flexfilelayout/flexfilelayout.c include/linux/nfs4.h include/linux/nfs_xdr.h"
           run() {
             tag=$1
             for w in 1 2 3; do
@@ -56,13 +60,14 @@ jobs:
             find $dirs -name '*.o' -delete; rm -f $vfs
             make -k -j$(nproc) C=2 $dirs $vfs > "$T/$tag-sparse.log" 2>&1 || true
             ls fs/nfsd/nfs4xdr.o fs/nfs/nfs4proc.o > /dev/null || { tail -20 "$T/$tag-sparse.log"; exit 1; }
+            ! grep "sparse is not available" "$T/$tag-sparse.log" || exit 1
             scripts/kernel-doc -none -Wall $kdoc $2 > "$T/$tag-kdoc.log" 2>&1 || true
           }
           run base
           git -c user.name=ci -c user.email=ci@invalid am -q "$T"/gh/ci/series/*.patch
           make -s olddefconfig
           run new ""
-          ls fs/nfs/nfs4idmap.o fs/nfs/flexfilelayout/flexfilelayout.o
+          ls fs/nfsd/auth.o fs/nfs/nfs4idmap.o fs/nfs/flexfilelayout/flexfilelayout.o
           fail=0
           for k in W1 W2 W3 sparse kdoc; do
             # Line numbers move with the series; compare the rest.
