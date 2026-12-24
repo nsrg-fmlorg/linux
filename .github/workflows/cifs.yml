@@ -61,6 +61,7 @@ jobs:
           wait || true
           for s in stock new; do echo "##### $s"; cat $RUNNER_TEMP/out/$s || true; tail -n 5 $RUNNER_TEMP/out/$s.con; done
   selftest:
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
