@@ -56,11 +56,14 @@ for name, isdir in (('t\\f', False), ('t\\d', True)):
         for u, sh in (('own', 6), ('gm', 3), ('bob', 0)):
             cls = mode >> sh & 7
             w = want(cls, mode & 0o1000)
+            if u == 'own':
+                # the owner has these besides r, w and x, also as a group member
+                w |= {DC} | ({REA, WEA, WA, DEL, WDAC, WO} if cls else set())
             for b in NAME:
-                if u == 'own' and b not in (R, WD, X): continue
                 if b == RA: continue	# stat() needs no bit
                 h = has(users[u], name, b, isdir)
                 if h == (b in w): continue
+                if u == 'own' and h and b not in (R, WD, X): continue
                 d = wide if h else narrow
                 d.setdefault((u, NAME[b]), []).append(mode)
     what = 'dir ' if isdir else 'file'

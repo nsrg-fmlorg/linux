@@ -43,7 +43,7 @@ mount -t cifs $SH $M -o username=own,password=pw,uid=3000,gid=4000,vers=3.1.1,ci
 cacl() { smbcacls -s $B/smb.conf $SH "$@"; }
 for u in own gm bob; do mkdir $B/w$u; mount -t cifs $SH $B/w$u -o username=$u,password=pw,vers=3.1.1,noperm,actimeo=0,cache=none,closetimeo=0,nosharesock || echo FAIL $u; done
 mkdir $M/t; chmod 1777 $M/t; echo a > $M/t/f; mkdir $M/t/d
-timeout 500 python3 $H/acc.py $B/smb.conf $M ${STEP:-64} 2>&1 || echo "FAIL acc.py"
+timeout 500 python3 $H/acc.py $B/smb.conf $M ${STEP:-3} 2>&1 || echo "FAIL acc.py"
 
 echo "== who can really delete a file of own in a directory"
 n=0; more=0; less=0; mkdir $M/t/r
@@ -76,13 +76,13 @@ cacl t/r -U own%pw --numeric | grep ^ACL; rm -f $M/t/r/v
 echo "== Samba with its defaults, with and without acl_xattr"
 for s in xattr posix; do
 	mkdir $B/m$s; mount -t cifs //127.0.0.1/$s $B/m$s -o username=own,password=pw,uid=3000,gid=4000,vers=3.1.1,cifsacl,actimeo=0,closetimeo=0,nosharesock || echo FAIL $s
-	mkdir $B/m$s/d; n=0; e=0; b=0; k=0; ks=; : > $B/e
-	for a in 0; do for x in 7; do for y in 0 5; do for z in 0 5; do
-		n=$((n+1)); chmod 0 $B/share/$s/d; setfacl -b $B/share/$s/d; chmod $a$x$y$z $B/m$s/d 2>>$B/e || e=$((e+1)); o=$(getfacl -cEn $B/share/$s/d | sed -n 's/^other:://p' | tr -d -- '-'); case $z in 0) o0=;; 1) o0=x;; 2) o0=w;; 3) o0=wx;; 4) o0=r;; 5) o0=rx;; 6) o0=rw;; 7) o0=rwx;; esac; for c in $(echo $o | sed 's/./& /g'); do case $o0 in *$c*) ;; *) k=$((k+1)); ks="$ks $a$x$y$z:$o"; break;; esac; done; g=$(stat -c %a $B/m$s/d)
+	mkdir $B/m$s/d; n=0; e=0; b=0; k=0; na=0; nas=; ks=; : > $B/e
+	for a in 0; do for x in 0 1 2 3 4 5 6 7; do for y in 0 1 2 3 4 5 6 7; do for z in 0 1 2 3 4 5 6 7; do
+		n=$((n+1)); chmod 0 $B/share/$s/d; setfacl -b $B/share/$s/d; chmod $a$x$y$z $B/m$s/d 2>>$B/e || e=$((e+1)); o=$(getfacl -cEn $B/share/$s/d | sed -n 's/^other:://p' | tr -d -- '-'); case $z in 0) o0=;; 1) o0=x;; 2) o0=w;; 3) o0=wx;; 4) o0=r;; 5) o0=rx;; 6) o0=rw;; 7) o0=rwx;; esac; for c in $(echo $o | sed 's/./& /g'); do case $o0 in *$c*) ;; *) k=$((k+1)); ks="$ks $a$x$y$z:$o"; break;; esac; done; g=$(stat -c %a $B/m$s/d); q=$(stat -c %a $B/share/$s/d); [ $((0$q)) != 0 ] || [ $((0$a$x$y$z)) = 0 ] || { na=$((na+1)); nas="$nas $a$x$y$z"; }
 		[ $((0$g)) = $((0$a$x$y$z)) ] || { b=$((b+1)); [ $((0$a$x$y$z & 511)) = $((0$g & 511)) ] || w=$((w+1)); }
-		[ "$a$x" != 07 ] || [ $((0$g)) = $((0$a$x$y$z)) ] || echo "  $s $a$x$y$z reads back $g, on the server $(getfacl -cEn $B/share/$s/d | grep -v ^default | tr '\n' ' ')"
+		[ "$a$x$y$z" != 0204 ] && [ "$a$x$y$z" != 0402 ] || [ $((0$g)) = $((0$a$x$y$z)) ] || echo "  $s $a$x$y$z reads back $g, on the server $(getfacl -cEn $B/share/$s/d | grep -v ^default | tr '\n' ' ')"
 	done; done; done; done
-	echo "RESULT share $s: $n modes, chmod failed $e, read back different $b, of them rwx ${w:-0}; others get more on the server $k:$(echo $ks | cut -c1-120)"; w=0; head -n 2 $B/e
+	echo "RESULT share $s: $n modes, chmod failed $e, read back different $b, of them rwx ${w:-0}; others get more on the server $k:$(echo $ks | cut -c1-120)"; echo "RESULT share $s: chmod did nothing in $na:$(echo $nas | cut -c1-300)"; w=0; head -n 2 $B/e
 	for m in 0600 0700 0711 0750 0755 1755 0775; do chmod $m $B/m$s/d; echo "-- $s $m: $(stat -c %a $B/m$s/d), on disk $(stat -c %a $B/share/$s/d)"; smbcacls -s $B/smb.conf //127.0.0.1/$s d -U own%pw --numeric | grep ^ACL; done
 done
 echo "== what the server answers to a DACL that it does not take"
@@ -98,13 +98,4 @@ done
 echo "-- the same DACL from smbcacls"
 smbcacls -s $B/smb.conf //127.0.0.1/posix d -U own%pw --set "ACL:own:ALLOWED/0x0/0x001f01ff,ACL:S-1-22-2-4000:DENIED/0x0/0x00000009,ACL:S-1-1-0:ALLOWED/0x0/0x001200a9"; echo "RESULT smbcacls rc $?"
 smbcontrol -s $B/smb.conf smbd debug 0; smbd -V
-echo "== modefromsid"
-mkdir $B/ms; mount -t cifs $SH $B/ms -o username=own,password=pw,uid=3000,gid=4000,vers=3.1.1,cifsacl,modefromsid,actimeo=0,closetimeo=0,nosharesock || echo FAIL ms
-mkdir $M/t/s; b=0; n=0
-grep $B/ms /proc/mounts
-for o in 0750 1755; do chmod $o $B/ms/t/s; echo "-- chmod $o: rc $?, reads back $(stat -c %a $B/ms/t/s), cifsacl mount $(stat -c %a $M/t/s)"; cacl t/s -U own%pw --numeric | grep ^ACL; getcifsacl $B/ms/t/s | grep ACL; done
-for a in 0 1 2 3 4 5 6 7; do for x in 0 1 2 3 4 5 6 7; do for y in 0 1 2 3 4 5 6 7; do for z in 0 1 2 3 4 5 6 7; do
-	chmod $a$x$y$z $B/ms/t/s; n=$((n+1)); g=$(stat -c %a $B/ms/t/s); [ $((0$g)) = $((0$a$x$y$z)) ] || { b=$((b+1)); [ $b -gt 3 ] || echo "  $a$x$y$z reads back $g"; }
-done; done; done; done
-echo "RESULT modefromsid: $n modes, read back different $b"
 echo "RESULT splats: $(dmesg | grep -v Speculative | grep -cE 'BUG|KASAN:|UBSAN:|WARNING:|refcount_t')"; dmesg | grep -v Speculative | grep -E 'BUG|KASAN:|UBSAN:|WARNING:' | head
