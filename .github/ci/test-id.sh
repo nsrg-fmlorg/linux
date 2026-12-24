@@ -21,20 +21,62 @@ rpc.mountd
 echo 10 > /proc/fs/nfsd/nfsv4leasetime
 echo 10 > /proc/fs/nfsd/nfsv4gracetime
 rpc.nfsd 4
-python3 "$(dirname "$0")/rewrite.py" 1234567890 4294967296 &
-p=$!
-sleep 2
 is() { [ "$2" = "$3" ] && echo "PASS: $1 is $2" || echo "FAIL: $1 is $2, not $3"; }
 timeout 60 mount -t nfs -o vers=4.2,noac 127.0.0.1:/ $B/c || echo "FAIL: mount"
 is "without the proxy, f" "$(timeout 30 stat -c %u:%g $B/c/f)" 1234567890:1234567890
 umount $B/c
-timeout 60 mount -t nfs -o vers=4.2,noac,port=2050 127.0.0.1:/ $B/c || echo "FAIL: mount through the proxy"
-u=$(timeout 60 stat -c %u:%g $B/c/f)
-echo "MEASURE: 4294967296 is shown as $u"
-case "$u" in 0:*|*:0|'') echo "FAIL: 4294967296 became $u";; *) echo "PASS: 4294967296 is not root";; esac
-is "a small id" "$(timeout 30 stat -c %u:%g $B/c/plain)" 1000:1000
-is "the largest id" "$(timeout 30 stat -c %u:%g $B/c/max)" 4294967294:4294967294
-umount $B/c
-kill $p
+
+port=2050
+sent() {	# what the server says, and what the client is to make of it
+	python3 "$(dirname "$0")/rewrite.py" $port 1234567890 "$1" &
+	p=$!
+	sleep 1
+	timeout 60 mount -t nfs -o vers=4.2,noac,port=$port 127.0.0.1:/ $B/c || echo "FAIL: mount through the proxy"
+	is "$1" "$(timeout 30 stat -c %u:%g $B/c/f)" $2:$2
+	is "beside $1, a small id" "$(timeout 30 stat -c %u:%g $B/c/plain)" 1000:1000
+	is "beside $1, the largest id" "$(timeout 30 stat -c %u:%g $B/c/max)" 4294967294:4294967294
+	umount $B/c
+	kill $p
+	port=$((port + 1))
+}
+nobody=4294967294	# (uid_t)-2: the client has no id for this owner
+sent 4294967296 $nobody
+sent 4294968296 $nobody
+sent 04294967296 $nobody
+sent -4294967296 $nobody
+sent -1 $nobody
+sent 0000004294967296 $nobody
+sent 99999999999999999999999999999999999999994294967296 $nobody
+sent 18446744073709551616 $nobody
+sent 4294967295 $nobody
+sent 0 0
+sent 7 7
+sent 01000 1000
+sent 00000000000000001000 1000
+sent 4294967293 4294967293
+
+# The flexfiles layout has the ids for the data server as strings too.  nfsd
+# is its own data server there, over NFSv3 and past the proxy.
+exportfs -ua
+exportfs -i -o rw,insecure,no_subtree_check,no_root_squash,fsid=0,pnfs 127.0.0.1:$B/s
+ff() {	# what stands in for the id, and whether to use the data server
+	python3 "$(dirname "$0")/rewrite.py" $port 1234567890 "$1" &
+	p=$!
+	sleep 1
+	chmod 666 $B/s/f
+	timeout 60 mount -t nfs -o vers=4.2,port=$port 127.0.0.1:/ $B/c || echo "FAIL: mount pnfs"
+	w0=$(awk '$1 == "proc3" { print $10 }' /proc/net/rpc/nfsd)
+	date +%s%N > /run/want; timeout 90 sh -c "cat /run/want > $B/c/f && sync $B/c/f" || echo "FAIL: write with $1"
+	w1=$(awk '$1 == "proc3" { print $10 }' /proc/net/rpc/nfsd)
+	awk '/LAYOUTGET:/ { print "MEASURE: LAYOUTGET ops", $2 }' /proc/self/mountstats
+	cmp -s /run/want $B/s/f && echo "PASS: layout with $1: the data is there" || echo "FAIL: layout with $1: other data"
+	[ $((w1 - w0)) -gt 0 ] && d=yes || d=no
+	is "layout with $1: written through the data server" $d $2
+	umount $B/c
+	kill $p
+	port=$((port + 1))
+}
+ff 1234567890 yes
+ff 4294967296 no
 exportfs -ua
 rpc.nfsd 0
