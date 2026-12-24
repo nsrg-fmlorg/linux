@@ -74,6 +74,7 @@ for o in 0755 1755 1750; do
 done
 cacl t/r -U own%pw --numeric | grep ^ACL; rm -f $M/t/r/v
 sh $H/same.sh $B/share $M
+. $H/more.sh
 echo "== dir_mode and file_mode with a sticky bit"
 mkdir $B/mk $M/t/k; echo a > $M/t/k/f; mount -t cifs $SH $B/mk -o username=own,password=pw,uid=3000,gid=4000,vers=3.1.1,cifsacl,actimeo=0,closetimeo=0,nosharesock,dir_mode=01755,file_mode=01644 || echo FAIL mk
 cacl t/k -U own%pw --set "ACL:own:ALLOWED/0x0/0x001f01ff,ACL:S-1-1-0:ALLOWED/0x0/0x001200a9" >/dev/null; echo "RESULT dir_mode=01755, owner full and others read: $(stat -c %04a $B/mk/t/k), without: $(stat -c %04a $M/t/k)"
