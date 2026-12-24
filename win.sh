@@ -12,10 +12,12 @@ if [ $1 = one ]; then
 	bad=0; n=0; rb=
 	for a in 0 1; do for u in 0 1 2 3 4 5 6 7; do for g in 0 2 5 6 7; do for o in 0 1 2 4 5 7; do
 		m=$a$u$g$o; chmod $m $M/t/one; c=$((u & g)); w=$a; [ $((o & 2)) != 0 ] || w=0
-		r=$(stat -c %04a $M/t/one); n=$((n+1)); [ $r = $w$c$c$o ] || { bad=$((bad+1)); rb="$rb $m:$r"; }
+		r=$(stat -c %04a $M/t/one); n=$((n+1)); [ $r = $w$c$((c & o))$o ] || { bad=$((bad+1)); rb="$rb $m:$r"; }
 	done; done; done; done
-	echo "RESULT one SID: $n modes, not the more restrictive one $bad:$(echo $rb | cut -c1-120)"
+	echo "RESULT one SID: $n modes, not as expected $bad:$(echo $rb | cut -c1-120)"
 	for m in 0755 0770 1777 1775; do chmod $m $M/t/one; echo "RESULT one SID $m: $(stat -c %04a $M/t/one)"; done; cacl t/one
+	chmod 0770 $M/t/one; mkdir $B/mg; mount -t cifs $SH $B/mg -o credentials=$B/cr.own,uid=3000,gid=4500,vers=3.1.1,cifsacl,actimeo=0,closetimeo=0,nosharesock || echo FAIL mg
+	setpriv --reuid 3100 --regid 4500 --clear-groups ls $B/mg/t/one >/dev/null 2>&1 && x=yes || x=no; echo "RESULT one SID, 0770, gid=4500: $(stat -c '%04a gid %g' $B/mg/t/one), another local user can list it: $x"; umount $B/mg
 	mkdir $B/mk; mount -t cifs $SH $B/mk -o credentials=$B/cr.own,uid=3000,gid=4000,vers=3.1.1,cifsacl,actimeo=0,closetimeo=0,nosharesock,dir_mode=01755 || echo FAIL mk
 	for m in 0755 1755 0775 0777 1777; do chmod $m $B/mk/t/k; echo "RESULT dir_mode=01755, chmod $m: $(stat -c %04a $B/mk/t/k)"; done
 	umount $B/mk; umount $M; exit
