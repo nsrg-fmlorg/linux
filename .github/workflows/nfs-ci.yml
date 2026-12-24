@@ -84,17 +84,6 @@ jobs:
       - name: Build
         run: ccache -z; make CC='ccache gcc' -s -j$(nproc) bzImage modules; ccache -s | head -8
 
-      - name: Strictest warnings
-        if: matrix.series != 'debug'
-        run: |
-          sudo apt-get install -qy --no-install-recommends sparse
-          mkdir -p "$RUNNER_TEMP/logs"
-          o='fs/nfs/nfs4idmap.o fs/nfs/flexfilelayout/flexfilelayout.o'
-          rm -f $o
-          make W=123 C=2 $o > "$RUNNER_TEMP/logs/warn" 2>&1
-          sed -E 's/:[0-9]+:[0-9]+:/:/' "$RUNNER_TEMP/logs/warn" | grep -E '^fs/nfs/(nfs4idmap|flexfilelayout)' | grep -E 'warning|error' | sort | uniq -c > "$RUNNER_TEMP/logs/warn.sum" || true
-          wc -l "$RUNNER_TEMP/logs/warn.sum"
-
       - uses: actions/cache/save@v4
         with:
           path: /home/runner/.cache/ccache
