@@ -1,5 +1,5 @@
 # The owner and the group are one SID. $1: share path, $2: mount
-D=$1/t/one; mkdir $2/t/one
+D=$1/t/one; mkdir $2/t/one; chmod 0777 $2/t/one # makes the xattr
 python3 - $D <<'P'
 import sys, os
 from samba.dcerpc import xattr
