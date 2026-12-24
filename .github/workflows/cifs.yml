@@ -9,7 +9,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: |
-          sudo apt-get update -q; sudo apt-get install -qy --no-install-recommends samba samba-vfs-modules smbclient acl attr >/dev/null
+          sudo apt-get update -q; sudo apt-get install -qy --no-install-recommends samba samba-vfs-modules smbclient python3-samba acl attr >/dev/null
           sudo systemctl stop smbd nmbd || :; sudo pkill -x smbd || :
           sudo groupadd -g 4000 smbg; sudo useradd -M -u 3000 -g smbg own; sudo useradd -M -u 3001 -g smbg gm
           sudo sh order.sh 2>&1

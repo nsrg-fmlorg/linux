@@ -28,12 +28,8 @@ cat > $B/smb.conf <<C
 C
 for u in own gm; do printf 'pw\npw\n' | smbpasswd -c $B/smb.conf -a -s $u; done >/dev/null 2>&1
 smbd -s $B/smb.conf -D; sleep 2; smbd -V
-A="ACL:own:ALLOWED/0x0/0x001f01ff"; D="ACL:S-1-22-2-4000:DENIED/0x0/0x00000009"; E="ACL:S-1-1-0:ALLOWED/0x0/0x001200a9"
-for s in posix xattr; do
-	for o in "$D,$A,$E" "$A,$D,$E"; do
-		f=f$((i=i+1)); echo a > $B/share/$s/$f; chown own:smbg $B/share/$s/$f; chmod 600 $B/share/$s/$f; l=$(wc -l < $B/log)
-		echo "=== $s $o"; smbcacls -s $B/smb.conf //127.0.0.1/$s $f -U own%pw --set "$o"; echo "RESULT $s $f: smbcacls rc $?, mode $(stat -c %a $B/share/$s/$f)"
-		smbcacls -s $B/smb.conf //127.0.0.1/$s $f -U own%pw --numeric
-		tail -n +$l $B/log | grep -aE 'malformed|cannot set|set_nt_acl|status\[NT_STATUS|SMB2_OP_SETINFO|NT_STATUS_ACCESS|unpack_canon|fset_nt_acl' | cut -c1-200 | uniq -c | head -40
-	done
-done
+for s in posix xattr; do for o in DAE ADE; do
+	f=f$((i=i+1)); echo a > $B/share/$s/$f; chown own:smbg $B/share/$s/$f; chmod 600 $B/share/$s/$f; l=$(wc -l < $B/log)
+	python3 order.py $B/smb.conf $s $f $o; echo "  on disk $(stat -c %a $B/share/$s/$f) $(getfacl -cEn $B/share/$s/$f | tr '\n' ' ')"
+	tail -n +$l $B/log | grep -aE 'malformed|cannot set|set_nt_acl|smb2_setinfo|storing' | cut -c1-200
+done; done
