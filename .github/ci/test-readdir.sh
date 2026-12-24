@@ -77,6 +77,14 @@ run no_root_squash no_root_squash 0 0
 run no_root_squash root_squash 0 65534
 run root_squash no_root_squash 65534 0
 run root_squash all_squash,anonuid=7 65534 7
+# The same squash options, and the same but for the anonymous user
+run root_squash root_squash 65534 65534
+run all_squash,anonuid=7 all_squash,anonuid=7 7 7
+run all_squash,anonuid=7 all_squash,anonuid=9 7 9
+run root_squash,anonuid=9 root_squash,anonuid=7 9 7
+# Options of the flavor in use, not those of the export
+run no_root_squash sec=krb5,no_root_squash,sec=sys,root_squash 0 65534
+run sec=sys,no_root_squash,sec=krb5,root_squash sec=sys,no_root_squash 0 0
 
 creds() { echo 3 > /proc/sys/vm/drop_caches; sleep 2; awk '$1 == "cred_jar" || $1 == "cred" { print $2 }' /proc/slabinfo; }
 crossings() { i=0; while [ $i -lt $1 ]; do ls -f $B/cl > /dev/null; i=$((i+1)); done; }

@@ -1,0 +1,85 @@
+From a5dd8bc159f87d662c3eab8ed5ca5cfb71663873 Mon Sep 17 00:00:00 2001
+From: Showta Ishizaki <zakinko@snowrabbit.org>
+Date: Fri, 25 Dec 2026 07:48:08 +0900
+Subject: [PATCH] nfsd: switch users in READDIR only if the child export's
+ differs
+
+nfsd4_encode_entry4_fattr() sets the user of the child export for every
+mount point that it crosses.  Most of the time that is the user it has
+already: the exports under one directory tend to have the same squash
+options.  Each switch still allocates a struct cred, and with root_squash
+a group list, and frees the cred through RCU.
+
+Compare what nfsd_setuser() takes from the two exports, and leave the user
+alone if that is the same.
+
+Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
+---
+ fs/nfsd/auth.c    | 21 +++++++++++++++++++++
+ fs/nfsd/auth.h    |  3 +++
+ fs/nfsd/nfs4xdr.c |  3 ++-
+ 3 files changed, 26 insertions(+), 1 deletion(-)
+
+diff --git a/fs/nfsd/auth.c b/fs/nfsd/auth.c
+index 5ef9a0466..0e4a71a5d 100644
+--- a/fs/nfsd/auth.c
++++ b/fs/nfsd/auth.c
+@@ -88,6 +88,27 @@ int nfsd_setuser(struct svc_cred *cred, struct svc_export *exp)
+ 	return -ENOMEM;
+ }
+ 
++/**
++ * nfsd_same_user - Check whether two exports map a client to the same user
++ * @cred: the client's credential
++ * @a: one export
++ * @b: the other export
++ *
++ * This compares what nfsd_setuser() takes from the export.  The anonymous
++ * ids count without squashing too: they stand in for ids that are not valid.
++ *
++ * Return: true if nfsd_setuser() would set the same user for both.
++ */
++bool nfsd_same_user(struct svc_cred *cred, struct svc_export *a,
++		    struct svc_export *b)
++{
++	int differ = nfsexp_flags(cred, a) ^ nfsexp_flags(cred, b);
++
++	return !(differ & (NFSEXP_ROOTSQUASH | NFSEXP_ALLSQUASH)) &&
++	       uid_eq(a->ex_anon_uid, b->ex_anon_uid) &&
++	       gid_eq(a->ex_anon_gid, b->ex_anon_gid);
++}
++
+ /**
+  * nfsd_user_namespace - Get user_namespace in effect for an RPC request
+  * @rqstp: RPC execution context
+diff --git a/fs/nfsd/auth.h b/fs/nfsd/auth.h
+index 832bc9579..97fe557b0 100644
+--- a/fs/nfsd/auth.h
++++ b/fs/nfsd/auth.h
+@@ -18,6 +18,9 @@ struct svc_rqst;
+  */
+ int nfsd_setuser(struct svc_cred *cred, struct svc_export *exp);
+ 
++bool nfsd_same_user(struct svc_cred *cred, struct svc_export *a,
++		    struct svc_export *b);
++
+ struct user_namespace *nfsd_user_namespace(const struct svc_rqst *rqstp);
+ 
+ #endif /* LINUX_NFSD_AUTH_H */
+diff --git a/fs/nfsd/nfs4xdr.c b/fs/nfsd/nfs4xdr.c
+index ee50bd1a7..467ba25b6 100644
+--- a/fs/nfsd/nfs4xdr.c
++++ b/fs/nfsd/nfs4xdr.c
+@@ -4691,7 +4691,8 @@ nfsd4_encode_entry4_fattr(struct nfsd4_readdir *cd, const char *name,
+ 		 * Squash options are per export, and fh_verify() applied only
+ 		 * those of the directory's export.
+ 		 */
+-		if (exp != cd->rd_fhp->fh_export) {
++		if (!nfsd_same_user(&cd->rd_rqstp->rq_cred, exp,
++				    cd->rd_fhp->fh_export)) {
+ 			saved = get_current_cred();
+ 			nfserr = nfserrno(nfsd_setuser(&cd->rd_rqstp->rq_cred,
+ 						       exp));
+-- 
+2.54.0 (Apple Git-157)
+
