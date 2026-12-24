@@ -1,0 +1,38 @@
+name: Small kernels to test modules with
+# Vanilla sources, with and without KASAN, small enough for a slow machine
+on:
+  push:
+    branches: [lxlfs-small]
+permissions: { contents: read }
+concurrency: { group: lxlfs-small, cancel-in-progress: true }
+jobs:
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    container: { image: 'debian:trixie', options: '--device /dev/kvm' }
+    strategy: { fail-fast: false, matrix: { kind: [plain, kasan] } }
+    steps:
+      - run: |
+          apt-get -q update
+          apt-get -qy install --no-install-recommends build-essential bc bison flex libelf-dev libssl-dev rsync kmod cpio debhelper python3 perl curl xz-utils ca-certificates busybox-static e2fsprogs qemu-system-x86 seabios ipxe-qemu >/dev/null
+      - uses: actions/checkout@v4
+        with: { sparse-checkout: ci }
+      - run: |
+          set -e
+          curl -sSfL https://cdn.kernel.org/pub/linux/kernel/v7.x/linux-7.4.tar.xz | tar -xJf -
+          cp ci/kconfig.small frag; [ ${{ matrix.kind }} = plain ] || cat ci/kconfig.kasan >> frag
+          echo 'CONFIG_LOCALVERSION="-${{ matrix.kind }}"' >> frag
+          cd linux-7.4; export KBUILD_BUILD_USER=ci KBUILD_BUILD_HOST=ci
+          make -s tinyconfig; ./scripts/kconfig/merge_config.sh -m .config ../frag >/dev/null; make -s olddefconfig
+          grep = ../frag | grep -v '^#' | while read l; do grep -qxF "$l" .config || echo "missing $l"; done
+          make -s -j$(nproc) bindeb-pkg DPKG_FLAGS=-d
+          mkdir ../out; cp .config ../out/config; cp arch/x86/boot/bzImage ../out; cp ../linux-headers-*.deb ../out; size vmlinux; ls -l ../out
+      - run: |
+          mkdir -p r/bin r/proc r/sys r/dev; cp /bin/busybox r/bin; ln -s busybox r/bin/sh
+          printf '#!/bin/sh\nbusybox mount -t proc proc /proc\nbusybox cat /proc/net/pnp /proc/meminfo | busybox head -12\necho INIT DONE\nbusybox poweroff -f\n' > r/init; chmod 755 r/init
+          mke2fs -q -t ext4 -d r r.img 32M
+          timeout 100 qemu-system-x86_64 -enable-kvm -cpu host -smp 2 -m 320 -no-reboot -kernel out/bzImage -append 'root=/dev/vda rw console=ttyS0 ip=dhcp init=/init' -drive if=virtio,format=raw,file=r.img -nic user,model=virtio-net-pci -display none -serial file:c.log -monitor none || true
+          tail -40 c.log; grep -q 'INIT DONE' c.log
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: 'small-${{ matrix.kind }}', path: out, retention-days: 7 }
