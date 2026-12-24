@@ -21,5 +21,7 @@ cat > $B/smb.conf <<C
 C
 printf 'pw\npw\n' | $O/bin/smbpasswd -c $B/smb.conf -a -s own
 $O/sbin/smbd -s $B/smb.conf -D; sleep 2
-python3 wire.py $1 $B/share
+printf '[global]\n\tworkgroup = WORKGROUP\n\tclient min protocol = SMB2\n' > $B/client.conf
+smbclient -s $B/client.conf //127.0.0.1/posix -U own%pw -c ls | head -3
+python3 wire.py $1 $B/share $B/client.conf || tail -n 20 $B/log
 kill $(cat $B/pid/smbd.pid); sleep 1; grep -aiE 'panic|INTERNAL ERROR' $B/log | head -3

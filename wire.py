@@ -5,8 +5,8 @@ from samba.dcerpc import security
 from samba.samba3 import libsmb_samba_internal as libsmb
 from samba.samba3 import param
 name, share = sys.argv[1:3]
-lp = param.get_context(); lp.load('/etc/samba/smb.conf')
-creds = Credentials(); creds.set_username('own'); creds.set_password('pw'); creds.set_domain('')
+lp = param.get_context(); lp.load(sys.argv[3])
+creds = Credentials(); creds.guess(lp); creds.set_username('own'); creds.set_password('pw'); creds.set_domain('WORKGROUP')
 c = libsmb.Conn('127.0.0.1', 'posix', lp=lp, creds=creds)
 info = security.SECINFO_OWNER | security.SECINFO_GROUP | security.SECINFO_DACL
 tests = (

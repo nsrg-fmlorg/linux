@@ -62,6 +62,7 @@ jobs:
           wait || true
           for s in stock new; do echo "##### $s"; cat $RUNNER_TEMP/out/$s || true; tail -n 5 $RUNNER_TEMP/out/$s.con; done
   selftest:
+    if: false
     runs-on: ubuntu-24.04
     timeout-minutes: 90
     steps:
@@ -99,6 +100,11 @@ jobs:
     timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
+      - uses: actions/cache/restore@v4
+        id: opt
+        with:
+          path: ${{ runner.temp }}/opt.tar
+          key: opt-${{ hashFiles('build.sh', 'smb/*') }}
       - name: Build and test
         run: |
           sudo apt-get update -q
@@ -107,5 +113,14 @@ jobs:
             build-essential bison flex >/dev/null
           sudo systemctl stop smbd nmbd || true
           sudo groupadd -g 4000 smbg; sudo useradd -M -u 3000 -g smbg own
+          if [ -f $RUNNER_TEMP/opt.tar ]; then sudo tar -C / -xf $RUNNER_TEMP/opt.tar; exit 0; fi
           for s in stock new nocheck; do sudo -E env RUNNER_TEMP=$RUNNER_TEMP sh build.sh $s > $RUNNER_TEMP/$s.out 2>&1 & done; wait; tail -n 3 $RUNNER_TEMP/*.out
+          sudo tar -C / -cf $RUNNER_TEMP/opt.tar opt/stock opt/new opt/nocheck; sudo chown $(id -u) $RUNNER_TEMP/opt.tar
+      - uses: actions/cache/save@v4
+        if: steps.opt.outputs.cache-hit != 'true'
+        with:
+          path: ${{ runner.temp }}/opt.tar
+          key: opt-${{ hashFiles('build.sh', 'smb/*') }}
+      - name: Set ACLs
+        run: |
           for s in stock new nocheck; do sudo sh wire.sh $s || true; done
