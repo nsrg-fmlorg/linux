@@ -1,4 +1,4 @@
-From 81b40f2fbd8b09056bf8748582ff07186aaba18c Mon Sep 17 00:00:00 2001
+From 947a759179cbddc0e2b49ccd8ef25aa9f31663a7 Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Thu, 24 Dec 2026 21:18:03 +0900
 Subject: [PATCH 1/2] tests: expect the POSIX ACL mapping to take a deny ACE
@@ -12,17 +12,26 @@ BUG: https://bugzilla.samba.org/show_bug.cgi?id=10072
 
 Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
 ---
- python/samba/tests/posixacl.py        | 73 +++++++++++++++++++++++++++
+ python/samba/tests/posixacl.py        | 78 ++++++++++++++++++++++++++-
  selftest/knownfail.d/deny_after_allow |  2 +
  source4/torture/smb2/acls.c           | 22 +++++---
- 3 files changed, 91 insertions(+), 6 deletions(-)
+ 3 files changed, 95 insertions(+), 7 deletions(-)
  create mode 100644 selftest/knownfail.d/deny_after_allow
 
 diff --git a/python/samba/tests/posixacl.py b/python/samba/tests/posixacl.py
-index a82fa76..14a4c4c 100644
+index a82fa76..15ba753 100644
 --- a/python/samba/tests/posixacl.py
 +++ b/python/samba/tests/posixacl.py
-@@ -313,6 +313,79 @@ class PosixAclMappingTests(SmbdBaseTests):
+@@ -21,7 +21,7 @@
+ from samba.ntacls import setntacl, getntacl, checkset_backend
+ from samba.dcerpc import security, smb_acl, idmap
+ from samba.tests.smbd_base import SmbdBaseTests
+-from samba import provision
++from samba import NTSTATUSError, provision
+ import os
+ from samba.samba3 import smbd, passdb
+ from samba.samba3 import param as s3param
+@@ -313,6 +313,82 @@ class PosixAclMappingTests(SmbdBaseTests):
          self.assertEqual(posix_acl.acl[4].a_type, smb_acl.SMB_ACL_MASK)
          self.assertEqual(posix_acl.acl[4].a_perm, 7)
  
@@ -37,8 +46,11 @@ index a82fa76..14a4c4c 100644
 +        group_SID = s4_passdb.gid_to_sid(st.st_gid)
 +        sddl = "O:%sG:%sD:" % (user_SID, group_SID) + \
 +            sddl.replace("{owner}", str(user_SID)).replace("{group}", str(group_SID))
-+        setntacl(self.lp, path, sddl, DOM_SID,
-+                 self.get_session_info(), use_ntvfs=False)
++        try:
++            setntacl(self.lp, path, sddl, DOM_SID,
++                     self.get_session_info(), use_ntvfs=False)
++        except NTSTATUSError as e:
++            self.fail(e)
 +        posix_acl = smbd.get_sys_acl(path, acl_type, self.get_session_info())
 +        perms = {}
 +        for entry in posix_acl.acl:

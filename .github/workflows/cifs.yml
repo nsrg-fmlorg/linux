@@ -16,7 +16,7 @@ jobs:
           sudo apt-get update -q
           sudo apt-get install -qy --no-install-recommends qemu-system-x86 busybox-static \
             samba samba-vfs-modules python3-samba smbclient cifs-utils keyutils libnl-genl-3-200 acl attr \
-            libparse-yapp-perl libjson-perl libgnutls28-dev libacl1-dev libattr1-dev libpopt-dev libtasn1-bin zlib1g-dev pkg-config python3-dev \
+            libparse-yapp-perl libjson-perl libgnutls28-dev libacl1-dev libattr1-dev libpopt-dev libtasn1-bin comerr-dev zlib1g-dev pkg-config python3-dev \
             build-essential bc bison flex libelf-dev libssl-dev dwarves ccache sparse \
             virtiofsd zstd kmod iproute2 >/dev/null
           sudo pip3 install -q --break-system-packages virtme-ng
@@ -86,7 +86,7 @@ jobs:
           t posixacl 'samba.tests.posixacl' || rc=1
           for i in acl_xattr inherit_owner large_acl give_owner smbcacls; do t $i blackbox.$i || rc=1; done
           t source samba.tests.source || rc=1
-          t codespell codespell || rc=1
+          sudo pip3 install -q --break-system-packages codespell; codespell ../smb/*.patch && echo RESULT codespell ok || rc=1
           exit $rc
       - uses: actions/upload-artifact@v4
         if: always()
