@@ -15,7 +15,7 @@ cat > $B/smb.conf <<C
 	max log size = 0
 	interfaces = lo
 	bind interfaces only = yes
-	smb ports = 4450
+	smb ports = 445
 	disable netbios = yes
 	load printers = no
 [posix]
@@ -32,8 +32,8 @@ A="ACL:own:ALLOWED/0x0/0x001f01ff"; D="ACL:S-1-22-2-4000:DENIED/0x0/0x00000009";
 for s in posix xattr; do
 	for o in "$D,$A,$E" "$A,$D,$E"; do
 		f=f$((i=i+1)); echo a > $B/share/$s/$f; chown own:smbg $B/share/$s/$f; chmod 600 $B/share/$s/$f; l=$(wc -l < $B/log)
-		echo "=== $s $o"; smbcacls -p 4450 -s $B/smb.conf //127.0.0.1/$s $f -U own%pw --set "$o"; echo "RESULT $s $f: smbcacls rc $?, mode $(stat -c %a $B/share/$s/$f)"
-		smbcacls -p 4450 -s $B/smb.conf //127.0.0.1/$s $f -U own%pw --numeric
+		echo "=== $s $o"; smbcacls -s $B/smb.conf //127.0.0.1/$s $f -U own%pw --set "$o"; echo "RESULT $s $f: smbcacls rc $?, mode $(stat -c %a $B/share/$s/$f)"
+		smbcacls -s $B/smb.conf //127.0.0.1/$s $f -U own%pw --numeric
 		tail -n +$l $B/log | grep -aE 'malformed|cannot set|set_nt_acl|status\[NT_STATUS|SMB2_OP_SETINFO|NT_STATUS_ACCESS|unpack_canon|fset_nt_acl' | cut -c1-200 | uniq -c | head -40
 	done
 done
