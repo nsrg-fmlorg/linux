@@ -1,8 +1,8 @@
-From 36ae6e54eb9a33cb77d5c09d7678d7f62d021b10 Mon Sep 17 00:00:00 2001
+From 88bed1cb3b47a93e2247e0a38deae472f79c4b69 Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
-Date: Thu, 24 Dec 2026 01:50:48 +0900
-Subject: [PATCH 1/2] smb: client: use the rights that the mode means in chmod
- with cifsacl
+Date: Thu, 24 Dec 2026 13:43:33 +0900
+Subject: [PATCH v2 1/2] smb: client: use the rights that the mode means in
+ chmod with cifsacl
 
 On a mount with cifsacl, chmod turns each class of the mode into an ACE
 that allows, and into one that denies if a later class has more bits.
@@ -20,6 +20,11 @@ only what the class is not allowed itself. A class with no bits gets
 READ_CONTROL and SYNCHRONIZE at most: Samba without acl_xattr takes
 FILE_READ_EA for r.
 
+The ACE that denies the group now comes after the one that allows the
+owner if they have any right in common, not only for r, w and x. An
+owner who is in the group would lose that right otherwise. So more modes
+get a deny ACE after an allow ACE, as 0705 does already.
+
 With 0, 2, 4 and 6 for each class, 18 of the 64 modes gave a class less
 than the mode. Now all of them give what the mode says, and all 512
 modes read back as before. FILE_DELETE_CHILD stays as it is here, since
@@ -31,11 +36,11 @@ Fixes: 97837582bc1e ("[CIFS] Allow setting mode via cifs acl")
 Fixes: 0f22053e811c ("cifs: Fix unix perm bits to cifsacl conversion for "other" bits.")
 Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
 ---
- fs/smb/client/cifsacl.c | 87 +++++++++++++++++++++++++++++------------
- 1 file changed, 61 insertions(+), 26 deletions(-)
+ fs/smb/client/cifsacl.c | 91 ++++++++++++++++++++++++++++-------------
+ 1 file changed, 63 insertions(+), 28 deletions(-)
 
 diff --git a/fs/smb/client/cifsacl.c b/fs/smb/client/cifsacl.c
-index d0f6a55..224cd0e 100644
+index d0f6a55..9e1a966 100644
 --- a/fs/smb/client/cifsacl.c
 +++ b/fs/smb/client/cifsacl.c
 @@ -776,27 +776,51 @@ static __u16 cifs_copy_ace(struct smb_ace *dst, struct smb_ace *src, struct smb_
@@ -136,7 +141,8 @@ index d0f6a55..224cd0e 100644
  	}
  
  	/* Group DENY ACE does not conflict with owner ALLOW ACE. Keep in preferred order*/
- 	if (deny_group_mode && !(deny_group_mode & (user_mode >> 3))) {
+-	if (deny_group_mode && !(deny_group_mode & (user_mode >> 3))) {
++	if (deny_group_mode && !(deny_group_access & user_access)) {
  		pnntace = (struct smb_ace *) (nacl_base + nsize);
 -		nsize += fill_ace_for_sid(pnntace, pgrpsid, deny_group_mode,
 -				0070, ACCESS_DENIED, false);
@@ -153,7 +159,8 @@ index d0f6a55..224cd0e 100644
  	num_aces++;
  
  	/* Group DENY ACE conflicts with owner ALLOW ACE. So keep it after. */
- 	if (deny_group_mode && (deny_group_mode & (user_mode >> 3))) {
+-	if (deny_group_mode && (deny_group_mode & (user_mode >> 3))) {
++	if (deny_group_mode && (deny_group_access & user_access)) {
  		pnntace = (struct smb_ace *) (nacl_base + nsize);
 -		nsize += fill_ace_for_sid(pnntace, pgrpsid, deny_group_mode,
 -				0070, ACCESS_DENIED, false);

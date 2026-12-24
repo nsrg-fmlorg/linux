@@ -1,8 +1,8 @@
-From 415d83f7ea8bcb83686cc3eb8ca01b511b6a7048 Mon Sep 17 00:00:00 2001
+From 40564d373d7856d87f609cff5f23e4dd0b410f32 Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
-Date: Thu, 24 Dec 2026 01:50:48 +0900
-Subject: [PATCH 2/2] smb: client: give FILE_DELETE_CHILD only to those who can
- write
+Date: Thu, 24 Dec 2026 13:43:33 +0900
+Subject: [PATCH v2 2/2] smb: client: give FILE_DELETE_CHILD only to those who
+ can write
 
 On a mount with cifsacl, chmod without a sticky bit gives the group and
 everyone FILE_DELETE_CHILD, whatever the mode is. So in a directory with
@@ -30,7 +30,7 @@ Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
  1 file changed, 25 insertions(+), 7 deletions(-)
 
 diff --git a/fs/smb/client/cifsacl.c b/fs/smb/client/cifsacl.c
-index 224cd0e..0919cb7 100644
+index 9e1a966..5fd0073 100644
 --- a/fs/smb/client/cifsacl.c
 +++ b/fs/smb/client/cifsacl.c
 @@ -712,7 +712,10 @@ static void access_flags_to_mode(__le32 ace_flags, int type, umode_t *pmode,
