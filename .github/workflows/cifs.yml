@@ -42,7 +42,7 @@ jobs:
           for i in $(cat $GITHUB_WORKSPACE/k/kconfig); do grep -qx "$i" .config || echo "not set: $i"; done
       - name: Build
         run: |
-          for s in stock new; do (sudo -E env PATH="$PATH" RUNNER_TEMP=$RUNNER_TEMP sh build.sh $s > $RUNNER_TEMP/$s.out 2>&1; echo $? > $RUNNER_TEMP/$s.rc) & done
+          for s in stock new; do (sudo -E env PATH="$PATH" RUNNER_TEMP=$RUNNER_TEMP sh build.sh $s > $RUNNER_TEMP/$s.out 2>&1 && echo 0 > $RUNNER_TEMP/$s.rc || echo 1 > $RUNNER_TEMP/$s.rc) & done
           export CCACHE_MAXSIZE=2G; cd $RUNNER_TEMP/linux
           for f in $GITHUB_WORKSPACE/k/cifs/*.patch; do patch -s -p1 < $f; done
           make -s -j$(nproc) CC="ccache gcc" bzImage; cp arch/x86/boot/bzImage $RUNNER_TEMP/after
@@ -77,13 +77,16 @@ jobs:
           t() { r=0; make test TESTS="$2" > ../t-$1.log 2>&1 || r=$?; echo "RESULT $1: rc $r $(grep -a 'ALL OK\|^FAILED\|ERROR: test' ../t-$1.log | tail -n 1)"; grep -aE '^(failure|error|xfail|UNEXPECTED)|\((failure|error|xfail)\)' ../t-$1.log | head -8 || :; return $r; }
           rc=0
           t test-only 'smb2.acls-with-sysacl' || rc=1
+          t test-only-posixacl 'samba.tests.posixacl' || rc=1
+          grep -ac '^UNEXPECTED\|^xfail\|\[xfail\]' ../t-test-only-posixacl.log || :
           git am -q ../smb/0002-*.patch
           make -j$(nproc) > ../build2.log 2>&1 || { grep -A8 error: ../build2.log | head -60; exit 1; }
           t acls 'smb2.acls' || rc=1
           t raw 'raw.acls' || rc=1
           t posixacl 'samba.tests.posixacl' || rc=1
-          t blackbox 'blackbox.(acl_xattr|inherit_owner|large_acl|give_owner|smbcacls)' || rc=1
-          t source '(samba.tests.source|samba.tests.codespell)' || rc=1
+          for i in acl_xattr inherit_owner large_acl give_owner smbcacls; do t $i blackbox.$i || rc=1; done
+          t source samba.tests.source || rc=1
+          t codespell codespell || rc=1
           exit $rc
       - uses: actions/upload-artifact@v4
         if: always()
