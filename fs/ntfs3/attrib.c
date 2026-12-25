@@ -2543,9 +2543,9 @@ int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
 				}
 			}
 
-			err = attr_pack_seg(ni, mi, attr, run,
-					    evcn1 - svcn - eat, &le_b, &attr_b,
-					    &mi_b);
+			err = attr_pack_part(ni, mi, attr, run,
+					     evcn1 - svcn - eat, &le_b,
+					     &attr_b, &mi_b);
 			if (err)
 				goto out;
 
