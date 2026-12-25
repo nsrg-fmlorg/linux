@@ -357,6 +357,10 @@ static int attr_set_size_res(struct ntfs_inode *ni, struct ATTRIB *attr,
 					     NULL);
 	}
 
+	/* data_off of an empty attribute may point into the header. */
+	if (!rsize && le16_to_cpu(attr->res.data_off) < SIZEOF_RESIDENT)
+		attr->res.data_off = SIZEOF_RESIDENT_LE;
+
 	if (dsize < 0) {
 		memmove(next + dsize, next, tail);
 	} else if (dsize > 0) {
