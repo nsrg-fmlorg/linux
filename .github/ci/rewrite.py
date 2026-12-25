@@ -3,7 +3,9 @@
 # another string, of any length.
 import socket, struct, sys, threading
 
-port, old, new = int(sys.argv[1]), sys.argv[2].encode(), sys.argv[3].encode()
+port, old = int(sys.argv[1]), sys.argv[2].encode()
+# With Python's escapes, as an argument cannot hold a NUL.
+new = sys.argv[3].encode().decode('unicode_escape').encode('latin-1')
 
 def full(s, n):
     b = b''

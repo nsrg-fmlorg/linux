@@ -54,6 +54,21 @@ sent 7 7
 sent 01000 1000
 sent 00000000000000001000 1000
 sent 4294967293 4294967293
+# What strtol() in nfsidmap takes for a number as well.
+sent '4294967296\0' $nobody
+sent '4294967296\0x@y' $nobody
+sent '+4294967296' $nobody
+sent ' 4294967296' $nobody
+sent '\t -4294967296' $nobody
+sent '4294967296\n' $nobody
+sent '4294967296x' $nobody
+sent '4294968296.5' $nobody
+sent '1000\0' 1000
+sent '+1000' 1000
+sent ' 1000' 1000
+sent '1000\n' 1000
+sent root@localdomain 0
+sent nosuchuser $nobody
 
 # The flexfiles layout has the ids for the data server as strings too.  nfsd
 # is its own data server there, over NFSv3 and past the proxy.
@@ -78,5 +93,6 @@ ff() {	# what stands in for the id, and whether to use the data server
 }
 ff 1234567890 yes
 ff 4294967296 no
+ff ' 4294967296' no
 exportfs -ua
 rpc.nfsd 0
