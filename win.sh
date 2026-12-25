@@ -40,7 +40,7 @@ for m in 0600 0755 1755 1777 0604; do chmod $m $M/t/r; echo "-- $m: $(stat -c %a
 echo "== what the owner of a directory can delete there: a file of bob"
 n=0; more=0; less=0; mkdir -p $B/bc; mount -t cifs $SH $B/bc -o credentials=$B/cr.bob,uid=3002,gid=4001,vers=3.1.1,cifsacl,actimeo=0,closetimeo=0,nosharesock || echo FAIL bc
 for u in 0 1 2 3 4 5 6 7; do for g in 0 2 5 7; do for z in 0 2 5 7; do for a in 0 1; do
-	m=$a$u$g$z; chmod 0777 $M/t/r; echo b > $B/bc/t/r/o$n; chmod 0600 $B/bc/t/r/o$n; chmod $m $M/t/r
+	m=$a$u$g$z; chmod 0777 $M/t/r; echo b > $B/bc/t/r/o$n; chmod 0644 $B/bc/t/r/o$n; chmod $m $M/t/r
 	c=$((u & 2)); [ $a = 0 ] || [ $(((g | z) & 2)) = 0 ] || c=2 # a sticky bit needs it
 	rm -f $B/wown/t/r/o$n 2>/dev/null; sleep 0.1
 	if [ -e $M/t/r/o$n ]; then [ $c = 0 ] || { less=$((less+1)); echo "  $m cannot delete"; }; else [ $c != 0 ] || { more=$((more+1)); [ $more -gt 5 ] || echo "  $m deletes"; }; fi

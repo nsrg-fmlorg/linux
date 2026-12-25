@@ -50,7 +50,8 @@ for name, isdir in (('t\\f', False), ('t\\d', True)):
             back += 1
             if back <= 5: print('  %s %04o reads back %04o' % (name, mode, got))
         for u, sh in (('own', 6), ('gm', 3), ('bob', 0)):
-            w = want(mode >> sh & 7, mode & 0o1000)
+            w = want(mode >> sh & 7, mode & 0o1000 and u != 'own')
+            if u == 'own' and mode & 0o1000 and mode & 0o022: w.add(DC)
             if u == 'own':
                 # the owner has these besides r, w and x, also as a group member
                 w |= ({DC} if mode & 0o1000 and mode & 0o022 else set()) | ({REA, WEA, WA, DEL, WDAC, WO} if mode >> 6 & 7 else set())
