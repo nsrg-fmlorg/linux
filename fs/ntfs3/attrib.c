@@ -2373,6 +2373,8 @@ check_seg:
 				goto out;
 			}
 
+			/* The clusters are free now, forget the runs too. */
+			run_truncate(run, 0);
 			done += evcn1 - svcn;
 			if (evcn1 >= alen)
 				break;
