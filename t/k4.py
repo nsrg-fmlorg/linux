@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 # Small index blocks, file handles of streams, many small streams, failed rename().
 #   k4.py <out> <kernel name> <section>...
-import ctypes, glob, os, random, re, struct, sys
+import ctypes, glob, os, random, re, struct, sys, threading, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import ads, rework
 from rework import *
@@ -786,6 +786,119 @@ def s_empty():
 
 def frags(k):
 	r = sh('ntfsinfo -f -F %s -v %s | grep -cE "VCN *LCN|^\\s+0x[0-9a-f]+\\s+0x"' % (k, IMG), True).stdout; return range(int(r or 0))
+
+def leak_ops(seed, kind, count, sync):
+	"""A list of operations on some streams or files. Sizes are set as in s_stress()."""
+	r = random.Random(seed); st = {}; out = []; no = 0
+	for i in range(count):
+		c = r.randrange(9)
+		if len(st) < 6 or c == 8 and len(st) < 12:
+			n = 'f%d%sp%ds%d' % (r.randrange(8), ':' if kind == 'streams' else '_', seed, no); no += 1; st[n] = 0
+		else:
+			n = r.choice(sorted(st))
+		if c == 0:
+			out.append(('unlink', n)); del st[n]
+		elif c < 5:
+			o, l = r.randrange(st[n] + 1), r.choice((10, 300, 5000, 60000)); out.append(('write', n, o, l)); st[n] = max(st[n], o + l)
+		elif c < 7:
+			l = r.choice((0, 100, 3000, 90000)); out.append(('trunc', n, l)); st[n] = l
+		elif c == 7:
+			out.append(('fsync', n))
+		else:
+			out.append(('open', n))
+		if sync and r.randrange(12) == 0:
+			out.append(('sync',))
+		if sync and r.randrange(12) == 0:
+			out.append(('drop',))
+	return out
+
+def leak_run(ops):
+	bad = {}
+	for q in ops:
+		try:
+			if q[0] == 'sync':
+				os.sync()
+			elif q[0] == 'drop':
+				os.sync(); open('/proc/sys/vm/drop_caches', 'w').write('3')
+			elif q[0] == 'unlink':
+				os.unlink(M + '/' + q[1])
+			else:
+				fd = os.open(M + '/' + q[1], os.O_RDWR | os.O_CREAT)
+				try:
+					if q[0] == 'write':
+						os.pwrite(fd, B[q[2]:q[2] + q[3]], q[2])
+					elif q[0] == 'trunc':
+						os.ftruncate(fd, q[2])
+					elif q[0] == 'fsync':
+						os.fsync(fd)
+					os.pread(fd, 200000, 0)
+				finally:
+					os.close(fd)
+		except OSError as e:
+			bad[(q[0], e.strerror)] = bad.get((q[0], e.strerror), 0) + 1
+	return bad
+
+def leak_vol(size='256M'):
+	fresh(size); mnt()
+	for i in range(8):
+		put('%s/f%d' % (M, i), b'%d' % i)
+	os.sync()
+
+def leak_count(ops):
+	leak_vol(); bad = leak_run(ops); um(); (f, l, t), m = d.state(IMG); return l, f, t, bad
+
+def ddmin(ops, test):
+	n = 2; runs = 0
+	while len(ops) > 1 and runs < 900:
+		k = max(1, len(ops) // n); hit = False
+		for i in range(0, len(ops), k):
+			c = ops[:i] + ops[i + k:]; runs += 1
+			if c and test(c):
+				ops = c; n = max(n - 1, 2); hit = True; break
+		if not hit:
+			if k == 1:
+				break
+			n = min(n * 2, len(ops))
+	return ops, runs
+
+def s_leak():
+	"""Clusters that stay in use without an owner: which operations of one process leave them, and the smallest list of them."""
+	for kind in ('streams', 'files'):
+		for sync in (False, True):
+			first = None; got = []
+			for seed in range(6):
+				ops = leak_ops(seed, kind, 600, sync); l, f, t, bad = leak_count(ops); got.append(l)
+				if l and first is None:
+					first = ops
+				if f or t or bad:
+					note('  %s, seed %d: in use but free %d, owned twice %d, errors %s' % (kind, seed, f, t, bad))
+			note('  one process, %s, %s: marked but unused %s' % (kind, 'sync and drop_caches between' if sync else 'no sync', got))
+			if first:
+				q, n = ddmin(first, lambda c: leak_count(c)[0] > 0); note('    smallest of %d (%d runs): %s -> %s' % (len(first), n, q, leak_count(q)))
+			dmesg('KASAN|BUG|WARNING|possible', 4)
+
+def s_leakmt():
+	"""The same with six processes at a time."""
+	for kind in ('streams', 'files'):
+		for flush in (False, True):
+			got = []; errs = []
+			for rnd in range(3):
+				leak_vol('2G'); kids = []; stop = []
+				for k in range(6):
+					pid = os.fork()
+					if not pid:
+						b = leak_run(leak_ops(k + 10 * rnd, kind, 1500, False)); print(k, b, flush=True); os._exit(1 if b else 0)
+					kids.append(pid)
+				def fl():
+					while not stop:
+						os.sync(); open('/proc/sys/vm/drop_caches', 'w').write('3'); time.sleep(.2)
+				if flush:
+					t = threading.Thread(target=fl); t.start()
+				errs.append([os.waitstatus_to_exitcode(os.waitpid(x, 0)[1]) for x in kids])
+				if flush:
+					stop.append(1); t.join()
+				um(); (f, l, tw), m = d.state(IMG); got.append((l, f, tw))
+			note('  six processes, %s, %s: (marked but unused, in use but free, owned twice) %s; exit %s' % (kind, 'sync and drop_caches beside' if flush else 'no sync', got, errs)); dmesg('KASAN|BUG|WARNING|possible', 4)
 
 if __name__ == '__main__':
 	for k, v in list(vars(d).items()) + list(vars(rework).items()) + list(globals().items()):
