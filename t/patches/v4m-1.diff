@@ -1,5 +1,5 @@
 diff --git a/fs/ntfs3/record.c b/fs/ntfs3/record.c
-index ac510b5..e5203d3 100644
+index ac510b5..b1bf396 100644
 --- a/fs/ntfs3/record.c
 +++ b/fs/ntfs3/record.c
 @@ -327,6 +327,14 @@ struct ATTRIB *mi_enum_attr(struct ntfs_inode *ni, struct mft_inode *mi,
@@ -7,8 +7,8 @@ index ac510b5..e5203d3 100644
  		goto out;
  
 +	/*
-+	 * The mapping pairs follow the header, which is longer in the first
-+	 * segment of a sparse or compressed attribute. It has total_size.
++	 * The mapping pairs follow the header. The header of a sparse or
++	 * compressed attribute is longer if svcn is 0, for total_size.
 +	 */
 +	if (t16 < (is_attr_ext(attr) && !svcn ? SIZEOF_NONRESIDENT_EX :
 +						SIZEOF_NONRESIDENT))

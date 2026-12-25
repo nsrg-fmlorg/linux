@@ -1,8 +1,8 @@
 diff --git a/fs/ntfs3/attrib.c b/fs/ntfs3/attrib.c
-index 61786fd..53c93c9 100644
+index 61786fd..38e24c0 100644
 --- a/fs/ntfs3/attrib.c
 +++ b/fs/ntfs3/attrib.c
-@@ -822,6 +822,27 @@ int attr_set_size_ex(struct ntfs_inode *ni, enum ATTR_TYPE type,
+@@ -822,6 +822,28 @@ int attr_set_size_ex(struct ntfs_inode *ni, enum ATTR_TYPE type,
  
  			le = (struct ATTR_LIST_ENTRY *)((u8 *)le - le_sz);
  		} else {
@@ -18,14 +18,15 @@ index 61786fd..53c93c9 100644
 +			 * only the zero byte which ends the mapping pairs.
 +			 * mi_pack_runs() does not take an empty range.
 +			 */
-+			if (roff < SIZEOF_NONRESIDENT || nsize > asize ||
-+			    !mi_resize_attr(mi, attr,
-+					    (int)nsize - (int)asize)) {
-+				err = -EINVAL;
-+				goto bad_inode;
++			if (roff >= SIZEOF_NONRESIDENT && nsize <= asize) {
++				if (!mi_resize_attr(mi, attr,
++						    (int)nsize - (int)asize)) {
++					err = -EINVAL;
++					goto bad_inode;
++				}
++				memset(Add2Ptr(attr, roff), 0, nsize - roff);
++				attr_follow_base(&attr_b, mi_b, mi, attr, used);
 +			}
-+			memset(Add2Ptr(attr, roff), 0, nsize - roff);
-+			attr_follow_base(&attr_b, mi_b, mi, attr, used);
 +
  			attr->nres.evcn = cpu_to_le64((u64)vcn - 1);
  			mi->dirty = true;
