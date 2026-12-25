@@ -1047,17 +1047,17 @@ def g_opt(what):
 	sh('ntfs-3g -o streams_interface=windows,%s %s %s' % (what, IMG, M))
 
 def f_fill(name):
-	"""Let a small stream or an extended attribute fill the base record of the file. What did it, or None."""
-	sh('cp --sparse=always %s %s.t' % (IMG, IMG)); v = Vol(IMG); n, b = base_of(v, name); free = v.rs - struct.unpack_from('<I', b, 0x18)[0]; v.f.close(); seen = {}; p = M + '/' + name
+	"""Let a small stream or an extended attribute fill the record of the first segment of the file. What did it, or None."""
+	sh('cp --sparse=always %s %s.t' % (IMG, IMG)); v = Vol(IMG); room = lambda r: v.rs - struct.unpack_from('<I', v.rec(r), 0x18)[0]; n = v_segs(v, name)[1][0][2]; free = room(n); v.f.close(); seen = {}; p = M + '/' + name
 	for how in ('a stream, by ntfs-3g', 'a stream, by ntfs3', 'an extended attribute, by ntfs3'):
 		for size in range(free, 0, -4 if 'ext' in how else -8):
 			if '3g' in how:
 				g3(); r = err(lambda: put(p + ':z', A[:size])); g3um()
 			else:
 				mnt('ads'); r = err(lambda: put(p + ':z', A[:size]) if 'stream' in how else os.setxattr(p, 'user.z', A[:size])); os.sync(); um()
-			v = Vol(IMG); n, s = v_segs(v, name); f = v.rs - struct.unpack_from('<I', v.rec(n), 0x18)[0]; v.f.close(); k = (how, r, 'in the base record' if s[0][2] == n else 'moved'); seen[k] = min(seen.get(k, 9999), f)
-			if r == 'ok' and s[0][2] == n and f == 0:
-				return '%s of %d bytes; free %d, room for mapping pairs %d, segments %s' % (how, size, f, s[0][3], [t[:3] for t in s])
+			v = Vol(IMG); b, s = v_segs(v, name); f = room(s[0][2]); v.f.close(); k = (how, r); seen[k] = min(seen.get(k, 9999), f)
+			if r == 'ok' and f == 0:
+				return '%s of %d bytes; base record %d; free %d, room for mapping pairs %d, segments %s' % (how, size, b, f, s[0][3], [t[:3] for t in s])
 			sh('cp --sparse=always %s.t %s' % (IMG, IMG))
 	return 'no, least free bytes: %s' % seen
 
@@ -1107,10 +1107,10 @@ def s_full():
 		if e == 'ok':
 			del want[:o * c]
 		rd = lambda: err(lambda: 'right' if open(p, 'rb').read() == want else 'WRONG, %d bytes for %d' % (os.stat(p).st_size, len(want)))
-		x = rd(); err(os.sync); um(); v = Vol(IMG); s = v_segs(v, 'f')[1]; k = v_check(v); v.f.close(); mnt('force'); y = rd(); um()
-		note('    collapse of %d clusters: %s; read %s, after a new mount %s; segments %s, first runs %s; %s' % (o, e, x, y, [t[:4] for t in s], [q for t in s for q in t[4]][:3], k)); dmesg(BADMSG, 6)
 		if e != 'ok':		# do the clusters that are free now go to another file?
-			mnt('force'); r = err(lambda: put(M + '/n', B[:1000 * u])); os.sync(); um(); v = Vol(IMG); note('    another file is written: %s; %s' % (r, v_check(v))); v.f.close()
+			q = os.open(M + '/n', os.O_RDWR | os.O_CREAT); err(lambda: d.falloc(q, 0, 0, 20000 * c)); os.close(q)
+		x = rd(); err(os.sync); um(); v = Vol(IMG); s = v_segs(v, 'f')[1]; k = v_check(v); v.f.close(); mnt('force'); y = rd(); um()
+		note('    collapse of %d clusters: %s; read %s, after a new mount %s; segments %s, first runs %s; %s' % (o, e, x, y, [t[:4] for t in s], [q for t in s for q in t[4]][:3], k + ('' if e == 'ok' else ' (after fallocate() of 20000 clusters for another file)'))); dmesg(BADMSG, 6)
 	sh('rm -f %s.t' % IMG)
 
 def v_scan(what):
@@ -1149,7 +1149,7 @@ def f_ranges(what, name, unit):
 			if (a + n) * c >= len(all):
 				continue
 			get(); mnt('force'); p = M + '/' + name; fd = os.open(p, os.O_RDWR); e = err(lambda: d.falloc(fd, d.COLLAPSE, a * c, n * c)); os.close(fd); w = all[:a * c] + all[(a + n) * c:] if e == 'ok' else all
-			x = err(lambda: open(p, 'rb').read() == w); os.sync(); um(); mnt('force'); y = err(lambda: open(p, 'rb').read() == w); um(); v = Vol(IMG); k = v_check(v); v.f.close(); t = (e, x, y, k); res[t] = res.get(t, 0) + 1
+			x = err(lambda: open(p, 'rb').read() == w); os.sync(); um(); mnt('force'); y = err(lambda: open(p, 'rb').read() == w); um(); v = Vol(IMG); k = v_check(v); v.f.close(); z = sh("dmesg | grep -oE 'ntfs3.*(attr|inode).*' | sort | uniq -c; dmesg -C", True).stdout; z and note('    collapse %d clusters at %d of %d: %s' % (n, a, q[0], z.strip())); t = (e, x, y, k); res[t] = res.get(t, 0) + 1
 	note('  %s: %d segments; collapse, read, read after a new mount, clusters:' % (what, len(s)))
 	for t, n in res.items():
 		note('    %d times %s' % (n, t))
@@ -1160,6 +1160,7 @@ def s_layout():
 	c = 4096
 	for kind in ('fragmented', 'sparse', 'compressed'):
 		fresh('64M' if kind == 'fragmented' else '128M'); g_opt('compression'); q = M + '/d'; os.mkdir(q)
+		[open(q + '/' + x, 'wb').close() for x in 'fg']
 		if kind == 'fragmented':		# leave only pieces of two clusters
 			i = 0
 			while err(lambda: put(q + '/k%d' % i, A[:2 * c])) == 'ok':
