@@ -635,35 +635,36 @@ def segs(name):
 	return sorted(out)
 
 def s_collapse():
-	"""Collapse and insert ranges at the borders of the first segment of a file."""
-	for kind in ('normal', 'sparse'):
-		for what in ('all of the first', 'the first and 10 more', 'all but one of the first', '10 around the border', 'insert at 0', 'insert at the border'):
-			fresh('128M'); c = 4096; want = b''
-			if kind == 'normal':
-				g3()
-				with open(M + '/f', 'wb', 0) as f, open(M + '/g', 'wb', 0) as g:
-					for i in range(900):
-						b = A[(i * c + 7) % (1 << 19):][:c]; f.write(b); g.write(b); want += b
-				g3um()
-			else:
-				mnt('sparse')
-				with open(M + '/f', 'wb', 0) as f, open(M + '/g', 'wb', 0) as g:
-					for i in range(900):
-						b = A[(i * c + 7) % (1 << 19):][:c]
-						for h in (f, g):
-							h.write(b); os.fsync(h.fileno())
-						want += b
-				os.sync(); um()
-			s0 = segs('f')
-			if len(s0) < 2:
+	"""Collapse and insert ranges at the borders of the segments of a file, then grow and shrink it."""
+	c = 4096; F = {'normal': ('', 'f'), 'sparse': ('sparse', 'f'), 'stream': ('ads', 'f:s')}; save = ('all of the first', 'the first two and 10 more', 'all but 5 of the first and the second')
+	for kind, (opt, nm) in F.items():
+		for what in ('all of the first', 'the first and 10 more', 'all but one of the first', '10 around the border', 'the first two', 'the first two and 10 more', 'all but 5 of the first and the second', 'all but 5 of the first, the second and 5', 'the second', 'all but the last cluster', 'insert at 0', 'insert at the border'):
+			fresh('128M'); want = b''; mnt(opt); p = M + '/' + nm; err(lambda: open(M + '/f', 'x').close())
+			with open(p, 'wb', 0) as f, open(M + '/g', 'wb', 0) as g:
+				for i in range(900):
+					b = A[(i * c + 7) % (1 << 19):][:c]
+					for h in (f, g):
+						h.write(b); os.fsync(h.fileno())
+					want += b
+			os.sync(); um(); s0 = segs('f')
+			if len(s0) < 3:
 				note('  %s: only %s' % (kind, s0)); break
-			n = s0[0][1] + 1; o, l = {'all of the first': (0, n), 'the first and 10 more': (0, n + 10), 'all but one of the first': (0, n - 1), '10 around the border': (n - 5, 10), 'insert at 0': (0, 3), 'insert at the border': (n, 3)}[what]
-			mnt(); fd = os.open(M + '/f', os.O_RDWR); r = err(lambda: d.falloc(fd, 0x20 if 'insert' in what else d.COLLAPSE, o * c, l * c)); os.close(fd)
+			n = s0[0][1] + 1; n2 = s0[1][1] + 1
+			o, l = {'all of the first': (0, n), 'the first and 10 more': (0, n + 10), 'all but one of the first': (0, n - 1), '10 around the border': (n - 5, 10), 'the first two': (0, n2), 'the first two and 10 more': (0, n2 + 10),
+				'all but 5 of the first and the second': (5, n2 - 5), 'all but 5 of the first, the second and 5': (5, n2), 'the second': (n, n2 - n), 'all but the last cluster': (0, 899), 'insert at 0': (0, 3), 'insert at the border': (n, 3)}[what]
+			ins = 'insert' in what; mnt(opt); fd = os.open(p, os.O_RDWR); r = err(lambda: d.falloc(fd, 0x20 if ins else d.COLLAPSE, o * c, l * c)); os.close(fd)
 			if r in ('ok', None, 0):
-				want = want[:o * c] + bytes(l * c) + want[o * c:] if 'insert' in what else want[:o * c] + want[(o + l) * c:]
-			rd = lambda: err(lambda: 'right' if open(M + '/f', 'rb').read() == want else 'WRONG, %d bytes for %d' % (os.stat(M + '/f').st_size, len(want)))
-			a = rd(); os.sync(); um(); mnt(); b = rd(); z = os.stat(M + '/f'); um()
-			note('  %s, %s (%d clusters at %d): %s; read %s, after a new mount %s, %d blocks; segments %s -> %s; %s' % (kind, what, l, o, r, a, b, z.st_blocks, [q[:2] for q in s0][:3], err(lambda: [q[:2] for q in segs('f')][:3]), d.st())); dmesg(BADMSG, 6)
+				want = want[:o * c] + bytes(l * c) + want[o * c:] if ins else want[:o * c] + want[(o + l) * c:]
+			rd = lambda: err(lambda: 'right' if open(p, 'rb').read() == want else 'WRONG, %d bytes for %d' % (os.stat(p).st_size, len(want)))
+			a = rd(); os.sync(); um(); s1 = segs('f'); mnt(opt); b = rd(); z = os.stat(p) if b == 'right' else None
+			def more():
+				with open(p, 'ab', 0) as f:
+					for i in range(40):
+						f.write(B[i * c:][:c]); os.fsync(f.fileno())
+			e = err(more); want += B[:40 * c]; g1 = rd(); cut = len(want) // 2 + 100; e2 = err(lambda: os.truncate(p, cut)); want = want[:cut]; g2 = rd(); um(); mnt(opt); g4 = rd(); um()
+			note('  %s, %s (%d clusters at %d): %s; read %s, after a new mount %s, %s blocks; segments %s -> %s; append %s %s, cut %s %s, after a new mount %s; %s' % (kind, what, l, o, r, a, b, z and z.st_blocks, [q[:2] for q in s0], [q[:2] for q in s1], e, g1, e2, g2, g4, d.st())); dmesg(BADMSG, 6)
+			if what in save:
+				sh('cp --sparse=always %s %s/img-coll%s%d-%s.raw' % (IMG, OUT, kind, save.index(what), kname))
 
 def s_empty():
 	"""Files lose all or a part of their clusters.  The image goes to chkdsk."""
