@@ -834,7 +834,7 @@ pack_runs:
 			 * the same size. Validate the on-disk size before using
 			 * it to step back.
 			 */
-			if (le_sz > PtrOffset(ni->attr_list.le, le)) {
+			if (le_sz > PtrOffset(ni->base->attr_list.le, le)) {
 				err = -EINVAL;
 				goto bad_inode;
 			}
@@ -1384,7 +1384,7 @@ repack:
 			goto ok;
 		}
 		/* Add new segment [next_svcn : evcn1 - next_svcn). */
-		if (!ni->attr_list.size) {
+		if (!ni->base->attr_list.size) {
 			err = ni_create_attr_list(ni);
 			if (err)
 				goto undo1;
@@ -1483,7 +1483,7 @@ repack:
 		goto out;
 
 	le->vcn = cpu_to_le64(next_svcn);
-	ni->attr_list.dirty = true;
+	ni->base->attr_list.dirty = true;
 	mi->dirty = true;
 	next_svcn = le64_to_cpu(attr->nres.evcn) + 1;
 
@@ -2019,7 +2019,7 @@ repack:
 			goto ok;
 		}
 		/* Add new segment [next_svcn : evcn1 - next_svcn). */
-		if (!ni->attr_list.size) {
+		if (!ni->base->attr_list.size) {
 			err = ni_create_attr_list(ni);
 			if (err)
 				goto out;
@@ -2101,7 +2101,7 @@ repack:
 		goto out;
 
 	le->vcn = cpu_to_le64(next_svcn);
-	ni->attr_list.dirty = true;
+	ni->base->attr_list.dirty = true;
 	mi->dirty = true;
 
 	next_svcn = le64_to_cpu(attr->nres.evcn) + 1;
@@ -2489,7 +2489,7 @@ int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
 			attr->nres.evcn = cpu_to_le64(evcn1 - 1 - len);
 			if (le) {
 				le->vcn = attr->nres.svcn;
-				ni->attr_list.dirty = true;
+				ni->base->attr_list.dirty = true;
 			}
 			mi->dirty = true;
 			goto next_attr;
@@ -2533,7 +2533,7 @@ int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
 				attr->nres.svcn = cpu_to_le64(vcn);
 				if (le && attr->nres.svcn != le->vcn) {
 					le->vcn = attr->nres.svcn;
-					ni->attr_list.dirty = true;
+					ni->base->attr_list.dirty = true;
 				}
 			}
 
@@ -2603,7 +2603,7 @@ packed:
 			if (evcn1 >= alen)
 				break;
 
-			if (le_sz > PtrOffset(ni->attr_list.le, le)) {
+			if (le_sz > PtrOffset(ni->base->attr_list.le, le)) {
 				err = -EINVAL;
 				goto out;
 			}
@@ -3057,7 +3057,7 @@ int attr_insert_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
 		le64_add_cpu(&attr->nres.evcn, len);
 		if (le) {
 			le->vcn = attr->nres.svcn;
-			ni->attr_list.dirty = true;
+			ni->base->attr_list.dirty = true;
 		}
 		mi->dirty = true;
 	}
@@ -3154,7 +3154,7 @@ undo_insert_range:
 		le64_sub_cpu(&attr->nres.evcn, len);
 		if (le) {
 			le->vcn = attr->nres.svcn;
-			ni->attr_list.dirty = true;
+			ni->base->attr_list.dirty = true;
 		}
 		mi->dirty = true;
 	}
