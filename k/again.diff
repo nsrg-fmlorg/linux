@@ -1,0 +1,97 @@
+diff --git a/fs/smb/server/smbacl.c b/fs/smb/server/smbacl.c
+index 11accc6..8514e3d 100644
+--- a/fs/smb/server/smbacl.c
++++ b/fs/smb/server/smbacl.c
+@@ -587,6 +587,9 @@ static int parse_dacl(const struct mnt_idmap *idmap,
+ 		bool deny;
+ 		int tag;
+ 
++		/* Each ACE may go through the entries of all before it */
++		cond_resched();
++
+ 		ace = &sd->aces[i];
+ 		/* ksmbd maps no object ACE, so an SD that has one is refused */
+ 		if (ace->obj_len || ace->sid->num_subauth == 0) {
+@@ -689,7 +692,10 @@ static int parse_dacl(const struct mnt_idmap *idmap,
+ 					~denied_perm(&acl_state.owner);
+ 	if (!(seen & EFFECTIVE_OTHER))
+ 		acl_state.other.allow = fattr->cf_mode & 0007;
+-	/* The owner must be set to at least read-only. */
++	/*
++	 * The owner must be set to at least read-only, even if an ACE denies it:
++	 * an open to change the DACL needs MAY_READ.
++	 */
+ 	acl_state.owner.allow |= ACL_READ;
+ 
+ 	mode = acl_state.owner.allow << 6 | acl_state.group.allow << 3 |
+@@ -1732,20 +1738,26 @@ int set_info_sec(struct ksmbd_conn *conn, struct ksmbd_tree_connect *tcon,
+ 	const struct mnt_idmap *idmap = mnt_idmap(path->mnt);
+ 	struct iattr newattrs;
+ 
++	rc = mnt_want_write(path->mnt);
++	if (rc)
++		return rc;
++
++	/* What the SD leaves out is taken from the inode, so keep it as it is */
++	inode_lock(inode);
+ 	fattr.cf_uid = inode->i_uid;
+ 	fattr.cf_gid = inode->i_gid;
+ 	fattr.cf_mode = inode->i_mode;
+ 
+ 	rc = parse_sec_desc(idmap, pntsd, ntsd_len, &fattr, &sd);
+ 	if (rc)
+-		goto out;
++		goto unlock;
+ 	if (fattr.cf_posix_mode && !dacl_requested) {
+ 		fattr.cf_posix_mode = false;
+ 		fattr.cf_mode = inode->i_mode;
+ 	}
+ 	if (fattr.cf_posix_mode && !posix_open) {
+ 		rc = -EOPNOTSUPP;
+-		goto out;
++		goto unlock;
+ 	}
+ 
+ 	/*
+@@ -1758,7 +1770,7 @@ int set_info_sec(struct ksmbd_conn *conn, struct ksmbd_tree_connect *tcon,
+ 	if (store_sd) {
+ 		rc = ksmbd_sd_encode(sd, &store, &store_len);
+ 		if (rc)
+-			goto out;
++			goto unlock;
+ 	}
+ 
+ 	newattrs.ia_valid = ATTR_CTIME;
+@@ -1778,17 +1790,19 @@ int set_info_sec(struct ksmbd_conn *conn, struct ksmbd_tree_connect *tcon,
+ 		newattrs.ia_mode = (inode->i_mode & ~0777) |
+ 				   (fattr.cf_mode & 0777);
+ 
+-	rc = mnt_want_write(path->mnt);
+-	if (rc)
+-		goto out;
+-
+-	inode_lock(inode);
+ 	/*
+ 	 * An ACL that is equal to a mode sets the mode and removes the ACL.
+ 	 * With an ACL the group bits of the mode are the mask, so they are not
+ 	 * to be set unless the ACL is.
+ 	 */
+ 	if (IS_POSIXACL(inode) && sd->dacl == KSMBD_ACL_PRESENT) {
++		/* If notify_change() would refuse, do not set the ACL either */
++		rc = may_setattr(idmap, inode, newattrs.ia_valid);
++		if (!rc)
++			rc = setattr_prepare(idmap, path->dentry, &newattrs);
++		if (rc)
++			goto unlock;
++
+ 		if (!fattr.cf_acls)
+ 			fattr.cf_acls = posix_acl_from_mode(fattr.cf_mode,
+ 							    KSMBD_DEFAULT_GFP);
+@@ -1810,6 +1824,7 @@ int set_info_sec(struct ksmbd_conn *conn, struct ksmbd_tree_connect *tcon,
+ 	}
+ 	if (!rc)
+ 		rc = notify_change(idmap, path->dentry, &newattrs, NULL);
++unlock:
+ 	inode_unlock(inode);
+ 	mnt_drop_write(path->mnt);
+ 	if (rc)

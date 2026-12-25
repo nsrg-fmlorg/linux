@@ -1,0 +1,78 @@
+name: dacl-map
+on:
+  push:
+    branches: [dacl-map-ci]
+concurrency:
+  group: dacl-map
+  cancel-in-progress: true
+jobs:
+  dacl:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - name: Packages and users
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends qemu-system-x86 busybox-static \
+            samba samba-vfs-modules smbclient cifs-utils keyutils libnl-genl-3-200 acl attr \
+            build-essential bc bison flex libelf-dev libssl-dev dwarves ccache sparse \
+            virtiofsd zstd kmod iproute2 >/dev/null
+          sudo pip3 install -q --break-system-packages virtme-ng
+          sudo chmod 666 /dev/kvm
+          (cd $RUNNER_TEMP && apt-get download ksmbd-tools && dpkg-deb -x ksmbd-tools_*.deb ksmbd-root)
+          (cd $RUNNER_TEMP && git clone -q --depth 1 https://git.kernel.org/pub/scm/devel/sparse/sparse.git && make -s -C sparse sparse >/dev/null 2>&1; ls -l sparse/sparse)
+          sudo groupadd -g 4000 smbg; sudo groupadd -g 4001 othg
+          sudo useradd -M -u 3000 -g smbg own; sudo useradd -M -u 3001 -g smbg gm
+          sudo useradd -M -u 3002 -g othg bob
+      - uses: actions/cache/restore@v4
+        with:
+          path: ~/.cache/ccache
+          key: ccache-dacl-${{ github.run_id }}
+          restore-keys: ccache-dacl-
+      - name: Source and configuration
+        run: |
+          mkdir -p $RUNNER_TEMP/linux $RUNNER_TEMP/out; cd $RUNNER_TEMP/linux
+          git init -q
+          for i in 1 2 3; do
+            git fetch -q --depth 1 https://git.kernel.org/pub/scm/linux/kernel/git/torvalds/linux.git 204d9a62039b78714199e4e77b03d07618af1f3e && break
+            git fetch -q --depth 1 https://github.com/torvalds/linux 204d9a62039b78714199e4e77b03d07618af1f3e && break; sleep 10; done
+          git checkout -q FETCH_HEAD; git log -1 --format=%H
+          vng --kconfig $(sed 's/^/--configitem /' $GITHUB_WORKSPACE/k/kconfig)
+          make -s olddefconfig
+          for i in $(cat $GITHUB_WORKSPACE/k/kconfig); do grep -qx "$i" .config || echo "not set: $i"; done
+      - name: Build before and after
+        run: |
+          export CCACHE_MAXSIZE=2G; cd $RUNNER_TEMP/linux; O="fs/smb/server/smbacl.o fs/smb/server/vfs.o"
+          make -s -j$(nproc) CC="ccache gcc" bzImage; cp arch/x86/boot/bzImage $RUNNER_TEMP/before
+          ccache -s | head -5
+          rm -f $O; make -k KCFLAGS=-Wno-error W=123 C=2 CHECK=$RUNNER_TEMP/sparse/sparse $O > $RUNNER_TEMP/out/w.before 2>&1 || :
+          for f in $GITHUB_WORKSPACE/k/ksmbd/*.patch; do
+            echo "== $(basename $f)"; patch -s -p1 < $f; scripts/checkpatch.pl --strict --terse $f || :
+            make -s W=1 CC="ccache gcc" $O 2>&1 | grep -E 'smb/' || :
+          done
+          (git worktree add -q ../noacl HEAD && cd ../noacl && cat $GITHUB_WORKSPACE/k/ksmbd/*.patch | patch -s -p1
+            make -s tinyconfig; for i in 64BIT MULTIUSER FILE_LOCKING BLOCK NET INET PRINTK NETWORK_FILESYSTEMS SMB_SERVER ; do scripts/config -e $i; done
+            make -s olddefconfig; echo "== without POSIX ACLs"; grep -E 'FS_POSIX_ACL|SMB_SERVER=' .config || :
+            make -s -j$(nproc) CC="ccache gcc" $O && ls $O) || echo "FAILED without POSIX ACLs"
+          rm -f $O; make -k KCFLAGS=-Wno-error W=123 C=2 CHECK=$RUNNER_TEMP/sparse/sparse $O > $RUNNER_TEMP/out/w.after 2>&1 || :
+          for t in before after; do echo "== $t"; grep -E 'smb/(server/smbacl|server/vfs|client/cifsacl)\.[ch]:.*(warning|error|CHECK)' $RUNNER_TEMP/out/w.$t | sed 's/:[0-9]*:[0-9]*:/:/' | sort | uniq -c > $RUNNER_TEMP/out/s.$t; wc -l < $RUNNER_TEMP/out/s.$t; done
+          head -n 12 $RUNNER_TEMP/out/w.after; tail -n 3 $RUNNER_TEMP/out/w.after; cat $RUNNER_TEMP/out/s.after
+          diff $RUNNER_TEMP/out/s.before $RUNNER_TEMP/out/s.after || :
+          patch -s -R -p1 < $GITHUB_WORKSPACE/k/again.diff; make -s -j$(nproc) CC="ccache gcc" bzImage; cp arch/x86/boot/bzImage $RUNNER_TEMP/earlier
+          patch -s -p1 < $GITHUB_WORKSPACE/k/again.diff; make -s -j$(nproc) CC="ccache gcc" bzImage; cp arch/x86/boot/bzImage $RUNNER_TEMP/after
+      - uses: actions/cache/save@v4
+        if: always()
+        with:
+          path: ~/.cache/ccache
+          key: ccache-dacl-${{ github.run_id }}
+      - name: Run
+        timeout-minutes: 16
+        run: |
+          for k in before earlier after; do
+            timeout 840 script -qec "vng -r $RUNNER_TEMP/$k --disable-microvm --user root --cpus 2 --memory 3G --rwdir $RUNNER_TEMP --exec 'sh $PWD/ksmbd.sh $RUNNER_TEMP > $RUNNER_TEMP/out/$k 2>&1'" /dev/null > $RUNNER_TEMP/out/$k.con 2>&1 < /dev/null &
+          done
+          wait || true
+          for k in before earlier after; do echo "##### $k"; cat $RUNNER_TEMP/out/$k || true; tail -n 8 $RUNNER_TEMP/out/$k.con; done
+          for k in before earlier after; do echo "== $k"; grep ^RESULT $RUNNER_TEMP/out/$k; done
+          grep -q '^RESULT splats: 0' $RUNNER_TEMP/out/after

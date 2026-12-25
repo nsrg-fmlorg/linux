@@ -1,0 +1,193 @@
+From ec96c497cf17ce991f72a73cacb31f129e80504f Mon Sep 17 00:00:00 2001
+From: Showta Ishizaki <zakinko@snowrabbit.org>
+Date: Thu, 24 Dec 2026 00:23:41 +0900
+Subject: [PATCH 2/4] ksmbd: show the owner, the group and the mask of a POSIX
+ ACL
+
+If a file has a POSIX ACL and no stored security descriptor, the DACL
+that a client gets has ACEs for the named entries and for everyone, but
+none for the owner and the owning group, and the mask is not applied.
+It works for the owner only because setting a DACL adds the owner as a
+named user, which it should not do.
+
+Add the two ACEs and apply the mask. An entry for a user ends the search
+in a POSIX ACL, but in a DACL the later ACEs still add to it, so also
+deny a user or a group what a later ACE would add.
+
+The number of ACEs depends on the entries being in order and there once.
+Nothing has checked that for an ACL from the disk, so do it here.
+
+Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
+---
+ fs/smb/server/smbacl.c | 97 ++++++++++++++++++++++++++++++++++++++++--
+ 1 file changed, 93 insertions(+), 4 deletions(-)
+
+diff --git a/fs/smb/server/smbacl.c b/fs/smb/server/smbacl.c
+index 3b7906a..97deb64 100644
+--- a/fs/smb/server/smbacl.c
++++ b/fs/smb/server/smbacl.c
+@@ -602,6 +602,59 @@ static bool ace_is_for_entry(const struct smb_sid *ace_sid,
+ 	       !ace_sid->sub_auth[dom->num_subauth];
+ }
+ 
++#ifdef CONFIG_FS_POSIX_ACL
++static bool posix_acl_is_valid(const struct posix_acl *acl)
++{
++	return !acl || !posix_acl_valid(&init_user_ns, acl);
++}
++#else
++static bool posix_acl_is_valid(const struct posix_acl *acl)
++{
++	return true;
++}
++#endif
++
++/* Deny just the data rights: the rest of what r, w and x stand for overlaps */
++static void fill_deny_ace_for_sid(struct ksmbd_ace *ace,
++				  const struct smb_sid *sid, umode_t mode,
++				  umode_t perm)
++{
++	ace->type = ACCESS_DENIED_ACE_TYPE;
++	ace->flags = S_ISDIR(mode) ?
++		OBJECT_INHERIT_ACE | CONTAINER_INHERIT_ACE : 0;
++	ace->mask = 0;
++	if (perm & ACL_READ)
++		ace->mask |= FILE_READ_DATA;
++	if (perm & ACL_WRITE)
++		ace->mask |= FILE_WRITE_DATA | FILE_APPEND_DATA;
++	if (perm & ACL_EXECUTE)
++		ace->mask |= FILE_EXECUTE;
++	ace->sid = sid;
++}
++
++/*
++ * Deny the groups what everyone is allowed and they are not. This goes after
++ * the ACEs that allow, as one may be in several groups.
++ */
++static void set_group_deny_aces(struct ksmbd_sd *sd,
++				const struct smb_fattr *fattr, u16 *num_aces,
++				umode_t mask, umode_t other,
++				const struct smb_sid *sids)
++{
++	const struct posix_acl_entry *pace = fattr->cf_acls->a_entries;
++	umode_t deny;
++	int i;
++
++	for (i = 0; i < fattr->cf_acls->a_count; i++, pace++) {
++		if (pace->e_tag != ACL_GROUP_OBJ && pace->e_tag != ACL_GROUP)
++			continue;
++		deny = other & ~(pace->e_perm & mask);
++		if (deny)
++			fill_deny_ace_for_sid(&sd->aces[(*num_aces)++], &sids[i],
++					      fattr->cf_mode, deny);
++	}
++}
++
+ static void set_posix_acl_entries_dacl(const struct mnt_idmap *idmap,
+ 				       struct ksmbd_sd *sd,
+ 				       struct smb_fattr *fattr, u16 *num_aces,
+@@ -611,13 +664,25 @@ static void set_posix_acl_entries_dacl(const struct mnt_idmap *idmap,
+ 	struct posix_acl_entry *pace;
+ 	struct smb_sid *sid;
+ 	struct ksmbd_ace *ntace;
++	struct smb_sid *acl_sids = sids;
++	umode_t mask = 0007, later = 0;
+ 	int i, j;
+ 
+ 	if (!fattr->cf_acls)
+ 		goto posix_default_acl;
+ 
++	/* What the ACEs after those for users allow someone */
++	pace = fattr->cf_acls->a_entries;
++	for (i = 0; i < fattr->cf_acls->a_count; i++, pace++) {
++		if (pace->e_tag == ACL_MASK)
++			mask = pace->e_perm;
++		else if (pace->e_tag != ACL_USER_OBJ && pace->e_tag != ACL_USER)
++			later |= pace->e_perm;
++	}
++
+ 	pace = fattr->cf_acls->a_entries;
+ 	for (i = 0; i < fattr->cf_acls->a_count; i++, pace++) {
++		umode_t perm = pace->e_perm;
+ 		int flags = 0;
+ 		bool root = false;
+ 
+@@ -638,11 +703,22 @@ static void set_posix_acl_entries_dacl(const struct mnt_idmap *idmap,
+ 
+ 			gid = posix_acl_gid_translate(idmap, pace);
+ 			id_to_sid(gid, SIDUNIX_GROUP, sid);
++		} else if (pace->e_tag == ACL_USER_OBJ && !had_nt_aces) {
++			uid_t uid = from_kuid(&init_user_ns, fattr->cf_uid);
++
++			id_to_sid(uid, uid ? SIDOWNER : SIDUNIX_USER, sid);
++		} else if (pace->e_tag == ACL_GROUP_OBJ && !had_nt_aces) {
++			id_to_sid(from_kgid(&init_user_ns, fattr->cf_gid),
++				  SIDUNIX_GROUP, sid);
+ 		} else if (pace->e_tag == ACL_OTHER && !had_nt_aces) {
+ 			smb_copy_sid(sid, &sid_everyone);
++			set_group_deny_aces(sd, fattr, num_aces, mask,
++					    pace->e_perm, acl_sids);
+ 		} else {
+ 			continue;
+ 		}
++		if (pace->e_tag != ACL_USER_OBJ && pace->e_tag != ACL_OTHER)
++			perm &= mask;
+ 		for (j = 0; j < existing_nt_aces; j++) {
+ 			if (ace_is_for_entry(sd->aces[j].sid, sid, root))
+ 				break;
+@@ -650,12 +726,19 @@ static void set_posix_acl_entries_dacl(const struct mnt_idmap *idmap,
+ 		if (j < existing_nt_aces)
+ 			continue;
+ 
+-		if (S_ISDIR(fattr->cf_mode) && pace->e_tag == ACL_OTHER)
++		if (S_ISDIR(fattr->cf_mode) &&
++		    pace->e_tag != ACL_USER && pace->e_tag != ACL_GROUP)
+ 			flags = 0x03;
+ 
++		/* A POSIX ACL stops at the entry for a user. A DACL does not. */
++		if (!had_nt_aces && (later & ~perm) &&
++		    (pace->e_tag == ACL_USER_OBJ || pace->e_tag == ACL_USER))
++			fill_deny_ace_for_sid(&sd->aces[(*num_aces)++], sid,
++					      fattr->cf_mode, later & ~perm);
++
+ 		ntace = &sd->aces[*num_aces];
+ 		fill_ace_for_sid(ntace, sid, ACCESS_ALLOWED, flags,
+-				 pace->e_perm, 0777);
++				 perm, 0777);
+ 		(*num_aces)++;
+ 		if (pace->e_tag == ACL_USER)
+ 			ntace->mask |=
+@@ -665,7 +748,7 @@ static void set_posix_acl_entries_dacl(const struct mnt_idmap *idmap,
+ 		    (pace->e_tag == ACL_USER || pace->e_tag == ACL_GROUP)) {
+ 			ntace = &sd->aces[*num_aces];
+ 			fill_ace_for_sid(ntace, sid, ACCESS_ALLOWED,
+-					 0x03, pace->e_perm, 0777);
++					 0x03, perm, 0777);
+ 			(*num_aces)++;
+ 			if (pace->e_tag == ACL_USER)
+ 				ntace->mask |=
+@@ -861,6 +944,12 @@ int build_sec_desc(const struct mnt_idmap *idmap,
+ 	unsigned int sid_type = SIDOWNER;
+ 
+ 	*pntsd = NULL;
++
++	/* Nothing checked these since the disk, and the counts rely on it */
++	if (!posix_acl_is_valid(fattr->cf_acls) ||
++	    !posix_acl_is_valid(fattr->cf_dacls))
++		return -EINVAL;
++
+ 	nowner_sid_ptr = kmalloc_obj(struct smb_sid, KSMBD_DEFAULT_GFP);
+ 	if (!nowner_sid_ptr)
+ 		return -ENOMEM;
+@@ -884,7 +973,7 @@ int build_sec_desc(const struct mnt_idmap *idmap,
+ 		if (ppntsd)
+ 			num_aces = ppntsd->num_aces;
+ 		if (fattr->cf_acls) {
+-			num_aces += 2 * fattr->cf_acls->a_count;
++			num_aces += 3 * fattr->cf_acls->a_count;
+ 			num_sids = fattr->cf_acls->a_count;
+ 		} else if (!ppntsd) {
+ 			num_aces = 5;
+-- 
+2.54.0 (Apple Git-157)
+

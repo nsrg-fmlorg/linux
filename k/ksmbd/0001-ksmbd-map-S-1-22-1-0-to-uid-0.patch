@@ -1,0 +1,46 @@
+From 48842a6507b46f2553449c302a72448d562a8932 Mon Sep 17 00:00:00 2001
+From: Showta Ishizaki <zakinko@snowrabbit.org>
+Date: Thu, 24 Dec 2026 00:23:41 +0900
+Subject: [PATCH 1/4] ksmbd: map S-1-22-1-0 to uid 0
+
+id_to_sid() gives root as S-1-22-1-0, but sid_to_id() only knows the RID
+in the domain of the server. An ACE for root that a client got from
+ksmbd is then for an unknown SID when the client sends it back.
+
+Map this one too. Other uids are never given in this form.
+
+Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
+---
+ fs/smb/server/smbacl.c | 11 +++++++++--
+ 1 file changed, 9 insertions(+), 2 deletions(-)
+
+diff --git a/fs/smb/server/smbacl.c b/fs/smb/server/smbacl.c
+index 25a7e3c..3b7906a 100644
+--- a/fs/smb/server/smbacl.c
++++ b/fs/smb/server/smbacl.c
+@@ -276,13 +276,20 @@ static int sid_to_id(const struct mnt_idmap *idmap,
+ 		kuid_t uid;
+ 		uid_t id;
+ 
+-		/* Only the server domain RID has a local uid representation. */
+-		sid_prefix = &server_conf.domain_sid;
++		/*
++		 * A local uid is represented by the RID in the server domain,
++		 * but id_to_sid() gives root as S-1-22-1-0.
++		 */
++		sid_prefix = &sid_unix_users;
++		if (compare_sids(psid, sid_prefix))
++			sid_prefix = &server_conf.domain_sid;
+ 		if (psid->num_subauth != sid_prefix->num_subauth + 1 ||
+ 		    compare_sids(psid, sid_prefix))
+ 			return -EINVAL;
+ 
+ 		id = le32_to_cpu(psid->sub_auth[psid->num_subauth - 1]);
++		if (sid_prefix == &sid_unix_users && id)
++			return -EINVAL;
+ 		uid = KUIDT_INIT(id);
+ 		uid = from_vfsuid(idmap, &init_user_ns, VFSUIDT_INIT(uid));
+ 		if (uid_valid(uid)) {
+-- 
+2.54.0 (Apple Git-157)
+

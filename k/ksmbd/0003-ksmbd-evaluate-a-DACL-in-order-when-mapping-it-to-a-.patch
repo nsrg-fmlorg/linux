@@ -1,0 +1,780 @@
+From 056d7753869cc5681d8b7387497e84829c0bb3a4 Mon Sep 17 00:00:00 2001
+From: Showta Ishizaki <zakinko@snowrabbit.org>
+Date: Thu, 24 Dec 2026 00:23:41 +0900
+Subject: [PATCH 3/4] ksmbd: evaluate a DACL in order when mapping it to a
+ POSIX ACL
+
+parse_dacl() took struct posix_acl_state from nfsd but not the way nfsd
+fills it in. It does not look at the type of an ACE for a named user, so
+one that denies access became an entry that gives it. The mode of the
+file was then used as the mask, which could also cut off an entry that
+was right.
+
+Do as fs/nfsd/nfs4acl.c does: go through the ACEs in order and keep what
+is allowed and denied so far for each class and entry. A right that was
+decided is not changed by a later ACE. As nothing tells who is in which
+group, what is denied to a group is denied to all that come later. So a
+user may get less than from the DACL, but not more.
+
+Also
+
+- compare with the owner and the group that the file has if the security
+  descriptor has none, so that they are not added as named entries,
+- map ACEs for groups, S-1-22-2-<gid>, to group entries,
+- use an ACE only for inheritance if it has INHERIT_ONLY_ACE,
+- take a DACL without ACEs as no access for anyone but the owner,
+- do not let the mask be empty if others have access, because
+  acl_permission_check() does not look at the ACL in that case,
+- read the owner, the group and the mode, and set the ACL, under one inode
+  lock, and return the error if it fails,
+- do not set the ACL if notify_change() would refuse the change, as for an
+  immutable file, since set_posix_acl() does not check that.
+
+As before, the group gets no access if there is no ACE for it or for
+everyone, others keep their mode bits if there is none for everyone, and
+the owner can always read.
+
+Fixes: e2f34481b24d ("cifsd: add server-side procedures for SMB3")
+Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
+---
+ fs/smb/server/smbacl.c | 554 +++++++++++++++++++++++++++--------------
+ fs/smb/server/vfs.c    |  40 ---
+ fs/smb/server/vfs.h    |   2 -
+ 3 files changed, 369 insertions(+), 227 deletions(-)
+
+diff --git a/fs/smb/server/smbacl.c b/fs/smb/server/smbacl.c
+index 97deb64..8514e3d 100644
+--- a/fs/smb/server/smbacl.c
++++ b/fs/smb/server/smbacl.c
+@@ -134,41 +134,6 @@ static void smb_copy_sid(struct smb_sid *dst, const struct smb_sid *src)
+ 		dst->sub_auth[i] = src->sub_auth[i];
+ }
+ 
+-/*
+- * change posix mode to reflect permissions
+- * pmode is the existing mode (we only want to overwrite part of this
+- * bits to set can be: S_IRWXU, S_IRWXG or S_IRWXO ie 00700 or 00070 or 00007
+- */
+-static umode_t access_flags_to_mode(struct smb_fattr *fattr, __le32 ace_flags,
+-				    int type)
+-{
+-	__u32 flags = le32_to_cpu(ace_flags);
+-	umode_t mode = 0;
+-
+-	if (flags & GENERIC_ALL) {
+-		mode = 0777;
+-		ksmbd_debug(SMB, "all perms\n");
+-		return mode;
+-	}
+-
+-	if ((flags & GENERIC_READ) || (flags & FILE_READ_RIGHTS))
+-		mode = 0444;
+-	if ((flags & GENERIC_WRITE) || (flags & FILE_WRITE_RIGHTS)) {
+-		mode |= 0222;
+-		if (S_ISDIR(fattr->cf_mode))
+-			mode |= 0111;
+-	}
+-	if ((flags & GENERIC_EXECUTE) || (flags & FILE_EXEC_RIGHTS))
+-		mode |= 0111;
+-
+-	if (type == ACCESS_DENIED_ACE_TYPE || type == ACCESS_DENIED_OBJECT_ACE_TYPE)
+-		mode = ~mode;
+-
+-	ksmbd_debug(SMB, "access flags 0x%x mode now %04o\n", flags, mode);
+-
+-	return mode;
+-}
+-
+ /*
+  * Generate access flags to reflect permissions mode is the existing mode.
+  * This function is called for every ACE in the DACL whose SID matches
+@@ -389,23 +354,224 @@ static bool smb_sid_equal(const struct smb_sid *a, const struct smb_sid *b)
+ 	return a->num_subauth == b->num_subauth && !compare_sids(a, b);
+ }
+ 
++/*
++ * The states below hold access mask bits while the ACEs are read.  They are
++ * read in order: a right that was allowed can no longer be denied, and the
++ * other way round, as in fs/nfsd/nfs4acl.c.
++ */
++static void allow_bits(struct posix_ace_state *astate, u32 mask)
++{
++	astate->allow |= mask & ~astate->deny;
++}
++
++static void deny_bits(struct posix_ace_state *astate, u32 mask)
++{
++	astate->deny |= mask & ~astate->allow;
++}
++
++static void allow_bits_array(struct posix_ace_state_array *a, u32 mask)
++{
++	int i;
++
++	for (i = 0; i < a->n; i++)
++		allow_bits(&a->aces[i].perms, mask);
++}
++
++static void deny_bits_array(struct posix_ace_state_array *a, u32 mask)
++{
++	int i;
++
++	for (i = 0; i < a->n; i++)
++		deny_bits(&a->aces[i].perms, mask);
++}
++
++/* A new entry starts with what the ACEs for everyone gave or denied so far */
++static struct posix_ace_state *find_uid(struct posix_acl_state *state,
++					kuid_t uid)
++{
++	struct posix_ace_state_array *a = state->users;
++	int i;
++
++	for (i = 0; i < a->n; i++)
++		if (uid_eq(a->aces[i].uid, uid))
++			return &a->aces[i].perms;
++
++	a->n++;
++	a->aces[i].uid = uid;
++	a->aces[i].perms = state->everyone;
++	return &a->aces[i].perms;
++}
++
++static struct posix_ace_state *find_gid(struct posix_acl_state *state,
++					kgid_t gid)
++{
++	struct posix_ace_state_array *a = state->groups;
++	int i;
++
++	for (i = 0; i < a->n; i++)
++		if (gid_eq(a->aces[i].gid, gid))
++			return &a->aces[i].perms;
++
++	a->n++;
++	a->aces[i].gid = gid;
++	a->aces[i].perms = state->everyone;
++	return &a->aces[i].perms;
++}
++
++/*
++ * Add an ACE for the class or the entry @tag to @state.  Anyone may be in a
++ * group, so what is denied to one is denied to all that come later.
++ */
++static void add_ace_to_state(struct posix_acl_state *state, int tag,
++			     const struct smb_fattr *who, u32 mask, bool deny)
++{
++	struct posix_ace_state *astate;
++
++	switch (tag) {
++	case ACL_USER_OBJ:
++		astate = &state->owner;
++		break;
++	case ACL_USER:
++		astate = find_uid(state, who->cf_uid);
++		break;
++	case ACL_GROUP_OBJ:
++		astate = &state->group;
++		break;
++	case ACL_GROUP:
++		astate = find_gid(state, who->cf_gid);
++		break;
++	default:
++		astate = &state->other;
++		break;
++	}
++
++	if (!deny) {
++		allow_bits(astate, mask);
++		if (tag != ACL_OTHER)
++			return;
++		allow_bits(&state->owner, mask);
++		allow_bits(&state->group, mask);
++		allow_bits(&state->everyone, mask);
++		allow_bits_array(state->users, mask);
++		allow_bits_array(state->groups, mask);
++		return;
++	}
++
++	deny_bits(astate, mask);
++	if (tag == ACL_USER_OBJ || tag == ACL_USER)
++		return;
++	if (tag != ACL_OTHER)
++		mask = astate->deny;
++	deny_bits(&state->owner, mask);
++	deny_bits(&state->group, mask);
++	deny_bits(&state->everyone, mask);
++	deny_bits_array(state->users, mask);
++	deny_bits_array(state->groups, mask);
++}
++
++/* The bits of a POSIX ACL entry that a state denies */
++static u32 denied_perm(const struct posix_ace_state *astate)
++{
++	u32 perm = 0;
++
++	if (astate->deny & FILE_READ_DATA)
++		perm |= ACL_READ;
++	if (astate->deny & (FILE_WRITE_DATA | FILE_APPEND_DATA))
++		perm |= ACL_WRITE;
++	if (astate->deny & FILE_EXECUTE)
++		perm |= ACL_EXECUTE;
++	return perm;
++}
++
++/* Turn the access mask bits of a state into the bits of a POSIX ACL entry */
++static void state_to_perm(struct posix_ace_state *astate, bool is_dir)
++{
++	u32 allow = astate->allow, perm = 0;
++
++	if (allow & FILE_READ_DATA)
++		perm |= ACL_READ;
++	if ((allow & (FILE_WRITE_DATA | FILE_APPEND_DATA)) ==
++	    (FILE_WRITE_DATA | FILE_APPEND_DATA)) {
++		perm |= ACL_WRITE;
++		/* Nothing can be made in a directory without search */
++		if (is_dir && !(astate->deny & FILE_EXECUTE))
++			perm |= ACL_EXECUTE;
++	}
++	if (allow & FILE_EXECUTE)
++		perm |= ACL_EXECUTE;
++
++	astate->allow = perm;
++}
++
++static void acl_state_to_perms(struct posix_acl_state *state, bool is_dir)
++{
++	int i;
++
++	state_to_perm(&state->owner, is_dir);
++	state_to_perm(&state->group, is_dir);
++	state_to_perm(&state->other, is_dir);
++	state->mask.allow = state->group.allow;
++	for (i = 0; i < state->users->n; i++) {
++		state_to_perm(&state->users->aces[i].perms, is_dir);
++		state->mask.allow |= state->users->aces[i].perms.allow;
++	}
++	for (i = 0; i < state->groups->n; i++) {
++		state_to_perm(&state->groups->aces[i].perms, is_dir);
++		state->mask.allow |= state->groups->aces[i].perms.allow;
++	}
++}
++
++static struct posix_acl *acl_state_to_posix_acl(struct posix_acl_state *state)
++{
++	int named = state->users->n + state->groups->n;
++	struct posix_acl *acl;
++
++	/*
++	 * acl_permission_check() does not look at an ACL if the mask is empty,
++	 * and those that it names get what others have. There is nothing to
++	 * mask in that case, so any other value will do.
++	 */
++	if (!state->mask.allow)
++		state->mask.allow = state->other.allow;
++
++	acl = posix_acl_alloc(named ? named + 4 : 3, KSMBD_DEFAULT_GFP);
++	if (acl)
++		posix_state_to_acl(state, acl->a_entries);
++	return acl;
++}
++
++#define EFFECTIVE_OWNER		BIT(0)
++#define EFFECTIVE_OTHER		BIT(1)
++#define DEFAULT_OWNER		BIT(2)
++#define DEFAULT_GROUP		BIT(3)
++#define DEFAULT_OTHER		BIT(4)
++#define DEFAULT_NAMED		BIT(5)
++
++/*
++ * Map a DACL to the mode, and to POSIX ACLs if it names someone else than the
++ * owner, the group and everyone.  @fattr holds the owner, the group and the
++ * mode that the file has.
++ */
+ static int parse_dacl(const struct mnt_idmap *idmap,
+ 		      struct ksmbd_sd *sd,
+ 		      const struct smb_sid *pownersid,
+ 		      const struct smb_sid *pgrpsid, struct smb_fattr *fattr)
+ {
+-	int i, ret;
+-	u16 num_aces = 0;
+-	struct ksmbd_ace *ace;
+-	struct posix_acl_entry *cf_pace, *cf_pdace;
+ 	struct posix_acl_state acl_state, default_acl_state;
+-	umode_t mode = 0, acl_mode;
+-	bool owner_found = false, group_found = false, others_found = false;
+-	bool nfs_mode_found = false;
++	bool is_dir = S_ISDIR(fattr->cf_mode), nfs_mode_found = false;
++	unsigned int seen = 0;
++	struct ksmbd_ace *ace;
++	u16 num_aces = 0;
++	umode_t mode;
++	int i, ret;
+ 
+ 	num_aces = sd->num_aces;
+-	if (num_aces <= 0)
++	if (!num_aces) {
++		/* No ACE is no access, but no ACL is no protection */
++		if (sd->dacl == KSMBD_ACL_PRESENT)
++			fattr->cf_mode = (fattr->cf_mode & ~0777) | 0400;
+ 		return 0;
++	}
+ 
+ 	ret = init_acl_state(&acl_state, num_aces);
+ 	if (ret)
+@@ -416,12 +582,14 @@ static int parse_dacl(const struct mnt_idmap *idmap,
+ 		return ret;
+ 	}
+ 
+-	/*
+-	 * reset rwx permissions for user/group/other.
+-	 * Also, if num_aces is 0 i.e. DACL has no ACEs,
+-	 * user/group/other have no permissions
+-	 */
+ 	for (i = 0; i < num_aces; ++i) {
++		struct smb_fattr who;
++		bool deny;
++		int tag;
++
++		/* Each ACE may go through the entries of all before it */
++		cond_resched();
++
+ 		ace = &sd->aces[i];
+ 		/* ksmbd maps no object ACE, so an SD that has one is refused */
+ 		if (ace->obj_len || ace->sid->num_subauth == 0) {
+@@ -442,68 +610,73 @@ static int parse_dacl(const struct mnt_idmap *idmap,
+ 				le32_to_cpu(ace->sid->sub_auth[2]);
+ 			fattr->cf_posix_mode = true;
+ 			nfs_mode_found = true;
+-		} else if (pownersid && smb_sid_equal(ace->sid, pownersid)) {
+-			acl_mode = access_flags_to_mode(fattr,
+-							cpu_to_le32(ace->mask),
+-							ace->type);
+-			acl_mode &= 0700;
+-
+-			if (!owner_found) {
+-				mode &= ~(0700);
+-				mode |= acl_mode;
+-			}
+-			owner_found = true;
++			continue;
++		}
++
++		if (!is_dir && (ace->flags & INHERIT_ONLY_ACE))
++			continue;
++
++		switch (ace->type) {
++		case ACCESS_ALLOWED_ACE_TYPE:
++			deny = false;
++			break;
++		case ACCESS_DENIED_ACE_TYPE:
++		case ACCESS_DENIED_CALLBACK_ACE_TYPE:
++			deny = true;
++			break;
++		default:
++			continue;
++		}
++
++		if ((pownersid && smb_sid_equal(ace->sid, pownersid)) ||
++		    smb_sid_equal(ace->sid, &sid_owner_rights)) {
++			tag = ACL_USER_OBJ;
+ 		} else if ((pgrpsid && smb_sid_equal(ace->sid, pgrpsid)) ||
+ 			   ace->sid->sub_auth[ace->sid->num_subauth - 1] ==
+ 			    DOMAIN_USER_RID_LE) {
+-			acl_mode = access_flags_to_mode(fattr,
+-							cpu_to_le32(ace->mask),
+-							ace->type);
+-			acl_mode &= 0070;
+-			if (!group_found) {
+-				mode &= ~(0070);
+-				mode |= acl_mode;
+-			}
+-			group_found = true;
++			tag = ACL_GROUP_OBJ;
+ 		} else if (smb_sid_equal(ace->sid, &sid_everyone)) {
+-			acl_mode = access_flags_to_mode(fattr,
+-							cpu_to_le32(ace->mask),
+-							ace->type);
+-			acl_mode &= 0007;
+-			if (!others_found) {
+-				mode &= ~(0007);
+-				mode |= acl_mode;
+-			}
+-			others_found = true;
++			tag = ACL_OTHER;
+ 		} else if (smb_sid_equal(ace->sid, &creator_owner)) {
+ 			continue;
+ 		} else if (smb_sid_equal(ace->sid, &creator_group)) {
+ 			continue;
+ 		} else if (smb_sid_equal(ace->sid, &sid_authusers)) {
+-			continue;
+-		} else {
+-			struct smb_fattr temp_fattr;
+-
+-			acl_mode = access_flags_to_mode(fattr, cpu_to_le32(ace->mask),
+-							ace->type);
+-			temp_fattr.cf_uid = INVALID_UID;
+-			ret = sid_to_id(idmap, ace->sid, SIDOWNER, &temp_fattr);
+-			if (ret || uid_eq(temp_fattr.cf_uid, INVALID_UID)) {
+-				pr_err_ratelimited("%s: Error %d mapping Owner SID to uid\n",
+-						   __func__, ret);
++			/* A mode cannot leave guests out, so only deny */
++			if (!deny)
+ 				continue;
+-			}
++			tag = ACL_OTHER;
++		} else if (!sid_to_id(idmap, ace->sid, SIDOWNER, &who)) {
++			tag = uid_eq(who.cf_uid, fattr->cf_uid) ?
++				ACL_USER_OBJ : ACL_USER;
++		} else if (!sid_to_id(idmap, ace->sid, SIDUNIX_GROUP, &who)) {
++			tag = gid_eq(who.cf_gid, fattr->cf_gid) ?
++				ACL_GROUP_OBJ : ACL_GROUP;
++		} else {
++			ksmbd_debug(SMB, "SID has no uid or gid\n");
++			continue;
++		}
++
++		if (!(ace->flags & INHERIT_ONLY_ACE)) {
++			add_ace_to_state(&acl_state, tag, &who, ace->mask, deny);
++			if (tag == ACL_USER_OBJ)
++				seen |= EFFECTIVE_OWNER;
++			else if (tag == ACL_OTHER)
++				seen |= EFFECTIVE_OTHER;
++		}
+ 
+-			acl_state.owner.allow = ((acl_mode & 0700) >> 6) | 0004;
+-			acl_state.users->aces[acl_state.users->n].uid =
+-				temp_fattr.cf_uid;
+-			acl_state.users->aces[acl_state.users->n++].perms.allow =
+-				((acl_mode & 0700) >> 6) | 0004;
+-			default_acl_state.owner.allow = ((acl_mode & 0700) >> 6) | 0004;
+-			default_acl_state.users->aces[default_acl_state.users->n].uid =
+-				temp_fattr.cf_uid;
+-			default_acl_state.users->aces[default_acl_state.users->n++].perms.allow =
+-				((acl_mode & 0700) >> 6) | 0004;
++		if (is_dir && (ace->flags & (OBJECT_INHERIT_ACE |
++					     CONTAINER_INHERIT_ACE))) {
++			add_ace_to_state(&default_acl_state, tag, &who,
++					 ace->mask, deny);
++			if (tag == ACL_USER_OBJ)
++				seen |= DEFAULT_OWNER;
++			else if (tag == ACL_GROUP_OBJ)
++				seen |= DEFAULT_GROUP;
++			else if (tag == ACL_OTHER)
++				seen |= DEFAULT_GROUP | DEFAULT_OTHER;
++			else
++				seen |= DEFAULT_NAMED;
+ 		}
+ 	}
+ 	if (fattr->cf_posix_mode) {
+@@ -511,71 +684,55 @@ static int parse_dacl(const struct mnt_idmap *idmap,
+ 		goto out;
+ 	}
+ 
+-	if (owner_found) {
+-		/* The owner must be set to at least read-only. */
+-		acl_state.owner.allow = ((mode & 0700) >> 6) | 0004;
+-		acl_state.users->aces[acl_state.users->n].uid = fattr->cf_uid;
+-		acl_state.users->aces[acl_state.users->n++].perms.allow =
+-			((mode & 0700) >> 6) | 0004;
+-		default_acl_state.owner.allow = ((mode & 0700) >> 6) | 0004;
+-		default_acl_state.users->aces[default_acl_state.users->n].uid =
+-			fattr->cf_uid;
+-		default_acl_state.users->aces[default_acl_state.users->n++].perms.allow =
+-			((mode & 0700) >> 6) | 0004;
+-	}
+-
+-	if (group_found) {
+-		acl_state.group.allow = (mode & 0070) >> 3;
+-		acl_state.groups->aces[acl_state.groups->n].gid =
+-			fattr->cf_gid;
+-		acl_state.groups->aces[acl_state.groups->n++].perms.allow =
+-			(mode & 0070) >> 3;
+-		default_acl_state.group.allow = (mode & 0070) >> 3;
+-		default_acl_state.groups->aces[default_acl_state.groups->n].gid =
+-			fattr->cf_gid;
+-		default_acl_state.groups->aces[default_acl_state.groups->n++].perms.allow =
+-			(mode & 0070) >> 3;
+-	}
+-
+-	if (others_found) {
+-		fattr->cf_mode &= ~(0007);
+-		fattr->cf_mode |= mode & 0007;
++	acl_state_to_perms(&acl_state, is_dir);
+ 
+-		acl_state.other.allow = mode & 0007;
+-		default_acl_state.other.allow = mode & 0007;
+-	}
++	/* The owner and others keep what they had if no ACE is for them */
++	if (!(seen & (EFFECTIVE_OWNER | EFFECTIVE_OTHER)))
++		acl_state.owner.allow = ((fattr->cf_mode & 0700) >> 6) &
++					~denied_perm(&acl_state.owner);
++	if (!(seen & EFFECTIVE_OTHER))
++		acl_state.other.allow = fattr->cf_mode & 0007;
++	/*
++	 * The owner must be set to at least read-only, even if an ACE denies it:
++	 * an open to change the DACL needs MAY_READ.
++	 */
++	acl_state.owner.allow |= ACL_READ;
+ 
+-	if (acl_state.users->n || acl_state.groups->n) {
+-		acl_state.mask.allow = 0x07;
++	mode = acl_state.owner.allow << 6 | acl_state.group.allow << 3 |
++	       acl_state.other.allow;
+ 
+-		if (IS_ENABLED(CONFIG_FS_POSIX_ACL)) {
+-			fattr->cf_acls =
+-				posix_acl_alloc(acl_state.users->n +
+-					acl_state.groups->n + 4, KSMBD_DEFAULT_GFP);
+-			if (!fattr->cf_acls) {
+-				ret = -ENOMEM;
+-				goto out;
+-			}
+-			cf_pace = fattr->cf_acls->a_entries;
+-			posix_state_to_acl(&acl_state, cf_pace);
++	if (IS_ENABLED(CONFIG_FS_POSIX_ACL) &&
++	    (acl_state.users->n || acl_state.groups->n)) {
++		fattr->cf_acls = acl_state_to_posix_acl(&acl_state);
++		if (!fattr->cf_acls) {
++			ret = -ENOMEM;
++			goto out;
+ 		}
+ 	}
+ 
+-	if (default_acl_state.users->n || default_acl_state.groups->n) {
+-		default_acl_state.mask.allow = 0x07;
+-
+-		if (IS_ENABLED(CONFIG_FS_POSIX_ACL)) {
+-			fattr->cf_dacls =
+-				posix_acl_alloc(default_acl_state.users->n +
+-				default_acl_state.groups->n + 4, KSMBD_DEFAULT_GFP);
+-			if (!fattr->cf_dacls) {
+-				ret = -ENOMEM;
+-				goto out;
+-			}
+-			cf_pdace = fattr->cf_dacls->a_entries;
+-			posix_state_to_acl(&default_acl_state, cf_pdace);
++	if (IS_ENABLED(CONFIG_FS_POSIX_ACL) &&
++	    (seen & (DEFAULT_OWNER | DEFAULT_GROUP | DEFAULT_OTHER |
++		     DEFAULT_NAMED))) {
++		acl_state_to_perms(&default_acl_state, is_dir);
++		/* As setfacl(1) does, take what is missing from the mode */
++		if (!(seen & DEFAULT_OWNER))
++			default_acl_state.owner.allow = acl_state.owner.allow &
++				~denied_perm(&default_acl_state.owner);
++		if (!(seen & DEFAULT_GROUP))
++			default_acl_state.group.allow = acl_state.group.allow &
++				~denied_perm(&default_acl_state.group);
++		if (!(seen & DEFAULT_OTHER))
++			default_acl_state.other.allow = acl_state.other.allow;
++		default_acl_state.owner.allow |= ACL_READ;
++		default_acl_state.mask.allow |= default_acl_state.group.allow;
++		fattr->cf_dacls = acl_state_to_posix_acl(&default_acl_state);
++		if (!fattr->cf_dacls) {
++			ret = -ENOMEM;
++			goto out;
+ 		}
+ 	}
++
++	fattr->cf_mode = (fattr->cf_mode & ~0777) | mode;
+ 	ret = 0;
+ out:
+ 	free_acl_state(&acl_state);
+@@ -1555,6 +1712,17 @@ static unsigned int smb_parent_derived_rights(struct ksmbd_conn *conn,
+ 	return rights & want;
+ }
+ 
++/* The mode of a file with @mode once it has @acl */
++static umode_t posix_acl_mask_mode(const struct posix_acl *acl, umode_t mode)
++{
++	int i;
++
++	for (i = 0; i < acl->a_count; i++)
++		if (acl->a_entries[i].e_tag == ACL_MASK)
++			return (mode & ~0070) | (acl->a_entries[i].e_perm << 3);
++	return mode;
++}
++
+ int set_info_sec(struct ksmbd_conn *conn, struct ksmbd_tree_connect *tcon,
+ 		 const struct path *path, struct smb_ntsd *pntsd, int ntsd_len,
+ 		 bool type_check, bool posix_open,
+@@ -1570,20 +1738,26 @@ int set_info_sec(struct ksmbd_conn *conn, struct ksmbd_tree_connect *tcon,
+ 	const struct mnt_idmap *idmap = mnt_idmap(path->mnt);
+ 	struct iattr newattrs;
+ 
+-	fattr.cf_uid = INVALID_UID;
+-	fattr.cf_gid = INVALID_GID;
++	rc = mnt_want_write(path->mnt);
++	if (rc)
++		return rc;
++
++	/* What the SD leaves out is taken from the inode, so keep it as it is */
++	inode_lock(inode);
++	fattr.cf_uid = inode->i_uid;
++	fattr.cf_gid = inode->i_gid;
+ 	fattr.cf_mode = inode->i_mode;
+ 
+ 	rc = parse_sec_desc(idmap, pntsd, ntsd_len, &fattr, &sd);
+ 	if (rc)
+-		goto out;
++		goto unlock;
+ 	if (fattr.cf_posix_mode && !dacl_requested) {
+ 		fattr.cf_posix_mode = false;
+ 		fattr.cf_mode = inode->i_mode;
+ 	}
+ 	if (fattr.cf_posix_mode && !posix_open) {
+ 		rc = -EOPNOTSUPP;
+-		goto out;
++		goto unlock;
+ 	}
+ 
+ 	/*
+@@ -1596,15 +1770,15 @@ int set_info_sec(struct ksmbd_conn *conn, struct ksmbd_tree_connect *tcon,
+ 	if (store_sd) {
+ 		rc = ksmbd_sd_encode(sd, &store, &store_len);
+ 		if (rc)
+-			goto out;
++			goto unlock;
+ 	}
+ 
+ 	newattrs.ia_valid = ATTR_CTIME;
+-	if (!uid_eq(fattr.cf_uid, INVALID_UID)) {
++	if (!uid_eq(fattr.cf_uid, inode->i_uid)) {
+ 		newattrs.ia_valid |= ATTR_UID;
+ 		newattrs.ia_uid = fattr.cf_uid;
+ 	}
+-	if (!gid_eq(fattr.cf_gid, INVALID_GID)) {
++	if (!gid_eq(fattr.cf_gid, inode->i_gid)) {
+ 		newattrs.ia_valid |= ATTR_GID;
+ 		newattrs.ia_gid = fattr.cf_gid;
+ 	}
+@@ -1616,31 +1790,41 @@ int set_info_sec(struct ksmbd_conn *conn, struct ksmbd_tree_connect *tcon,
+ 		newattrs.ia_mode = (inode->i_mode & ~0777) |
+ 				   (fattr.cf_mode & 0777);
+ 
+-	ksmbd_vfs_remove_acl_xattrs(idmap, path);
+-	rc = mnt_want_write(path->mnt);
+-	if (rc)
+-		goto out;
+-
+-	/* Update posix acls */
+-	if (IS_ENABLED(CONFIG_FS_POSIX_ACL) && fattr.cf_dacls) {
+-		rc = set_posix_acl(idmap, path->dentry,
+-				   ACL_TYPE_ACCESS, fattr.cf_acls);
+-		if (rc < 0)
+-			ksmbd_debug(SMB,
+-				    "Set posix acl(ACL_TYPE_ACCESS) failed, rc : %d\n",
+-				    rc);
+-		if (S_ISDIR(inode->i_mode) && fattr.cf_dacls) {
++	/*
++	 * An ACL that is equal to a mode sets the mode and removes the ACL.
++	 * With an ACL the group bits of the mode are the mask, so they are not
++	 * to be set unless the ACL is.
++	 */
++	if (IS_POSIXACL(inode) && sd->dacl == KSMBD_ACL_PRESENT) {
++		/* If notify_change() would refuse, do not set the ACL either */
++		rc = may_setattr(idmap, inode, newattrs.ia_valid);
++		if (!rc)
++			rc = setattr_prepare(idmap, path->dentry, &newattrs);
++		if (rc)
++			goto unlock;
++
++		if (!fattr.cf_acls)
++			fattr.cf_acls = posix_acl_from_mode(fattr.cf_mode,
++							    KSMBD_DEFAULT_GFP);
++		if (IS_ERR(fattr.cf_acls)) {
++			rc = PTR_ERR(fattr.cf_acls);
++			fattr.cf_acls = NULL;
++		}
++		if (!rc)
++			rc = set_posix_acl(idmap, path->dentry,
++					   ACL_TYPE_ACCESS, fattr.cf_acls);
++		if (!rc)
++			newattrs.ia_mode = posix_acl_mask_mode(fattr.cf_acls,
++							       newattrs.ia_mode);
++		if (!rc && S_ISDIR(inode->i_mode))
+ 			rc = set_posix_acl(idmap, path->dentry,
+ 					   ACL_TYPE_DEFAULT, fattr.cf_dacls);
+-			if (rc)
+-				ksmbd_debug(SMB,
+-					    "Set posix acl(ACL_TYPE_DEFAULT) failed, rc : %d\n",
+-					    rc);
+-		}
++		if (rc == -EOPNOTSUPP)
++			rc = 0;
+ 	}
+-
+-	inode_lock(inode);
+-	rc = notify_change(idmap, path->dentry, &newattrs, NULL);
++	if (!rc)
++		rc = notify_change(idmap, path->dentry, &newattrs, NULL);
++unlock:
+ 	inode_unlock(inode);
+ 	mnt_drop_write(path->mnt);
+ 	if (rc)
+diff --git a/fs/smb/server/vfs.c b/fs/smb/server/vfs.c
+index 47681d3..71b8d53 100644
+--- a/fs/smb/server/vfs.c
++++ b/fs/smb/server/vfs.c
+@@ -1582,46 +1582,6 @@ struct dentry *ksmbd_vfs_kern_path_create(struct ksmbd_work *work,
+ 	return dent;
+ }
+ 
+-int ksmbd_vfs_remove_acl_xattrs(const struct mnt_idmap *idmap,
+-				const struct path *path)
+-{
+-	char *name, *xattr_list = NULL;
+-	ssize_t xattr_list_len;
+-	int err = 0;
+-
+-	xattr_list_len = ksmbd_vfs_listxattr(path->dentry, &xattr_list);
+-	if (xattr_list_len < 0) {
+-		goto out;
+-	} else if (!xattr_list_len) {
+-		ksmbd_debug(SMB, "empty xattr in the file\n");
+-		goto out;
+-	}
+-
+-	err = mnt_want_write(path->mnt);
+-	if (err)
+-		goto out;
+-
+-	for (name = xattr_list; name - xattr_list < xattr_list_len;
+-	     name += strlen(name) + 1) {
+-		ksmbd_debug(SMB, "%s, len %zd\n", name, strlen(name));
+-
+-		if (!strncmp(name, XATTR_NAME_POSIX_ACL_ACCESS,
+-			     sizeof(XATTR_NAME_POSIX_ACL_ACCESS) - 1) ||
+-		    !strncmp(name, XATTR_NAME_POSIX_ACL_DEFAULT,
+-			     sizeof(XATTR_NAME_POSIX_ACL_DEFAULT) - 1)) {
+-			err = vfs_remove_acl(idmap, path->dentry, name);
+-			if (err)
+-				ksmbd_debug(SMB,
+-					    "remove acl xattr failed : %s\n", name);
+-		}
+-	}
+-	mnt_drop_write(path->mnt);
+-
+-out:
+-	kvfree(xattr_list);
+-	return err;
+-}
+-
+ int ksmbd_vfs_remove_sd_xattrs(const struct mnt_idmap *idmap, const struct path *path)
+ {
+ 	char *name, *xattr_list = NULL;
+diff --git a/fs/smb/server/vfs.h b/fs/smb/server/vfs.h
+index 7d522aa..fad0a33 100644
+--- a/fs/smb/server/vfs.h
++++ b/fs/smb/server/vfs.h
+@@ -157,8 +157,6 @@ int ksmbd_vfs_fill_dentry_attrs(struct ksmbd_work *work,
+ 				struct ksmbd_kstat *ksmbd_kstat);
+ void ksmbd_vfs_posix_lock_wait(struct file_lock *flock);
+ void ksmbd_vfs_posix_lock_unblock(struct file_lock *flock);
+-int ksmbd_vfs_remove_acl_xattrs(const struct mnt_idmap *idmap,
+-				const struct path *path);
+ int ksmbd_vfs_remove_sd_xattrs(const struct mnt_idmap *idmap, const struct path *path);
+ int ksmbd_vfs_set_sd_xattr(struct ksmbd_conn *conn,
+ 			   const struct mnt_idmap *idmap,
+-- 
+2.54.0 (Apple Git-157)
+
