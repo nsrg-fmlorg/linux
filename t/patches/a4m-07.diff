@@ -1,0 +1,114 @@
+diff --git a/fs/ntfs3/file.c b/fs/ntfs3/file.c
+index feabaae..86f3d77 100644
+--- a/fs/ntfs3/file.c
++++ b/fs/ntfs3/file.c
+@@ -1554,7 +1554,7 @@ int ntfs_file_fsync(struct file *file, loff_t start, loff_t end, int datasync)
+ 	ret = write_inode_now(inode, 1);
+ 
+ 	if (!ret) {
+-		ret = ni_write_parents(ntfs_i(inode), !datasync);
++		ret = ni_write_parents(ntfs_i(inode)->base, !datasync);
+ 	}
+ 
+ 	if (!ret) {
+diff --git a/fs/ntfs3/frecord.c b/fs/ntfs3/frecord.c
+index 66c4f6d..96ec602 100644
+--- a/fs/ntfs3/frecord.c
++++ b/fs/ntfs3/frecord.c
+@@ -3200,6 +3200,35 @@ static bool ni_update_parent(struct ntfs_inode *ni, struct NTFS_DUP_INFO *dup,
+ 	return re_dirty;
+ }
+ 
++/*
++ * ni_update_stream_valid
++ *
++ * Update the valid size of a named stream in the MFT record of its base inode.
++ * ni_update_parent() does the same for the unnamed data.
++ */
++static void ni_update_stream_valid(struct ntfs_inode *ni)
++{
++	struct mft_inode *mi;
++	struct ATTRIB *attr;
++	__le64 valid_le;
++
++	/* The attribute of a deleted stream is gone. */
++	if (!ni->vfs_inode.i_nlink)
++		return;
++
++	attr = ni_find_attr(ni, NULL, NULL, ATTR_DATA, ni->file.ads.name,
++			    ni->file.ads.len, NULL, &mi);
++	if (!attr || !attr->non_res)
++		return;
++
++	valid_le = cpu_to_le64(min(ni->i_valid,
++				   le64_to_cpu(attr->nres.data_size)));
++	if (valid_le != attr->nres.valid_size) {
++		attr->nres.valid_size = valid_le;
++		mi->dirty = true;
++	}
++}
++
+ /*
+  * ni_write_inode - Write MFT base record and all subrecords to disk.
+  *
+@@ -3209,7 +3238,9 @@ static bool ni_update_parent(struct ntfs_inode *ni, struct NTFS_DUP_INFO *dup,
+ int ni_write_inode(struct inode *inode, int sync, bool wait, const char *hint)
+ {
+ 	int err = 0, err2;
+-	struct ntfs_inode *ni = ntfs_i(inode);
++	struct ntfs_inode *stream = ntfs_i(inode);
++	/* A stream has no MFT record of its own, the base inode holds it. */
++	struct ntfs_inode *ni = stream->base;
+ 	struct super_block *sb = inode->i_sb;
+ 	struct ntfs_sb_info *sbi = sb->s_fs_info;
+ 	bool re_dirty = false;
+@@ -3220,9 +3251,6 @@ int ni_write_inode(struct inode *inode, int sync, bool wait, const char *hint)
+ 	if (is_bad_inode(inode) || sb_rdonly(sb))
+ 		return 0;
+ 
+-	if (!is_ni_base(ni))
+-		return 0;
+-
+ 	if (unlikely(ntfs3_forced_shutdown(sb)))
+ 		return -EIO;
+ 
+@@ -3235,11 +3263,13 @@ int ni_write_inode(struct inode *inode, int sync, bool wait, const char *hint)
+ 	}
+ 
+ 	/* Avoid any operation if inode is bad, maybe since we waited. */
+-	if (unlikely(is_bad_ni(ni))) {
++	if (unlikely(is_bad_ni(ni) || is_bad_ni(stream))) {
+ 		ni_unlock(ni);
+ 		return -EINVAL;
+ 	}
+ 
++	inode = &ni->vfs_inode;
++
+ 	if (!ni->mi.mrec)
+ 		goto out;
+ 
+@@ -3301,6 +3331,9 @@ int ni_write_inode(struct inode *inode, int sync, bool wait, const char *hint)
+ 				ni->ni_flags &= ~NI_FLAG_UPDATE_PARENT;
+ 		}
+ 
++		if (stream != ni)
++			ni_update_stream_valid(stream);
++
+ 		/* Update attribute list. */
+ 		if (ni->attr_list.size && ni->attr_list.dirty) {
+ 			if (inode->i_ino != MFT_REC_MFT || sync) {
+diff --git a/fs/ntfs3/inode.c b/fs/ntfs3/inode.c
+index 4426c2e..d1d5f8f 100644
+--- a/fs/ntfs3/inode.c
++++ b/fs/ntfs3/inode.c
+@@ -572,6 +572,10 @@ static int ntfs_init_ads_node(struct inode *inode, const __le16 *ads_name,
+ 			/* Looks like the only reasons: ENOSPC/ENOMEM .*/
+ 			return err;
+ 		}
++		/* The record is written even if this function fails below. */
++		mark_inode_dirty(&nb->vfs_inode);
++		/* And fsync() of the new stream finds something to write. */
++		mark_inode_dirty(inode);
+ 	}
+ 
+ 	if (is_attr_sparsed(attr))
