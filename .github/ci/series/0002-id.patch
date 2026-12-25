@@ -1,6 +1,6 @@
-From d694cb3f7f9589f037ad0e7a2d0fd23b5e27d327 Mon Sep 17 00:00:00 2001
+From 99b5e3a8db86f4602e228427e65c0b05b4a00e4e Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
-Date: Fri, 25 Dec 2026 17:23:10 +0900
+Date: Fri, 25 Dec 2026 17:25:33 +0900
 Subject: [PATCH v3] NFSv4: do not cut a numeric owner down to 32 bits
 
 nfs_map_string_to_numeric() parses an owner or group that the server sent
@@ -20,15 +20,16 @@ Treat a number that does not fit, or is negative, as an owner without a
 local id, and do not ask the idmapper about it, not even if strtol() would
 have to skip something to find that number.
 
-A name with a domain still goes to the idmapper, as "4294967296@example.com"
-can be a user.  If it is not, only nfsidmap itself can refuse the number.
+A name with a domain still goes to the idmapper, as a user can be called
+"4294967296@example.com".  If there is none, only nfsidmap itself can
+refuse the number.
 
 Fixes: 5cf36cfdc8ca ("NFSv4: If the server sends us a numeric uid/gid then accept it")
 Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
 ---
  fs/nfs/flexfilelayout/flexfilelayout.c |  2 +-
- fs/nfs/nfs4idmap.c                     | 54 +++++++++++++++++++-------
- 2 files changed, 42 insertions(+), 14 deletions(-)
+ fs/nfs/nfs4idmap.c                     | 52 +++++++++++++++++++-------
+ 2 files changed, 40 insertions(+), 14 deletions(-)
 
 diff --git a/fs/nfs/flexfilelayout/flexfilelayout.c b/fs/nfs/flexfilelayout/flexfilelayout.c
 index 5c2897373..7d0e857d3 100644
@@ -44,7 +45,7 @@ index 5c2897373..7d0e857d3 100644
  
  	return 0;
 diff --git a/fs/nfs/nfs4idmap.c b/fs/nfs/nfs4idmap.c
-index bc397110d..cd2a444f1 100644
+index bc397110d..4336226e2 100644
 --- a/fs/nfs/nfs4idmap.c
 +++ b/fs/nfs/nfs4idmap.c
 @@ -33,6 +33,7 @@
@@ -55,18 +56,16 @@ index bc397110d..cd2a444f1 100644
  #include <linux/types.h>
  #include <linux/parser.h>
  #include <linux/fs.h>
-@@ -162,19 +163,44 @@ void nfs_fattr_map_and_free_names(struct nfs_server *server, struct nfs_fattr *f
+@@ -162,19 +163,42 @@ void nfs_fattr_map_and_free_names(struct nfs_server *server, struct nfs_fattr *f
  		nfs_fattr_free_group_name(fattr);
  }
  
 +/*
 + * A numeric owner is decimal (RFC 8881 5.9); accept leading zeros as well.
-+ * Returns -EINVAL if @name is not a number, and -ERANGE if it is one that
-+ * is not a 32-bit id.
-+ *
-+ * nfsidmap skips colons and then uses strtol(), which skips blanks, takes a
-+ * sign and stops at the first other character.  It may cut the result down
-+ * to 32 bits, so return -ERANGE for what it would read like that, too.
++ * Returns -EINVAL if @name is for the idmapper to look up, and -ERANGE if it
++ * has a number that is no 32-bit id.  nfsidmap could make another id of that:
++ * it skips colons and then uses strtol(), which skips blanks, takes a sign
++ * and stops at the first other character.
 + */
  int nfs_map_string_to_numeric(const char *name, size_t namelen, __u32 *res)
  {
@@ -109,7 +108,7 @@ index bc397110d..cd2a444f1 100644
  }
  EXPORT_SYMBOL_GPL(nfs_map_string_to_numeric);
  
-@@ -733,9 +759,10 @@ int nfs_map_name_to_uid(const struct nfs_server *server, const char *name, size_
+@@ -733,9 +757,10 @@ int nfs_map_name_to_uid(const struct nfs_server *server, const char *name, size_
  {
  	struct idmap *idmap = server->nfs_client->cl_idmap;
  	__u32 id = -1;
@@ -122,7 +121,7 @@ index bc397110d..cd2a444f1 100644
  		ret = nfs_idmap_lookup_id(name, namelen, "uid", &id, idmap);
  	if (ret == 0) {
  		*uid = make_kuid(idmap_userns(idmap), id);
-@@ -750,9 +777,10 @@ int nfs_map_group_to_gid(const struct nfs_server *server, const char *name, size
+@@ -750,9 +775,10 @@ int nfs_map_group_to_gid(const struct nfs_server *server, const char *name, size
  {
  	struct idmap *idmap = server->nfs_client->cl_idmap;
  	__u32 id = -1;
