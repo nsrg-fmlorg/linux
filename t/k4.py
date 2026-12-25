@@ -649,7 +649,7 @@ def s_collapse():
 	"""Collapse and insert ranges at the borders of the segments of a file, then grow and shrink it."""
 	c = 4096; F = {'normal': ('', 'f'), 'sparse': ('sparse', 'f'), 'stream': ('ads', 'f:s'), 'sparse stream': ('ads,sparse', 'f:s')}; save = ('all of the first', 'the first two and 10 more', 'all but 5 of the first and the second')
 	for kind, (opt, nm) in F.items():
-		if 'stream' in kind and kname not in ('slm', 'a4m', 'a6m', 'b6m', 's6m', 'z7m', 'z9m'):		# needs the stream patches
+		if 'stream' in kind and kname not in ('slm', 'a4m', 'a6m', 'b6m', 's6m', 'z7m', 'z9m', 'z10m'):		# needs the stream patches
 			continue
 		for what in ('all of the first', 'the first and 10 more', 'all but one of the first', '10 around the border', 'the first two', 'the first two and 10 more', 'all but 5 of the first and the second', 'all but 5 of the first, the second and 5', 'the second', 'all but the last cluster', 'insert at 0', 'insert at the border'):
 			fresh('128M'); want = b''; kind == 'sparse stream' and sparse_stream(); mnt(opt); p = M + '/' + nm; err(lambda: open(M + '/f', 'x').close())
@@ -1011,6 +1011,158 @@ def s_ctl():
 				os.truncate(M + '/f', 0)
 			um()
 		sh('cp --sparse=always %s %s/img-ctl%d-%s.raw' % (IMG, OUT, n, kname))
+
+def v_segs(v, name, stream=''):
+	"""The base record of a file, and (svcn, evcn, record, bytes for the mapping pairs, runs, raw) of the segments of its data."""
+	n, b = base_of(v, name); out = []; w = stream.encode('utf-16le')
+	for r in range(24, sum(l for _, _, l in v.runs) * v.cs // v.rs):
+		q = v.rec(r)
+		if q[:4] == b'FILE' and q[0x16] & 1 and (r == n or struct.unpack_from('<Q', q, 0x20)[0] & 0xffffffffffff == n):
+			for t in attrs(q):
+				x = t['raw']; o = struct.unpack_from('<H', x, 10)[0]
+				if t['type'] == 0x80 and t['nonres'] and x[o:o + 2 * x[9]] == w:
+					out.append(struct.unpack_from('<QQ', x, 0x10) + (r, len(x) - struct.unpack_from('<H', x, 0x20)[0], list(d.runs(x)), x))
+	return n, sorted(out, key=lambda t: t[:2])
+
+def v_check(v):
+	"""Clusters that are listed twice, that are listed but free in $Bitmap, that are marked but not listed."""
+	own = []; bm = b''
+	for r in range(sum(l for _, _, l in v.runs) * v.cs // v.rs):
+		q = v.rec(r)
+		if q[:4] == b'FILE' and q[0x16] & 1:
+			for t in attrs(q):
+				for _, lcn, ln in (d.runs(t['raw']) if t['nonres'] else ()):
+					if lcn is not None:
+						own.append((lcn, lcn + ln))
+						if r == 6 and t['type'] == 0x80 and not t['raw'][9]:
+							bm += v.read(lcn * v.cs, ln * v.cs)
+	total = struct.unpack_from('<Q', v.read(0, 512), 0x28)[0] // (v.cs // v.bps); own.sort(); bits = int.from_bytes(bm, 'little') & (1 << total) - 1; twice = free = n = end = 0
+	for a, b in own:
+		b = min(b, total); twice += max(0, min(end, b) - a); a = max(a, end)
+		if b > a:
+			m = (bits >> a) & ((1 << b - a) - 1); free += b - a - m.bit_count(); n += m.bit_count(); end = b
+	return 'listed twice %d, listed but free %d, marked but unused %d' % (twice, free, bits.bit_count() - n)
+
+def g_opt(what):
+	sh('ntfs-3g -o streams_interface=windows,%s %s %s' % (what, IMG, M))
+
+def f_fill(name):
+	"""Let a small stream fill the base record of the file. ntfs-3g writes it. Returns the free bytes and the room for mapping pairs."""
+	sh('cp --sparse=always %s %s.t' % (IMG, IMG)); best = None
+	for more in range(0, 1024, 8):
+		v = Vol(IMG); n, b = base_of(v, name); free = v.rs - struct.unpack_from('<I', b, 0x18)[0]; v.f.close()
+		size = free - more
+		if size < 1:
+			break
+		g3(); r = err(lambda: put(M + '/' + name + ':z', A[:size])); g3um()
+		v = Vol(IMG); n, s = v_segs(v, name); q = v.rec(n); f = v.rs - struct.unpack_from('<I', q, 0x18)[0]; v.f.close()
+		if r == 'ok' and s[0][2] == n and f == 0:
+			return 'free %d, room for mapping pairs %d, segments %s' % (f, s[0][3], [t[:3] for t in s])
+		sh('cp --sparse=always %s.t %s' % (IMG, IMG))
+	return None
+
+def s_full():
+	"""Collapse when the base record is full, and the first run that is left needs more room than there is. Clusters of 512 bytes, 6 GiB."""
+	c = 512; u = 4096
+	for what in ('a run that is left begins after 4 GiB', 'the whole first segment'):
+		sh('rm -f %s; truncate -s 6G %s; mkntfs -F -Q -q -c 512 -L T %s' % (IMG, IMG, IMG)); mnt(); p = M + '/f'; want = bytearray()
+		def runs_of(name):
+			v = Vol(IMG); r = [x for t in v_segs(v, name)[1] for x in t[4]]; v.f.close(); return r
+		def filler(name, n):
+			fd = os.open(M + '/' + name, os.O_RDWR | os.O_CREAT); d.falloc(fd, 0, 0, n * c); os.close(fd)
+		if 'whole' in what:
+			with open(p, 'wb', 0) as f, open(M + '/g', 'wb', 0) as g:
+				for i in range(400):
+					b = A[(i * u + 7) % (1 << 19):][:u]
+					for h in (f, g):
+						h.write(b); os.fsync(h.fileno())
+					want += b
+			filler('low', (1 << 23) + 100000)
+		else:
+			filler('probe', 8); os.sync(); um(); l = runs_of('probe')[-1][1]; mnt(); filler('low', (1 << 23) - 20000 - l); os.sync(); um(); at = runs_of('low')[-1]; mnt(); filler('low2', max(8, (1 << 23) - 20000 - at[1] - at[2]))
+		big = (A * 21)[:80000 * c]
+		with open(p, 'ab', 0) as f:
+			f.write(big); os.fsync(f.fileno())
+		want += big; os.sync(); um(); v = Vol(IMG); s = v_segs(v, 'f')[1]; v.f.close(); r = [x for t in s for x in t[4]]; note('  %s: segments %s, last runs %s' % (what, [t[:4] for t in s], r[-2:]))
+		def coll(a, n):
+			fd = os.open(p, os.O_RDWR); e = err(lambda: d.falloc(fd, d.COLLAPSE, a * c, n * c)); os.close(fd); return e
+		if 'whole' in what:
+			n = s[0][1] + 1; mnt(); note('    all but 8 clusters of the first segment: %s' % coll(0, n - 8)); del want[:(n - 8) * c]; os.sync(); um(); o = 400 * 8 - (n - 8)
+		else:
+			o = 30000 // 8 * 8
+		note('    base record filled up: %s' % f_fill('f')); v = Vol(IMG); note('    before: ' + v_check(v)); v.f.close()
+		mnt(); e = coll(0, o)
+		if e == 'ok':
+			del want[:o * c]
+		rd = lambda: err(lambda: 'right' if open(p, 'rb').read() == want else 'WRONG, %d bytes for %d' % (os.stat(p).st_size, len(want)))
+		x = rd(); err(os.sync); um(); v = Vol(IMG); s = v_segs(v, 'f')[1]; k = v_check(v); v.f.close(); mnt('force'); y = rd(); um()
+		note('    collapse of %d clusters: %s; read %s, after a new mount %s; segments %s, first runs %s; %s' % (o, e, x, y, [t[:4] for t in s], [q for t in s for q in t[4]][:3], k)); dmesg(BADMSG, 6)
+	sh('rm -f %s.t' % IMG)
+
+def v_scan(what):
+	"""Do the segments of all files follow each other, as attr_check_segments() wants it?"""
+	v = Vol(IMG); base = {}; num = more = 0; bad = []
+	for r in range(sum(l for _, _, l in v.runs) * v.cs // v.rs):
+		q = v.rec(r)
+		if q[:4] != b'FILE' or not q[0x16] & 1:
+			continue
+		b = struct.unpack_from('<Q', q, 0x20)[0] & 0xffffffffffff or r
+		for t in attrs(q):
+			if t['nonres'] and t['type'] == 0x80:
+				x = t['raw']; o = struct.unpack_from('<H', x, 10)[0]; base.setdefault((b, bytes(x[o:o + 2 * x[9]])), []).append(x)
+	most = 0; fl = {}
+	for k, l in base.items():
+		l.sort(key=lambda x: struct.unpack_from('<Q', x, 0x10)[0]); num += 1; more += len(l) > 1; most = max(most, len(l)); at = 0; z = struct.unpack_from('<Q', l[0], 0x28)[0] // v.cs
+		if len(l) > 1:
+			f = struct.unpack_from('<H', l[0], 12)[0]; fl[hex(f)] = fl.get(hex(f), 0) + 1
+		for x in l:
+			a, e, ro = struct.unpack_from('<QQH', x, 0x10); e = (e + 1) & (1 << 64) - 1
+			if a != at or (z and (e == a or len(x) - ro < 8)) or ro & 7:
+				bad.append((k, a, e, ro, len(x)))
+			at = e
+		if at != z:
+			bad.append((k, 'ends at %d, allocated %d' % (at, z)))
+	v.f.close(); note('  %s: %d non-resident $DATA, %d with several segments (flags %s, at most %d segments), not as expected: %s' % (what, num, more, fl, most, bad[:5]))
+
+def f_ranges(what, name, unit):
+	"""Collapse ranges in and around each segment, each time in a new copy of the volume."""
+	sh('cp --sparse=always %s %s' % (IMG, T)); get = lambda: sh('cp --sparse=always %s %s' % (T, IMG)); v = Vol(IMG); s = v_segs(v, os.path.basename(name))[1]; v.f.close(); c = 4096; mnt('force'); all = err(lambda: open(M + '/' + name, 'rb').read()); um(); res = {}
+	if not isinstance(all, bytes) or len(s) < 2:
+		note('  %s: read %s, segments %s' % (what, all if isinstance(all, str) else 'ok', [t[:3] for t in s])); return
+	for q in s[:-1]:
+		for a, n in ((q[0], q[1] + 1 - q[0]), (q[1] + 1 - unit, 2 * unit), (q[0] + unit, unit)):
+			a = a // unit * unit; n = max(unit, n // unit * unit)
+			if (a + n) * c >= len(all):
+				continue
+			get(); mnt('force'); p = M + '/' + name; fd = os.open(p, os.O_RDWR); e = err(lambda: d.falloc(fd, d.COLLAPSE, a * c, n * c)); os.close(fd); w = all[:a * c] + all[(a + n) * c:] if e == 'ok' else all
+			x = err(lambda: open(p, 'rb').read() == w); os.sync(); um(); mnt('force'); y = err(lambda: open(p, 'rb').read() == w); um(); v = Vol(IMG); k = v_check(v); v.f.close(); t = (e, x, y, k); res[t] = res.get(t, 0) + 1
+	note('  %s: %d segments; collapse, read, read after a new mount, clusters:' % (what, len(s)))
+	for t, n in res.items():
+		note('    %d times %s' % (n, t))
+	dmesg(BADMSG, 6)
+
+def s_layout():
+	"""Files with several segments that ntfs-3g and Windows have written: does the check accept them?"""
+	c = 4096
+	for kind in ('fragmented', 'sparse', 'compressed'):
+		fresh('128M'); g_opt('compression'); q = M + '/d'; os.mkdir(q)
+		if kind == 'compressed':
+			sh('setfattr -h -v 0x00080000 -n system.ntfs_attrib %s' % q)
+		with open(q + '/f', 'wb', 0) as f, open(q + '/g', 'wb', 0) as g:
+			for i in range(900):
+				b = A[(i * c + 7) % (1 << 19):][:c]
+				if kind == 'compressed':
+					b = b''.join(b'%06d text %d ' % (i, k // 40) for k in range(6000))[:16 * c - 5000] + A[i * 5000 % (1 << 20):][:5000]
+				for h in (f, g):
+					kind == 'sparse' and h.seek(i * 3 * c); h.write(b)
+				if kind == 'compressed' and i == 500:
+					break
+		g3um(); v_scan('ntfs-3g, ' + kind); f_ranges('ntfs-3g, ' + kind, 'd/f', 16 if kind != 'fragmented' else 1)
+	for f in sorted(glob.glob(OUT + '/win-*.raw')):
+		n = os.path.basename(f)[4:-4]; sh('cp --sparse=always %s %s; truncate -s +4096 %s' % (f, IMG, IMG)); v_scan('Windows, ' + n)
+		if n == 'segments':
+			for k, u in (('frag', 1), ('holes', 16), ('comp', 16)):
+				sh('cp --sparse=always %s %s; truncate -s +4096 %s' % (f, IMG, IMG)); f_ranges('Windows, ' + k, k, u)
 
 if __name__ == '__main__':
 	for k, v in list(vars(d).items()) + list(vars(rework).items()) + list(globals().items()):

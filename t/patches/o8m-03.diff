@@ -1,0 +1,129 @@
+diff --git a/fs/ntfs3/attrib.c b/fs/ntfs3/attrib.c
+index 7f8da71..155cc59 100644
+--- a/fs/ntfs3/attrib.c
++++ b/fs/ntfs3/attrib.c
+@@ -2030,6 +2030,73 @@ int attr_allocate_frame(struct ntfs_inode *ni, CLST frame, size_t compr_size,
+ 	return err;
+ }
+ 
++/*
++ * attr_next_segment - Get the segment that follows @attr.
++ *
++ * Return: NULL if the attribute that follows is not the next segment of the
++ * same data.
++ */
++static struct ATTRIB *attr_next_segment(struct ntfs_inode *ni,
++					struct ATTRIB *attr,
++					struct ATTR_LIST_ENTRY **le,
++					struct mft_inode **mi)
++{
++	u8 name_len = ni->file.ads.len;
++	u64 vcn = le64_to_cpu(attr->nres.evcn) + 1;
++
++	attr = ni_enum_attr_ex(ni, attr, le, mi);
++	if (!attr || attr->type != ATTR_DATA || !attr->non_res ||
++	    attr->name_len != name_len ||
++	    le64_to_cpu(attr->nres.svcn) != vcn)
++		return NULL;
++
++	if (name_len && memcmp(attr_name(attr), ni->file.ads.name,
++			       name_len * sizeof(short)))
++		return NULL;
++
++	return attr;
++}
++
++/*
++ * attr_check_segments - Check that all segments up to @alen are there.
++ *
++ * @attr, @le and @mi: the first segment on entry, which begins at 0, and on
++ *	return the one that contains @vcn.
++ */
++static int attr_check_segments(struct ntfs_inode *ni, CLST vcn, CLST alen,
++			       struct ATTRIB **attr,
++			       struct ATTR_LIST_ENTRY **le,
++			       struct mft_inode **mi)
++{
++	struct ATTRIB *a = *attr;
++	struct ATTR_LIST_ENTRY *a_le = *le;
++	struct mft_inode *a_mi = *mi;
++	u64 svcn, evcn1;
++
++	if (vcn >= alen || a->nres.svcn)
++		return -EINVAL;
++
++	for (;;) {
++		svcn = le64_to_cpu(a->nres.svcn);
++		evcn1 = le64_to_cpu(a->nres.evcn) + 1;
++		if (evcn1 == svcn)
++			return -EINVAL; /* No clusters. */
++
++		if (svcn <= vcn && vcn < evcn1) {
++			*attr = a;
++			*le = a_le;
++			*mi = a_mi;
++		}
++
++		if (evcn1 >= alen)
++			return 0;
++
++		a = attr_next_segment(ni, a, &a_le, &a_mi);
++		if (!a)
++			return -EINVAL;
++	}
++}
++
+ /*
+  * attr_collapse_range - Collapse range in file.
+  */
+@@ -2138,28 +2205,14 @@ int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
+ 			     alloc_size;
+ 	alen = alloc_size >> sbi->cluster_bits;
+ 	a_flags = attr_b->flags;
+-	svcn = le64_to_cpu(attr_b->nres.svcn);
+-	evcn1 = le64_to_cpu(attr_b->nres.evcn) + 1;
+-
+-	if (svcn <= vcn && vcn < evcn1) {
+-		attr = attr_b;
+-		le = le_b;
+-		mi = mi_b;
+-		goto check_seg;
+-	}
+-
+-	if (!le_b) {
+-		err = -EINVAL;
+-		goto out;
+-	}
+ 
++	/* Below the segments change one by one, so check all of them first. */
++	attr = attr_b;
+ 	le = le_b;
+-	attr = ni_find_attr(ni, attr_b, &le, ATTR_DATA, ni->file.ads.name,
+-			    ni->file.ads.len, &vcn, &mi);
+-	if (!attr) {
+-		err = -EINVAL;
++	mi = mi_b;
++	err = attr_check_segments(ni, vcn, alen, &attr, &le, &mi);
++	if (err)
+ 		goto out;
+-	}
+ 
+ 	/*
+ 	 * Enumerate all attribute segments and collapse.
+@@ -2170,7 +2223,6 @@ int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
+ 		svcn = le64_to_cpu(attr->nres.svcn);
+ 		evcn1 = le64_to_cpu(attr->nres.evcn) + 1;
+ 
+-check_seg:
+ 		if (svcn >= end) {
+ 			/* Shift VCN- */
+ 			attr->nres.svcn = cpu_to_le64(svcn - len);
+@@ -2521,7 +2573,7 @@ int attr_punch_hole(struct ntfs_inode *ni, u64 vbo, u64 bytes, u32 *frame_size)
+ 			break;
+ 
+ 		/* Get next attribute segment. */
+-		attr = ni_enum_attr_ex(ni, attr, &le, &mi);
++		attr = attr_next_segment(ni, attr, &le, &mi);
+ 		if (!attr) {
+ 			err = -EINVAL;
+ 			goto bad_inode;

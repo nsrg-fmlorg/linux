@@ -1,6 +1,8 @@
+diff --git a/fs/ntfs3/attrib.c b/fs/ntfs3/attrib.c
+index 4ee41a7..a988753 100644
 --- a/fs/ntfs3/attrib.c
 +++ b/fs/ntfs3/attrib.c
-@@ -818,7 +818,7 @@
+@@ -818,7 +818,7 @@ int attr_set_size_ex(struct ntfs_inode *ni, enum ATTR_TYPE type,
  			 * the same size. Validate the on-disk size before using
  			 * it to step back.
  			 */
@@ -9,7 +11,7 @@
  				err = -EINVAL;
  				goto bad_inode;
  			}
-@@ -1351,7 +1351,7 @@
+@@ -1351,7 +1351,7 @@ int attr_data_get_block_locked(struct ntfs_inode *ni, CLST vcn, CLST clen,
  			goto ok;
  		}
  		/* Add new segment [next_svcn : evcn1 - next_svcn). */
@@ -18,7 +20,7 @@
  			err = ni_create_attr_list(ni);
  			if (err)
  				goto undo1;
-@@ -1449,7 +1449,7 @@
+@@ -1449,7 +1449,7 @@ int attr_data_get_block_locked(struct ntfs_inode *ni, CLST vcn, CLST clen,
  		goto out;
  
  	le->vcn = cpu_to_le64(next_svcn);
@@ -27,7 +29,7 @@
  	mi->dirty = true;
  	next_svcn = le64_to_cpu(attr->nres.evcn) + 1;
  
-@@ -1985,7 +1985,7 @@
+@@ -1985,7 +1985,7 @@ int attr_allocate_frame(struct ntfs_inode *ni, CLST frame, size_t compr_size,
  			goto ok;
  		}
  		/* Add new segment [next_svcn : evcn1 - next_svcn). */
@@ -36,7 +38,7 @@
  			err = ni_create_attr_list(ni);
  			if (err)
  				goto out;
-@@ -2066,7 +2066,7 @@
+@@ -2066,7 +2066,7 @@ int attr_allocate_frame(struct ntfs_inode *ni, CLST frame, size_t compr_size,
  		goto out;
  
  	le->vcn = cpu_to_le64(next_svcn);
@@ -45,7 +47,7 @@
  	mi->dirty = true;
  
  	next_svcn = le64_to_cpu(attr->nres.evcn) + 1;
-@@ -2252,7 +2252,7 @@
+@@ -2387,7 +2387,7 @@ int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
  			attr->nres.evcn = cpu_to_le64(evcn1 - 1 - len);
  			if (le) {
  				le->vcn = attr->nres.svcn;
@@ -54,7 +56,7 @@
  			}
  			mi->dirty = true;
  			goto next_attr;
-@@ -2311,7 +2311,7 @@
+@@ -2431,7 +2431,7 @@ int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
  				attr->nres.svcn = cpu_to_le64(vcn);
  				if (le && attr->nres.svcn != le->vcn) {
  					le->vcn = attr->nres.svcn;
@@ -63,7 +65,7 @@
  				}
  			}
  
-@@ -2369,7 +2369,7 @@
+@@ -2495,7 +2495,7 @@ int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
  			if (evcn1 >= alen)
  				break;
  
@@ -72,7 +74,7 @@
  				err = -EINVAL;
  				goto out;
  			}
-@@ -2828,7 +2828,7 @@
+@@ -2954,7 +2954,7 @@ int attr_insert_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
  		le64_add_cpu(&attr->nres.evcn, len);
  		if (le) {
  			le->vcn = attr->nres.svcn;
@@ -81,7 +83,7 @@
  		}
  		mi->dirty = true;
  	}
-@@ -2923,7 +2923,7 @@
+@@ -3049,7 +3049,7 @@ int attr_insert_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
  		le64_sub_cpu(&attr->nres.evcn, len);
  		if (le) {
  			le->vcn = attr->nres.svcn;

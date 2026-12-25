@@ -1,11 +1,41 @@
 diff --git a/fs/ntfs3/attrib.c b/fs/ntfs3/attrib.c
-index 94d2b94..366023e 100644
+index 155cc59..20143ad 100644
 --- a/fs/ntfs3/attrib.c
 +++ b/fs/ntfs3/attrib.c
-@@ -2085,6 +2085,66 @@ static int attr_check_segments(struct ntfs_inode *ni, struct ATTRIB *attr,
+@@ -2082,6 +2082,10 @@ static int attr_check_segments(struct ntfs_inode *ni, CLST vcn, CLST alen,
+ 		if (evcn1 == svcn)
+ 			return -EINVAL; /* No clusters. */
+ 
++		/* attr_pack_runs() needs these 8 bytes. */
++		if (le32_to_cpu(a->size) < le16_to_cpu(a->nres.run_off) + 8)
++			return -EINVAL;
++
+ 		if (svcn <= vcn && vcn < evcn1) {
+ 			*attr = a;
+ 			*le = a_le;
+@@ -2097,6 +2101,85 @@ static int attr_check_segments(struct ntfs_inode *ni, CLST vcn, CLST alen,
  	}
  }
  
++/*
++ * attr_pack_runs - Put as many clusters of @run into @attr as there is room for.
++ *
++ * mi_pack_runs() does not split a run, so it fails if the first one does not
++ * fit.  Then take only its first 64 clusters: they need at most 8 bytes, one
++ * for the header, one for the length, five for the LCN and the last zero, and
++ * they do not end inside a frame.
++ */
++static int attr_pack_runs(struct mft_inode *mi, struct ATTRIB *attr,
++			  const struct runs_tree *run, CLST len)
++{
++	int err = mi_pack_runs(mi, attr, run, len);
++
++	if (err == -ENOSPC && len > 64)
++		err = mi_pack_runs(mi, attr, run, 64);
++
++	return err;
++}
++
 +/*
 + * attr_fill_first - Move runs from a later segment into the empty first one.
 + *
@@ -33,7 +63,7 @@ index 94d2b94..366023e 100644
 +	if (!a)
 +		return -ENOENT;
 +
-+	err = mi_pack_runs(mi_b, a, run, len);
++	err = attr_pack_runs(mi_b, a, run, len);
 +	if (err)
 +		return err;
 +
@@ -47,7 +77,7 @@ index 94d2b94..366023e 100644
 +	if (next_svcn < len) {
 +		/* The others stay in the later segment. */
 +		a->nres.svcn = cpu_to_le64(next_svcn);
-+		err = mi_pack_runs(*mi, a, run, len - next_svcn);
++		err = attr_pack_runs(*mi, a, run, len - next_svcn);
 +		if (err)
 +			return err;
 +
@@ -69,7 +99,7 @@ index 94d2b94..366023e 100644
  /*
   * attr_collapse_range - Collapse range in file.
   */
-@@ -2103,6 +2163,7 @@ int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
+@@ -2115,6 +2198,7 @@ int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
  	u32 mask;
  	u64 i_size;
  	__le16 a_flags;
@@ -77,16 +107,16 @@ index 94d2b94..366023e 100644
  
  	if (!bytes)
  		return 0;
-@@ -2232,7 +2293,7 @@ int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
+@@ -2223,7 +2307,7 @@ int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
+ 		svcn = le64_to_cpu(attr->nres.svcn);
  		evcn1 = le64_to_cpu(attr->nres.evcn) + 1;
  
- check_seg:
 -		if (svcn >= end) {
 +		if (svcn >= end && !base_empty) {
  			/* Shift VCN- */
  			attr->nres.svcn = cpu_to_le64(svcn - len);
  			attr->nres.evcn = cpu_to_le64(evcn1 - 1 - len);
-@@ -2265,6 +2326,18 @@ int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
+@@ -2256,6 +2340,18 @@ int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
  				goto out;
  			}
  
@@ -105,7 +135,7 @@ index 94d2b94..366023e 100644
  			if (svcn >= vcn) {
  				/* Shift VCN */
  				attr->nres.svcn = cpu_to_le64(vcn);
-@@ -2278,6 +2351,7 @@ int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
+@@ -2269,6 +2365,7 @@ int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
  			if (err)
  				goto out;
  
@@ -113,7 +143,7 @@ index 94d2b94..366023e 100644
  			next_svcn = le64_to_cpu(attr->nres.evcn) + 1;
  			if (next_svcn + eat + done < evcn1) {
  				err = ni_insert_nonresident(
-@@ -2295,6 +2369,20 @@ int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
+@@ -2286,6 +2383,20 @@ int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
  			/* Free all allocated memory. */
  			run_truncate(run, 0);
  			done += eat;
@@ -134,7 +164,7 @@ index 94d2b94..366023e 100644
  		} else {
  			u16 le_sz;
  
-@@ -2315,24 +2403,6 @@ int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
+@@ -2306,24 +2417,6 @@ int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
  			if (evcn1 >= alen)
  				break;
  

@@ -20,13 +20,28 @@ public static class St {
 '@
 $COMPRESS = [uint32]0x9C040; $SPARSE = [uint32]0x900C4	# FSCTL_SET_COMPRESSION, FSCTL_SET_SPARSE (winioctl.h)
 $Out = (New-Item -ItemType Directory -Force $Out).FullName
-foreach ($n in 'compressed', 'sparse', 'spread-compressed', 'files') {
+foreach ($n in 'compressed', 'sparse', 'spread-compressed', 'files', 'segments') {
 	$v = "$Out\win-$n.vhd"
 	"create vdisk file=""$v"" maximum=96 type=fixed`nselect vdisk file=""$v""`nattach vdisk`ncreate partition primary`nformat fs=ntfs quick label=T`nassign letter=T" | Set-Content dp.txt
 	diskpart /s dp.txt | Select-Object -Last 3
 	if ($n -eq 'files') {
 		$s = [St]::Open('T:\f'); [St]::Ctl($s, $SPARSE, [byte[]]@(1)); $s.SetLength(32MB); $s.Close()
 		fsutil file queryextents T:\f | Select-Object -First 6
+		"select vdisk file=""$v""`ndetach vdisk" | Set-Content dp.txt
+		diskpart /s dp.txt | Select-Object -Last 2
+		continue
+	}
+	if ($n -eq 'segments') {	# each cluster or frame lies next to one of another file
+		$x = [IO.File]::Create('T:\other', 1); $h = @{}
+		foreach ($k in 'frag', 'holes', 'comp') { $h[$k] = [St]::Open("T:\$k") }
+		[St]::Ctl($h['holes'], $SPARSE, [byte[]]@(1)); [St]::Ctl($h['comp'], $COMPRESS, [byte[]]@(1, 0))
+		for ($i = 0; $i -lt 900; $i++) {
+			$b = [St]::Data($i, 4096); $h['frag'].Write($b, 0, 4096); $h['frag'].Flush($true); $x.Write($b, 0, 4096); $x.Flush($true)
+			$h['holes'].Position = $i * 131072; $h['holes'].Write($b, 0, 4096); $h['holes'].Flush($true); $x.Write($b, 0, 4096); $x.Flush($true)
+			if ($i -lt 500) { $b = [St]::Data($i, 65536); $h['comp'].Write($b, 0, 65536); $h['comp'].Flush($true); $x.Write($b, 0, 4096); $x.Flush($true) }
+		}
+		$h.Values | ForEach-Object { $_.Close() }; $x.Close()
+		chkdsk T: | Select-String 'no problems|error|corrupt'
 		"select vdisk file=""$v""`ndetach vdisk" | Set-Content dp.txt
 		diskpart /s dp.txt | Select-Object -Last 2
 		continue
