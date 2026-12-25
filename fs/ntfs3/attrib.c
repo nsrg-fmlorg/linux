@@ -862,6 +862,34 @@ pack_runs:
 
 			le = (struct ATTR_LIST_ENTRY *)((u8 *)le - le_sz);
 		} else {
+			u32 asize = le32_to_cpu(attr->size);
+			u32 roff = le16_to_cpu(attr->nres.run_off);
+			u32 nsize = ALIGN(roff + 1, 8);
+			bool moves = mi == mi_b && attr < attr_b;
+
+			/*
+			 * Every cluster goes. Setting evcn alone left the old
+			 * mapping pairs behind it, and chkdsk on Windows
+			 * reports such an attribute record as corrupt. Leave
+			 * only the zero byte which ends the mapping pairs.
+			 * mi_pack_runs() does not take an empty range.
+			 */
+			if (roff >= SIZEOF_NONRESIDENT && nsize <= asize) {
+				if (!mi_resize_attr(mi, attr,
+						    (int)nsize - (int)asize)) {
+					err = -EINVAL;
+					goto bad_inode;
+				}
+				memset(Add2Ptr(attr, roff), 0, nsize - roff);
+				if (moves) {
+					err = attr_find_base(ni, type, name,
+							     name_len, &le_b,
+							     &attr_b, &mi_b);
+					if (err)
+						goto out;
+				}
+			}
+
 			attr->nres.evcn = cpu_to_le64((u64)vcn - 1);
 			mi->dirty = true;
 		}
