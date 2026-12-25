@@ -1,0 +1,110 @@
+name: vcsum-61
+
+# 2026-12-25.  Linux 6.1.196 as it is, and with 9181d6f8a2bb and
+# 49d14b54a527 on top: do the two build there, and are the frames of
+# the netdev report of 2026-12-23 (NEEDS_CSUM, csum_start 14,
+# csum_offset 0, through Open vSwitch) refused.  t_erwan records what
+# each kernel does; nothing is judged in the guest.
+on:
+  push:
+    branches: [virtio-csum-61-erwan]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  erwan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+          sparse-checkout: .github
+
+      - name: Install packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends \
+            build-essential bc bison flex libelf-dev libssl-dev dwarves ccache \
+            python3-pip qemu-system-x86 ethtool nftables tcpdump iproute2 \
+            openvswitch-switch
+          sudo pip3 install --break-system-packages virtme-ng
+          sudo chmod 666 /dev/kvm
+
+      - name: Linux 6.1.196
+        run: |
+          git clone -q --depth 1 --branch v6.1.196 \
+            https://git.kernel.org/pub/scm/linux/kernel/git/stable/linux.git linux
+          git -C linux rev-parse HEAD
+          test "$(git -C linux rev-parse HEAD)" = bba45698ca6fbf59c8640ade52f99d6085ef2b71
+
+      - uses: actions/cache@v4
+        with:
+          path: ~/.cache/ccache
+          key: vcsum-61-ccache-${{ github.sha }}
+          restore-keys: vcsum-61-ccache-
+
+      - name: Configure
+        working-directory: linux
+        run: |
+          vng --kconfig
+          scripts/config $(cat ../.github/vcsum/kconfig) -d WERROR
+          make -s olddefconfig
+          grep -E 'CONFIG_(OPENVSWITCH|OPENVSWITCH_VXLAN|NF_CONNTRACK|TUN|VETH|KPROBE_EVENTS)=' .config
+
+      - name: Build 6.1.196
+        working-directory: linux
+        run: |
+          make -s -j$(nproc) CC="ccache gcc" bzImage 2>&1 | tee ../build-base.log
+          echo "warning lines: $(grep -c 'warning:' ../build-base.log)"
+          mkdir -p ../out
+          cp arch/x86/boot/bzImage ../out/bzImage-base
+
+      - name: Apply 9181d6f8a2bb and 49d14b54a527
+        working-directory: linux
+        run: |
+          for p in ../.github/vcsum/61/*.patch; do
+            echo "== $p"
+            git apply --check -v $p
+            git apply $p
+          done
+          git diff --stat
+          git diff
+
+      - name: Build with the two
+        working-directory: linux
+        run: |
+          make -s -j$(nproc) CC="ccache gcc" bzImage 2>&1 | tee ../build-patched.log
+          echo "warning lines: $(grep -c 'warning:' ../build-patched.log)"
+          cp arch/x86/boot/bzImage ../out/bzImage-patched
+          cmp ../out/bzImage-base ../out/bzImage-patched && { echo "the two images are the same"; exit 1; } || true
+
+      - name: Test
+        run: |
+          for k in base patched; do
+            OUT=${{ runner.temp }}/vcsum/$k; mkdir -p $OUT
+            vng --run out/bzImage-$k --user root --cpus 4 --memory 6G --rwdir $OUT \
+              --exec "OUT=$OUT STAGES='t_erwan' sh .github/vcsum/run.sh" 2>&1 | tail -15
+            grep -E 'BUG:|WARNING:|Oops|general protection' $OUT/dmesg.txt | head -20 || true
+          done
+          for k in base patched; do
+            echo "######## $k"
+            grep -E '^# kernel|forwarding:' ${{ runner.temp }}/vcsum/$k/result.txt
+            grep -E 'erwan/(control|.*start14/)' ${{ runner.temp }}/vcsum/$k/result.txt
+          done
+          for k in base patched; do
+            grep -q 'forwarding: Open vSwitch' ${{ runner.temp }}/vcsum/$k/result.txt
+            grep -q '# RESULT: PASS' ${{ runner.temp }}/vcsum/$k/result.txt
+          done
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: vcsum-61
+          path: |
+            ${{ runner.temp }}/vcsum
+            build-base.log
+            build-patched.log
+          retention-days: 30
