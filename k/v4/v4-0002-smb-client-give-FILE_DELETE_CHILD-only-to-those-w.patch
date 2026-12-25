@@ -1,7 +1,7 @@
-From bf4dc61673314b7af439621590ef8b02193c388e Mon Sep 17 00:00:00 2001
+From 317ead94f3abd26bebbf2b067bcdd62beeaf1628 Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
-Date: Thu, 24 Dec 2026 16:57:23 +0900
-Subject: [PATCH v2 2/3] smb: client: give FILE_DELETE_CHILD only to those who
+Date: Fri, 25 Dec 2026 07:48:09 +0900
+Subject: [PATCH v4 2/3] smb: client: give FILE_DELETE_CHILD only to those who
  can write
 
 On a mount with cifsacl, chmod without a sticky bit gives the group and
@@ -23,18 +23,18 @@ before. An older client shows one on the new 0755.
 
 A sticky bit in dir_mode is kept. With dir_mode=01755 this means that a
 directory also shows it after chmod 0755, where the ACL does not say
-otherwise any more.
+otherwise any more. chmod leaves the same bit in the inode.
 
 A directory keeps the ACL that it has until the next chmod.
 
 Fixes: f2156d35c958 ("cifs: Enable sticky bit with cifsacl mount option.")
 Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
 ---
- fs/smb/client/cifsacl.c | 34 +++++++++++++++++++++++++++-------
- 1 file changed, 27 insertions(+), 7 deletions(-)
+ fs/smb/client/cifsacl.c | 44 +++++++++++++++++++++++++++++++++--------
+ 1 file changed, 36 insertions(+), 8 deletions(-)
 
 diff --git a/fs/smb/client/cifsacl.c b/fs/smb/client/cifsacl.c
-index d554c29..d80eea9 100644
+index d554c29..05c65d7 100644
 --- a/fs/smb/client/cifsacl.c
 +++ b/fs/smb/client/cifsacl.c
 @@ -712,7 +712,10 @@ static void access_flags_to_mode(__le32 ace_flags, int type, umode_t *pmode,
@@ -103,32 +103,45 @@ index d554c29..d80eea9 100644
  	}
  
  	return;
-@@ -1184,6 +1197,13 @@ static void populate_new_aces(char *nacl_base,
- 
- 	*pnmode = user_mode | group_mode | other_mode | (nmode & ~0777);
- 
-+	/*
-+	 * If only the owner can write, a sticky bit changes nothing, and the
-+	 * ACL is the same with and without it.
-+	 */
-+	if (!((group_mode | other_mode) & 0022))
-+		*pnmode &= ~01000;
-+
- 	/* This tells if we should allow delete child for group and everyone. */
- 	if (nmode & 01000)
+@@ -1189,13 +1202,17 @@ static void populate_new_aces(char *nacl_base,
  		sticky_set = true;
-@@ -1193,9 +1213,9 @@ static void populate_new_aces(char *nacl_base,
+ 
+ 	mode_to_access_flags(user_mode, 0700, &user_access);
+-	user_access |= FILE_DELETE_CHILD;
++	/* A sticky bit is a FILE_DELETE_CHILD that only the owner has */
++	if ((user_mode & 0200) || (sticky_set && (nmode & 0022)))
++		user_access |= FILE_DELETE_CHILD;
++	if (!user_access)
++		user_access = READ_CONTROL | SYNCHRONIZE;
  	group_access = class_access_flags(group_mode, 0070, !sticky_set);
  	other_access = class_access_flags(other_mode, 0007, !sticky_set);
  	deny_user_access = denied_access_flags(deny_user_mode, 0700,
 -					       user_access);
-+					       false, user_access);
++					       !sticky_set, user_access);
  	deny_group_access = denied_access_flags(deny_group_mode, 0070,
 -						group_access);
 +						!sticky_set, group_access);
  
  	if (deny_user_mode) {
  		pnntace = (struct smb_ace *) (nacl_base + nsize);
+@@ -1939,6 +1956,17 @@ id_mode_to_cifs_acl(struct inode *inode, const char *path, __u64 *pnmode,
+ 	rc = ops->set_acl(pnntsd, nsecdesclen, inode, path, aclflag);
+ 	cifs_dbg(NOISY, "set_cifs_acl rc: %d\n", rc);
+ 
++	/*
++	 * If only the owner can write, the ACL is the same with and without a
++	 * sticky bit. Return the one that parse_dacl() will show.
++	 */
++	if (rc == 0 && pnmode && *pnmode != NO_CHANGE_64 &&
++	    !mode_from_sid && !posix && !(*pnmode & 0022)) {
++		*pnmode &= ~01000;
++		*pnmode |= 01000 & (S_ISDIR(inode->i_mode) ?
++				cifs_sb->ctx->dir_mode : cifs_sb->ctx->file_mode);
++	}
++
+ id_mode_to_cifs_acl_exit:
+ 	cifs_put_tlink(tlink);
+ 
 -- 
 2.54.0 (Apple Git-157)
 

@@ -1,9 +1,9 @@
-name: cifs-chmod-v3
+name: cifs-chmod-v4
 on:
   push:
-    branches: [cifs-chmod-v3-ci]
+    branches: [cifs-chmod-v4-ci]
 concurrency:
-  group: cifs-chmod-v3
+  group: cifs-chmod-v4
   cancel-in-progress: true
 jobs:
   cifs:
@@ -42,15 +42,15 @@ jobs:
       - name: Build
         run: |
           export CCACHE_MAXSIZE=2G; cd $RUNNER_TEMP/linux; f=fs/smb/client/cifsacl.c; cp $f $RUNNER_TEMP/base.c
-          for v in stock v2 v3; do
+          for v in stock v3 v4; do
             cp $RUNNER_TEMP/base.c $f
             for p in $GITHUB_WORKSPACE/k/$v/*.patch; do
               [ -f "$p" ] || continue; patch -s -p1 < $p
-              [ $v = v3 ] && make -s W=1 C=2 CC="ccache gcc" fs/smb/client/cifsacl.o 2>&1 | grep -A3 cifsacl.c || true
+              [ $v = v4 ] && make -s W=1 C=2 CC="ccache gcc" fs/smb/client/cifsacl.o > $RUNNER_TEMP/out/w 2>&1; echo "W=1 C=2 rc $?, lines $(wc -l < $RUNNER_TEMP/out/w)"; grep -A3 cifsacl.c $RUNNER_TEMP/out/w || true
             done
             make -s -j$(nproc) CC="ccache gcc" bzImage; cp arch/x86/boot/bzImage $RUNNER_TEMP/k-$v
           done
-          for p in $GITHUB_WORKSPACE/k/v3/*.patch; do perl scripts/checkpatch.pl --strict $p || true; done
+          for p in $GITHUB_WORKSPACE/k/v4/*.patch; do perl scripts/checkpatch.pl --strict $p || true; done
       - uses: actions/cache/save@v4
         if: always()
         with:
@@ -59,8 +59,8 @@ jobs:
       - name: Run
         timeout-minutes: 25
         run: |
-          for v in stock v2 v3; do
+          for v in stock v3 v4; do
             timeout 1400 script -qec "vng -r $RUNNER_TEMP/k-$v --disable-microvm --user root --cpus 1 --memory 3G --rwdir $RUNNER_TEMP --exec 'sh $PWD/cifs.sh $PWD > $RUNNER_TEMP/out/$v 2>&1'" /dev/null > $RUNNER_TEMP/out/$v.con 2>&1 < /dev/null &
           done
           wait || true
-          for v in stock v2 v3; do echo "##### $v"; cat $RUNNER_TEMP/out/$v || true; tail -n 5 $RUNNER_TEMP/out/$v.con; done
+          for v in stock v3 v4; do echo "##### $v"; cat $RUNNER_TEMP/out/$v || true; tail -n 5 $RUNNER_TEMP/out/$v.con; done
