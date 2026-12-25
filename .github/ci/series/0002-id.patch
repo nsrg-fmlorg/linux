@@ -1,6 +1,6 @@
-From c759b56b9085cb3c7cc70f17f2ae2e7d9070c797 Mon Sep 17 00:00:00 2001
+From 8ca7a480ac7311099ed3a8df3233ae3fdf7ee939 Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
-Date: Fri, 25 Dec 2026 18:02:10 +0900
+Date: Fri, 25 Dec 2026 18:04:20 +0900
 Subject: [PATCH v3] NFSv4: do not cut a numeric owner down to 32 bits
 
 nfs_map_string_to_numeric() parses an owner or group that the server sent
@@ -22,7 +22,8 @@ not even if strtol() would have to skip something to find that number.
 There is no local id for such an owner, so use -2, as nfs_fhget() does for
 an owner that it does not know.  If the mapping just failed, a file that
 the client has seen before would keep its old owner, which may be root.
-The same goes for the other ids that are not valid here, like 4294967295.
+The same goes for the other ids that are not valid here: 4294967295, and
+in a container those that its user namespace does not have.
 
 A name with a domain still goes to the idmapper, as a user can be called
 "4294967296@example.com".  If there is none, only nfsidmap itself can
@@ -49,7 +50,7 @@ index 5c2897373..7d0e857d3 100644
  
  	return 0;
 diff --git a/fs/nfs/nfs4idmap.c b/fs/nfs/nfs4idmap.c
-index bc397110d..44140e51e 100644
+index bc397110d..de94a3034 100644
 --- a/fs/nfs/nfs4idmap.c
 +++ b/fs/nfs/nfs4idmap.c
 @@ -33,6 +33,7 @@
@@ -130,7 +131,7 @@ index bc397110d..44140e51e 100644
  	}
  	trace_nfs4_map_name_to_uid(name, namelen, id, ret);
 +
-+	/* As in nfs_fhget(); a file would keep the owner it had before. */
++	/* As in nfs_fhget(); otherwise a known file keeps its old owner. */
 +	if (ret == -ERANGE) {
 +		*uid = make_kuid(&init_user_ns, -2);
 +		ret = 0;
