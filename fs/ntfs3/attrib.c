@@ -2540,6 +2540,10 @@ int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
 			err = attr_pack_seg(ni, mi, attr, run,
 					    evcn1 - svcn - eat, &le_b, &attr_b,
 					    &mi_b);
+			/* The same as in attr_pack_runs(), see there for the 64. */
+			if (err == -ENOSPC && evcn1 - svcn - eat > 64)
+				err = attr_pack_seg(ni, mi, attr, run, 64,
+						    &le_b, &attr_b, &mi_b);
 			if (err)
 				goto out;
 
