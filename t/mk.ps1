@@ -22,7 +22,8 @@ $COMPRESS = [uint32]0x9C040; $SPARSE = [uint32]0x900C4	# FSCTL_SET_COMPRESSION, 
 $Out = (New-Item -ItemType Directory -Force $Out).FullName
 foreach ($n in 'compressed', 'sparse', 'spread-compressed', 'files', 'segments') {
 	$v = "$Out\win-$n.vhd"
-	"create vdisk file=""$v"" maximum=96 type=fixed`nselect vdisk file=""$v""`nattach vdisk`ncreate partition primary`nformat fs=ntfs quick label=T`nassign letter=T" | Set-Content dp.txt
+	$mb = if ($n -eq 'segments') { 256 } else { 96 }
+	"create vdisk file=""$v"" maximum=$mb type=fixed`nselect vdisk file=""$v""`nattach vdisk`ncreate partition primary`nformat fs=ntfs quick label=T`nassign letter=T" | Set-Content dp.txt
 	diskpart /s dp.txt | Select-Object -Last 3
 	if ($n -eq 'files') {
 		$s = [St]::Open('T:\f'); [St]::Ctl($s, $SPARSE, [byte[]]@(1)); $s.SetLength(32MB); $s.Close()

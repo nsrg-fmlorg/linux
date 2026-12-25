@@ -1,0 +1,174 @@
+diff --git a/fs/ntfs3/file.c b/fs/ntfs3/file.c
+index 657dff203..e7f0f40dc 100644
+--- a/fs/ntfs3/file.c
++++ b/fs/ntfs3/file.c
+@@ -1618,7 +1618,7 @@ const struct inode_operations ntfs_file_inode_operations = {
+ 	.getattr	= ntfs_getattr,
+ 	.setattr	= ntfs_setattr,
+ 	.listxattr	= ntfs_listxattr,
+-	.get_acl	= ntfs_get_acl,
++	.get_inode_acl	= ntfs_get_acl,
+ 	.set_acl	= ntfs_set_acl,
+ 	.fiemap		= ntfs_fiemap,
+ 	.fileattr_get	= ntfs_fileattr_get,
+diff --git a/fs/ntfs3/inode.c b/fs/ntfs3/inode.c
+index 038a9f548..e7968438c 100644
+--- a/fs/ntfs3/inode.c
++++ b/fs/ntfs3/inode.c
+@@ -11,6 +11,7 @@
+ #include <linux/mpage.h>
+ #include <linux/namei.h>
+ #include <linux/nls.h>
++#include <linux/posix_acl.h>
+ #include <linux/uio.h>
+ #include <linux/writeback.h>
+ #include <linux/iomap.h>
+@@ -1461,6 +1462,7 @@ int ntfs_create_inode(const struct mnt_idmap *idmap, struct inode *dir,
+ 	struct INDEX_ROOT *root, *dir_root;
+ 	struct NTFS_DE *e, *new_de = NULL;
+ 	struct REPARSE_DATA_BUFFER *rp = NULL;
++	struct posix_acl *default_acl, *acl;
+ 	bool rp_inserted = false;
+ 
+ 	/* New file will be resident or non resident. */
+@@ -1468,6 +1470,11 @@ int ntfs_create_inode(const struct mnt_idmap *idmap, struct inode *dir,
+ 
+ 	trace_ntfs3_create_inode(dir, dentry);
+ 
++	/* This can read the default ACL of @dir, which needs its ni_lock. */
++	err = posix_acl_create(dir, &mode, &default_acl, &acl);
++	if (err)
++		return err;
++
+ 	if (!fnd)
+ 		ni_lock_dir(dir_ni);
+ 
+@@ -1884,7 +1891,7 @@ int ntfs_create_inode(const struct mnt_idmap *idmap, struct inode *dir,
+ 
+ #ifdef CONFIG_NTFS3_FS_POSIX_ACL
+ 	if (!S_ISLNK(mode) && (sb->s_flags & SB_POSIXACL)) {
+-		err = ntfs_init_acl(idmap, inode, dir);
++		err = ntfs_init_acl(idmap, inode, default_acl, acl);
+ 		if (err)
+ 			goto out5;
+ 	} else
+@@ -1979,6 +1986,9 @@ out1:
+ 	if (!fnd)
+ 		ni_unlock(dir_ni);
+ 
++	posix_acl_release(default_acl);
++	posix_acl_release(acl);
++
+ 	return err;
+ }
+ 
+diff --git a/fs/ntfs3/namei.c b/fs/ntfs3/namei.c
+index fcc4450df..b11b5d1b7 100644
+--- a/fs/ntfs3/namei.c
++++ b/fs/ntfs3/namei.c
+@@ -680,7 +680,7 @@ const struct inode_operations ntfs_dir_inode_operations = {
+ 	.rmdir		= ntfs_rmdir,
+ 	.mknod		= ntfs_mknod,
+ 	.rename		= ntfs_rename,
+-	.get_acl	= ntfs_get_acl,
++	.get_inode_acl	= ntfs_get_acl,
+ 	.set_acl	= ntfs_set_acl,
+ 	.setattr	= ntfs_setattr,
+ 	.getattr	= ntfs_getattr,
+@@ -694,7 +694,7 @@ const struct inode_operations ntfs_special_inode_operations = {
+ 	.setattr	= ntfs_setattr,
+ 	.getattr	= ntfs_getattr,
+ 	.listxattr	= ntfs_listxattr,
+-	.get_acl	= ntfs_get_acl,
++	.get_inode_acl	= ntfs_get_acl,
+ 	.set_acl	= ntfs_set_acl,
+ 	.fileattr_get	= ntfs_fileattr_get,
+ 	.fileattr_set	= ntfs_fileattr_set,
+diff --git a/fs/ntfs3/ntfs_fs.h b/fs/ntfs3/ntfs_fs.h
+index f31222e5c..eca6ecfb3 100644
+--- a/fs/ntfs3/ntfs_fs.h
++++ b/fs/ntfs3/ntfs_fs.h
+@@ -1002,12 +1002,11 @@ unsigned long ntfs_names_hash(const u16 *name, size_t len, const u16 *upcase,
+ 
+ /* globals from xattr.c */
+ #ifdef CONFIG_NTFS3_FS_POSIX_ACL
+-struct posix_acl *ntfs_get_acl(const struct mnt_idmap *idmap,
+-			       struct dentry *dentry, int type);
++struct posix_acl *ntfs_get_acl(struct inode *inode, int type, bool rcu);
+ int ntfs_set_acl(const struct mnt_idmap *idmap, struct dentry *dentry,
+ 		 struct posix_acl *acl, int type);
+ int ntfs_init_acl(const struct mnt_idmap *idmap, struct inode *inode,
+-		  struct inode *dir);
++		  struct posix_acl *default_acl, struct posix_acl *acl);
+ #else
+ #define ntfs_get_acl NULL
+ #define ntfs_set_acl NULL
+diff --git a/fs/ntfs3/xattr.c b/fs/ntfs3/xattr.c
+index f5e18ddf8..5b42b5b2f 100644
+--- a/fs/ntfs3/xattr.c
++++ b/fs/ntfs3/xattr.c
+@@ -544,12 +544,10 @@ out:
+ #ifdef CONFIG_NTFS3_FS_POSIX_ACL
+ 
+ /*
+- * ntfs_get_acl - inode_operations::get_acl
++ * ntfs_get_acl - inode_operations::get_inode_acl
+  */
+-struct posix_acl *ntfs_get_acl(const struct mnt_idmap *idmap,
+-			       struct dentry *dentry, int type)
++struct posix_acl *ntfs_get_acl(struct inode *inode, int type, bool rcu)
+ {
+-	struct inode *inode = d_inode(dentry);
+ 	struct ntfs_inode *ni = ntfs_i(inode);
+ 	const char *name;
+ 	size_t name_len;
+@@ -558,6 +556,9 @@ struct posix_acl *ntfs_get_acl(const struct mnt_idmap *idmap,
+ 	int err;
+ 	void *buf;
+ 
++	if (rcu)
++		return ERR_PTR(-ECHILD);
++
+ 	/* Avoid any operation if inode is bad. */
+ 	if (unlikely(is_bad_ni(ni)))
+ 		return ERR_PTR(-EINVAL);
+@@ -590,9 +591,6 @@ struct posix_acl *ntfs_get_acl(const struct mnt_idmap *idmap,
+ 		acl = ERR_PTR(err);
+ 	}
+ 
+-	if (!IS_ERR(acl))
+-		set_cached_acl(inode, type, acl);
+-
+ 	kfree(buf);
+ 
+ 	return acl;
+@@ -692,19 +690,13 @@ int ntfs_set_acl(const struct mnt_idmap *idmap, struct dentry *dentry,
+  * Called from ntfs_create_inode().
+  */
+ int ntfs_init_acl(const struct mnt_idmap *idmap, struct inode *inode,
+-		  struct inode *dir)
++		  struct posix_acl *default_acl, struct posix_acl *acl)
+ {
+-	struct posix_acl *default_acl, *acl;
+-	int err;
+-
+-	err = posix_acl_create(dir, &inode->i_mode, &default_acl, &acl);
+-	if (err)
+-		return err;
++	int err = 0;
+ 
+ 	if (default_acl) {
+ 		err = ntfs_set_acl_ex(idmap, inode, default_acl,
+ 				      ACL_TYPE_DEFAULT, true);
+-		posix_acl_release(default_acl);
+ 	} else {
+ 		inode->i_default_acl = NULL;
+ 	}
+@@ -713,7 +705,6 @@ int ntfs_init_acl(const struct mnt_idmap *idmap, struct inode *inode,
+ 		if (!err)
+ 			err = ntfs_set_acl_ex(idmap, inode, acl,
+ 					      ACL_TYPE_ACCESS, true);
+-		posix_acl_release(acl);
+ 	} else {
+ 		inode->i_acl = NULL;
+ 	}

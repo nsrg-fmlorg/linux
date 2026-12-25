@@ -1,0 +1,101 @@
+diff --git a/fs/ntfs3/frecord.c b/fs/ntfs3/frecord.c
+index 0f71f1a2d..bd91b4528 100644
+--- a/fs/ntfs3/frecord.c
++++ b/fs/ntfs3/frecord.c
+@@ -774,8 +774,11 @@ int ni_create_attr_list(struct ntfs_inode *ni)
+ 	int err;
+ 	u32 lsize;
+ 	struct ATTRIB *attr;
+-	struct ATTRIB *arr_move[7];
+-	struct ATTR_LIST_ENTRY *le, *le_b[7];
++	struct ATTR_LIST_ENTRY *le;
++	struct {
++		struct ATTRIB *attr;
++		struct ATTR_LIST_ENTRY *le;
++	} *move;
+ 	struct MFT_REC *rec;
+ 	bool is_mft;
+ 	CLST rno = 0;
+@@ -798,9 +801,12 @@ int ni_create_attr_list(struct ntfs_inode *ni)
+ 	 * an attacker-controlled record.
+ 	 */
+ 	lsize = 0;
++	nb = 0;
+ 	attr = NULL;
+-	while ((attr = mi_enum_attr(ni, &ni->mi, attr)))
++	while ((attr = mi_enum_attr(ni, &ni->mi, attr))) {
+ 		lsize += le_size(attr->name_len);
++		nb++;
++	}
+ 
+ 	if (!lsize)
+ 		return -EINVAL;
+@@ -809,6 +815,12 @@ int ni_create_attr_list(struct ntfs_inode *ni)
+ 	if (!le)
+ 		return -ENOMEM;
+ 
++	move = kmalloc_array(nb, sizeof(*move), GFP_NOFS);
++	if (!move) {
++		kfree(le);
++		return -ENOMEM;
++	}
++
+ 	mi_get_ref(&ni->mi, &le->ref);
+ 	ni->attr_list.le = le;
+ 
+@@ -837,11 +849,9 @@ int ni_create_attr_list(struct ntfs_inode *ni)
+ 		else if (is_mft && attr->type == ATTR_DATA)
+ 			continue;
+ 
+-		if (!nb || nb < ARRAY_SIZE(arr_move)) {
+-			le_b[nb] = le;
+-			arr_move[nb++] = attr;
+-			free_b += le32_to_cpu(attr->size);
+-		}
++		move[nb].le = le;
++		move[nb++].attr = attr;
++		free_b += le32_to_cpu(attr->size);
+ 	}
+ 
+ 	lsize = PtrOffset(ni->attr_list.le, le);
+@@ -865,9 +875,9 @@ int ni_create_attr_list(struct ntfs_inode *ni)
+ 		goto out;
+ 
+ 	err = -EINVAL;
+-	/* Call mi_remove_attr() in reverse order to keep pointers 'arr_move' valid. */
++	/* Call mi_remove_attr() in reverse order to keep pointers in 'move' valid. */
+ 	while (to_free > 0) {
+-		struct ATTRIB *b = arr_move[--nb];
++		struct ATTRIB *b = move[--nb].attr;
+ 		u32 asize = le32_to_cpu(b->size);
+ 		u16 name_off = le16_to_cpu(b->name_off);
+ 
+@@ -876,12 +886,12 @@ int ni_create_attr_list(struct ntfs_inode *ni)
+ 		if (!attr)
+ 			goto out;
+ 
+-		mi_get_ref(mi, &le_b[nb]->ref);
+-		le_b[nb]->id = attr->id;
++		mi_get_ref(mi, &move[nb].le->ref);
++		move[nb].le->id = attr->id;
+ 
+ 		/* Copy all except id. */
+ 		memcpy(attr, b, asize);
+-		attr->id = le_b[nb]->id;
++		attr->id = move[nb].le->id;
+ 
+ 		/* Remove from primary record. */
+ 		if (!mi_remove_attr(NULL, &ni->mi, b))
+@@ -910,10 +920,12 @@ int ni_create_attr_list(struct ntfs_inode *ni)
+ 
+ 	ni->attr_list.dirty = false;
+ 
++	kfree(move);
+ 	mark_inode_dirty(&ni->vfs_inode);
+ 	return 0;
+ 
+ out:
++	kfree(move);
+ 	kvfree(ni->attr_list.le);
+ 	ni->attr_list.le = NULL;
+ 	ni->attr_list.size = 0;

@@ -1,0 +1,31 @@
+diff --git a/fs/ntfs3/frecord.c b/fs/ntfs3/frecord.c
+index e0a1aa6b6..3e102de44 100644
+--- a/fs/ntfs3/frecord.c
++++ b/fs/ntfs3/frecord.c
+@@ -133,8 +133,7 @@ void ni_clear(struct ntfs_inode *ni)
+ 			ni->file.offs_folio = NULL;
+ 		}
+ #endif
+-		kfree(ni->file.ads.name);
+-		ni->file.ads.name = NULL;
++		/* ads.name is freed in ntfs_free_inode(). */
+ 	}
+ 
+ 	if (ni->base && ni->base != ni) {
+diff --git a/fs/ntfs3/super.c b/fs/ntfs3/super.c
+index 506409d12..382e44dad 100644
+--- a/fs/ntfs3/super.c
++++ b/fs/ntfs3/super.c
+@@ -687,6 +687,12 @@ static void ntfs_free_inode(struct inode *inode)
+ {
+ 	struct ntfs_inode *ni = ntfs_i(inode);
+ 
++	/*
++	 * Not in ni_clear(): ntfs_test_inode() compares ads.name for as
++	 * long as the inode is hashed, i.e. until after ->evict_inode().
++	 */
++	if (!(ni->ni_flags & NI_FLAG_DIR))
++		kfree(ni->file.ads.name);
+ 	mutex_destroy(&ni->ni_lock);
+ 	kmem_cache_free(ntfs_inode_cachep, ni);
+ }

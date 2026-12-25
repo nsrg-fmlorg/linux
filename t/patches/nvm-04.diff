@@ -1,0 +1,116 @@
+diff --git a/fs/ntfs3/file.c b/fs/ntfs3/file.c
+index 2e37acc6f..2f04229e6 100644
+--- a/fs/ntfs3/file.c
++++ b/fs/ntfs3/file.c
+@@ -1566,7 +1566,8 @@ int ntfs_file_fsync(struct file *file, loff_t start, loff_t end, int datasync)
+ 	if (ret)
+ 		return ret;
+ 
+-	ret = write_inode_now(inode, !datasync);
++	/* fdatasync() needs the size and the cluster map on disk as well. */
++	ret = write_inode_now(inode, 1);
+ 
+ 	if (!ret) {
+ 		ret = ni_write_parents(ntfs_i(inode), !datasync);
+diff --git a/fs/ntfs3/frecord.c b/fs/ntfs3/frecord.c
+index e0a1aa6b6..2df224002 100644
+--- a/fs/ntfs3/frecord.c
++++ b/fs/ntfs3/frecord.c
+@@ -3142,8 +3142,11 @@ static bool ni_update_parent(struct ntfs_inode *ni, struct NTFS_DUP_INFO *dup,
+ 
+ /*
+  * ni_write_inode - Write MFT base record and all subrecords to disk.
++ *
++ * With @wait the caller must not hold any ni_lock. Without it the inode stays
++ * dirty when somebody else holds the lock, and nothing is written.
+  */
+-int ni_write_inode(struct inode *inode, int sync, const char *hint)
++int ni_write_inode(struct inode *inode, int sync, bool wait, const char *hint)
+ {
+ 	int err = 0, err2;
+ 	struct ntfs_inode *ni = ntfs_i(inode);
+@@ -3160,19 +3163,23 @@ int ni_write_inode(struct inode *inode, int sync, const char *hint)
+ 	if (!is_ni_base(ni))
+ 		return 0;
+ 
+-	/* Avoid any operation if inode is bad. */
+-	if (unlikely(is_bad_ni(ni)))
+-		return -EINVAL;
+-
+ 	if (unlikely(ntfs3_forced_shutdown(sb)))
+ 		return -EIO;
+ 
+-	if (!ni_trylock(ni)) {
++	if (wait) {
++		ni_lock(ni);
++	} else if (!ni_trylock(ni)) {
+ 		/* 'ni' is under modification, skip for now. */
+ 		mark_inode_dirty_sync(inode);
+ 		return 0;
+ 	}
+ 
++	/* Avoid any operation if inode is bad, maybe since we waited. */
++	if (unlikely(is_bad_ni(ni))) {
++		ni_unlock(ni);
++		return -EINVAL;
++	}
++
+ 	if (!ni->mi.mrec)
+ 		goto out;
+ 
+diff --git a/fs/ntfs3/fsntfs.c b/fs/ntfs3/fsntfs.c
+index 4eca751f6..eb365cc8c 100644
+--- a/fs/ntfs3/fsntfs.c
++++ b/fs/ntfs3/fsntfs.c
+@@ -1071,7 +1071,7 @@ out:
+ 	/* verify(!ntfs_update_mftmirr()); */
+ 
+ 	/* write mft record on disk. */
+-	err = _ni_write_inode(&ni->vfs_inode, 1);
++	err = _ni_try_write_inode(&ni->vfs_inode, 1);
+ 
+ 	return err;
+ }
+diff --git a/fs/ntfs3/inode.c b/fs/ntfs3/inode.c
+index 11ac94960..d62b5b211 100644
+--- a/fs/ntfs3/inode.c
++++ b/fs/ntfs3/inode.c
+@@ -1287,7 +1287,8 @@ int ntfs3_write_inode(struct inode *inode, struct writeback_control *wbc)
+ 
+ int ntfs_sync_inode(struct inode *inode)
+ {
+-	return _ni_write_inode(inode, 1);
++	/* ntfs_rename() holds the lock. */
++	return _ni_try_write_inode(inode, 1);
+ }
+ 
+ /*
+diff --git a/fs/ntfs3/ntfs_fs.h b/fs/ntfs3/ntfs_fs.h
+index be069febe..ad1f245b4 100644
+--- a/fs/ntfs3/ntfs_fs.h
++++ b/fs/ntfs3/ntfs_fs.h
+@@ -629,8 +629,10 @@ struct ATTR_FILE_NAME *ni_fname_type(struct ntfs_inode *ni, u8 name_type,
+ int ni_new_attr_flags(struct ntfs_inode *ni, enum FILE_ATTRIBUTE new_fa);
+ enum REPARSE_SIGN ni_parse_reparse(struct ntfs_inode *ni, struct ATTRIB *attr,
+ 				   struct REPARSE_DATA_BUFFER *buffer);
+-int ni_write_inode(struct inode *inode, int sync, const char *hint);
+-#define _ni_write_inode(i, w) ni_write_inode(i, w, __func__)
++int ni_write_inode(struct inode *inode, int sync, bool wait, const char *hint);
++#define _ni_write_inode(i, w) ni_write_inode(i, w, w, __func__)
++/* For callers that may hold the ni_lock of this or of another inode. */
++#define _ni_try_write_inode(i, w) ni_write_inode(i, w, false, __func__)
+ int ni_read_folio_cmpr(struct ntfs_inode *ni, struct folio *folio);
+ int ni_decompress_file(struct ntfs_inode *ni);
+ int ni_read_frame(struct ntfs_inode *ni, u64 frame_vbo, struct page **pages,
+diff --git a/fs/ntfs3/super.c b/fs/ntfs3/super.c
+index 506409d12..7c3353232 100644
+--- a/fs/ntfs3/super.c
++++ b/fs/ntfs3/super.c
+@@ -956,7 +956,6 @@ static struct dentry *ntfs_fh_to_parent(struct super_block *sb, struct fid *fid,
+ 				    ntfs_export_get_inode);
+ }
+ 
+-/* TODO: == ntfs_sync_inode */
+ static int ntfs_nfs_commit_metadata(struct inode *inode)
+ {
+ 	return _ni_write_inode(inode, 1);
