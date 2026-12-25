@@ -1049,7 +1049,8 @@ def g_opt(what):
 def f_fill(name):
 	"""Let a small stream or an extended attribute fill the record of the first segment of the file. What did it, or None."""
 	sh('cp --sparse=always %s %s.t' % (IMG, IMG)); v = Vol(IMG); room = lambda r: v.rs - struct.unpack_from('<I', v.rec(r), 0x18)[0]; n = v_segs(v, name)[1][0][2]; free = room(n); v.f.close(); seen = {}; p = M + '/' + name
-	for how in ('a stream, by ntfs-3g', 'a stream, by ntfs3', 'an extended attribute, by ntfs3'):
+	v = Vol(IMG); one = len(v_segs(v, name)[1]) == 1; v.f.close()
+	for how in ('a stream, by ntfs-3g', 'a stream, by ntfs3', 'an extended attribute, by ntfs3') if one else ():
 		for size in range(free, 0, -4 if 'ext' in how else -8):
 			if '3g' in how:
 				g3(); r = err(lambda: put(p + ':z', A[:size])); g3um()
@@ -1059,7 +1060,27 @@ def f_fill(name):
 			if r == 'ok' and f == 0:
 				return '%s of %d bytes; base record %d; free %d, room for mapping pairs %d, segments %s' % (how, size, b, f, s[0][3], [t[:3] for t in s])
 			sh('cp --sparse=always %s.t %s' % (IMG, IMG))
-	return 'no, least free bytes: %s' % seen
+	# the first segment is not in the base record: several streams, until its record is full
+	did = []
+	def rooms():
+		v = Vol(IMG); b, s = v_segs(v, name); r = [v.rs - struct.unpack_from('<I', v.rec(x), 0x18)[0] for x in (s[0][2], b)]; v.f.close(); return r, s
+	for step in range(30):
+		(f, g), s = rooms()
+		if f == 0:
+			return 'streams %s; free %d, room for mapping pairs %d, segments %s' % (did, f, s[0][3], [t[:3] for t in s])
+		sh('cp --sparse=always %s %s.t' % (IMG, IMG))
+		for how, size in [(h, z) for z in (f - 32, g - 64, g - 32, f // 2 // 8 * 8, 304, 104, 48, 8) if 0 < z < 800 for h in ('ntfs3', 'ntfs-3g')]:
+			if how == 'ntfs3':
+				mnt('ads'); r = err(lambda: put(p + ':z%d' % step, A[:size])); os.sync(); um()
+			else:
+				g3(); r = err(lambda: put(p + ':z%d' % step, A[:size])); g3um()
+			(f2, g2), _ = rooms()
+			if r == 'ok' and (f2 < f and (f2 == 0 or f2 >= 40) or f2 == f and g2 < g):
+				did.append((how, size, f2, g2)); break
+			sh('cp --sparse=always %s.t %s' % (IMG, IMG))
+		else:
+			break
+	return 'no, least free bytes: %s, then %s' % (seen, did)
 
 def f_only_free(want):
 	"""Files of 16384 clusters take the whole volume, then those from <want> on, 7 of them, are removed. Returns where the free part begins."""
