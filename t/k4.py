@@ -638,6 +638,8 @@ def s_collapse():
 	"""Collapse and insert ranges at the borders of the segments of a file, then grow and shrink it."""
 	c = 4096; F = {'normal': ('', 'f'), 'sparse': ('sparse', 'f'), 'stream': ('ads', 'f:s')}; save = ('all of the first', 'the first two and 10 more', 'all but 5 of the first and the second')
 	for kind, (opt, nm) in F.items():
+		if kind == 'stream' and not kname.startswith('s'):		# needs the stream patches
+			continue
 		for what in ('all of the first', 'the first and 10 more', 'all but one of the first', '10 around the border', 'the first two', 'the first two and 10 more', 'all but 5 of the first and the second', 'all but 5 of the first, the second and 5', 'the second', 'all but the last cluster', 'insert at 0', 'insert at the border'):
 			fresh('128M'); want = b''; mnt(opt); p = M + '/' + nm; err(lambda: open(M + '/f', 'x').close())
 			with open(p, 'wb', 0) as f, open(M + '/g', 'wb', 0) as g:
@@ -656,15 +658,34 @@ def s_collapse():
 			if r in ('ok', None, 0):
 				want = want[:o * c] + bytes(l * c) + want[o * c:] if ins else want[:o * c] + want[(o + l) * c:]
 			rd = lambda: err(lambda: 'right' if open(p, 'rb').read() == want else 'WRONG, %d bytes for %d' % (os.stat(p).st_size, len(want)))
-			a = rd(); os.sync(); um(); s1 = segs('f'); mnt(opt); b = rd(); z = os.stat(p) if b == 'right' else None
+			a = rd(); os.sync(); um(); s1 = segs('f'); opt2 = opt + ',force' if opt else 'force'; mnt(opt2); b = rd(); z = os.stat(p) if b == 'right' else None
 			def more():
 				with open(p, 'ab', 0) as f:
 					for i in range(40):
 						f.write(B[i * c:][:c]); os.fsync(f.fileno())
-			e = err(more); want += B[:40 * c]; g1 = rd(); cut = len(want) // 2 + 100; e2 = err(lambda: os.truncate(p, cut)); want = want[:cut]; g2 = rd(); um(); mnt(opt); g4 = rd(); um()
+			e = err(more); want += B[:40 * c]; g1 = rd(); cut = len(want) // 2 + 100; e2 = err(lambda: os.truncate(p, cut)); want = want[:cut]; g2 = rd(); um(); mnt(opt2); g4 = rd(); um()
 			note('  %s, %s (%d clusters at %d): %s; read %s, after a new mount %s, %s blocks; segments %s -> %s; append %s %s, cut %s %s, after a new mount %s; %s' % (kind, what, l, o, r, a, b, z and z.st_blocks, [q[:2] for q in s0], [q[:2] for q in s1], e, g1, e2, g2, g4, d.st())); dmesg(BADMSG, 6)
 			if what in save:
 				sh('cp --sparse=always %s %s/img-coll%s%d-%s.raw' % (IMG, OUT, kind, save.index(what), kname))
+
+def s_colstale():
+	"""Collapse the second segment, let another file fill the volume, write to the first file."""
+	c = 4096; fresh('32M'); mnt(); p = M + '/f'; want = b''
+	with open(p, 'wb', 0) as f, open(M + '/g', 'wb', 0) as g:
+		for i in range(900):
+			b = A[(i * c + 7) % (1 << 19):][:c]
+			for h in (f, g):
+				h.write(b); os.fsync(h.fileno())
+			want += b
+	os.sync(); um(); s0 = segs('f'); n, n2 = s0[0][1] + 1, s0[1][1] + 1; mnt(); fd = os.open(p, os.O_RDWR); r = err(lambda: d.falloc(fd, d.COLLAPSE, n * c, (n2 - n) * c)); os.close(fd)
+	want = want[:n * c] + want[n2 * c:]; k = 0
+	with open(M + '/n', 'wb', 0) as f:
+		while err(lambda: f.write(struct.pack('<Q', k) * 512)) == c:
+			k += 1
+	os.sync(); q = open(p, 'rb').read(); a = [i for i in range(len(want) // c) if q[i * c:][:c] != want[i * c:][:c]]; z = sum(q[i * c:][:c] == q[i * c:][:8] * 512 for i in a)
+	fd = os.open(p, os.O_RDWR); w = b'W' * c * (n2 - n); os.pwrite(fd, w, n * c); os.fsync(fd); os.close(fd); want = want[:n * c] + w + want[n2 * c:]; os.sync(); um(); mnt('force')
+	q = err(lambda: open(M + '/n', 'rb').read()); bad = [i for i in range(k) if q[i * c:][:c] != struct.pack('<Q', i) * 512]; f = err(lambda: open(p, 'rb').read() == want); um()
+	note('  collapse %d..%d: %s; the other file has %d clusters; read: %d clusters wrong, %d of them from the other file; after a write to the first file and a new mount: %d clusters of the other file have changed, the first file is as written: %s; %s' % (n, n2 - 1, r, k, len(a), z, len(bad), f, d.st())); dmesg(BADMSG, 8)
 
 def s_empty():
 	"""Files lose all or a part of their clusters.  The image goes to chkdsk."""
