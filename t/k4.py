@@ -636,7 +636,7 @@ def segs(name):
 
 def sparse_stream():
 	"""Make f and an empty f:s, and set the sparse flag of f:s, as Windows does."""
-	mnt('ads'); open(M + '/f', 'x').close(); open(M + '/f:s', 'x').close(); os.sync(); um()
+	mnt('ads'); open(M + '/f', 'x').close(); open(M + '/f:s', 'wb').close(); os.sync(); um()
 	v = Vol(IMG); n, b = v.find('f'); a = [t for t in attrs(b) if t['type'] == 0x80 and t['raw'][9]]; b = bytearray(b)
 	struct.pack_into('<H', b, a[0]['off'] + 0x0c, 0x8000); v.put(n, b); v.f.flush(); os.fsync(v.f.fileno()); v.f.close()
 
