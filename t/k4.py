@@ -622,6 +622,49 @@ def s_alt():
 	for sync in (True, False):
 		one('f:s and f:t', 'f:s', 'f:t', sync); one('f and f:t', 'f', 'f:t', sync); one('two files g and h', 'g', 'h', sync)
 
+def segs(name):
+	"""(svcn, evcn, record) of the segments of $DATA, read without the kernel."""
+	v = Vol(IMG); n, _ = v.find(name); out = []
+	for r in range(24, 4000):
+		try:
+			q = v.rec(r)
+		except SystemExit:
+			break
+		if q[:4] == b'FILE' and q[0x16] & 1 and (r == n or struct.unpack_from('<Q', q, 0x20)[0] & 0xffffffffffff == n):
+			out += [struct.unpack_from('<QQ', t['raw'], 0x10) + (r,) for t in attrs(q) if t['type'] == 0x80 and t['nonres']]
+	return sorted(out)
+
+def s_collapse():
+	"""Collapse and insert ranges at the borders of the first segment of a file."""
+	for kind in ('normal', 'sparse'):
+		for what in ('all of the first', 'the first and 10 more', 'all but one of the first', '10 around the border', 'insert at 0', 'insert at the border'):
+			fresh('128M'); c = 4096; want = b''
+			if kind == 'normal':
+				g3()
+				with open(M + '/f', 'wb', 0) as f, open(M + '/g', 'wb', 0) as g:
+					for i in range(900):
+						b = A[(i * c + 7) % (1 << 19):][:c]; f.write(b); g.write(b); want += b
+				g3um()
+			else:
+				mnt('sparse')
+				with open(M + '/f', 'wb', 0) as f, open(M + '/g', 'wb', 0) as g:
+					for i in range(900):
+						b = A[(i * c + 7) % (1 << 19):][:c]
+						for h in (f, g):
+							h.write(b); os.fsync(h.fileno())
+						want += b
+				os.sync(); um()
+			s0 = segs('f')
+			if len(s0) < 2:
+				note('  %s: only %s' % (kind, s0)); break
+			n = s0[0][1] + 1; o, l = {'all of the first': (0, n), 'the first and 10 more': (0, n + 10), 'all but one of the first': (0, n - 1), '10 around the border': (n - 5, 10), 'insert at 0': (0, 3), 'insert at the border': (n, 3)}[what]
+			mnt(); fd = os.open(M + '/f', os.O_RDWR); r = err(lambda: d.falloc(fd, 0x20 if 'insert' in what else d.COLLAPSE, o * c, l * c)); os.close(fd)
+			if r in ('ok', None, 0):
+				want = want[:o * c] + bytes(l * c) + want[o * c:] if 'insert' in what else want[:o * c] + want[(o + l) * c:]
+			rd = lambda: err(lambda: 'right' if open(M + '/f', 'rb').read() == want else 'WRONG, %d bytes for %d' % (os.stat(M + '/f').st_size, len(want)))
+			a = rd(); os.sync(); um(); mnt(); b = rd(); z = os.stat(M + '/f'); um()
+			note('  %s, %s (%d clusters at %d): %s; read %s, after a new mount %s, %d blocks; segments %s -> %s; %s' % (kind, what, l, o, r, a, b, z.st_blocks, [q[:2] for q in s0][:3], err(lambda: [q[:2] for q in segs('f')][:3]), d.st())); dmesg(BADMSG, 6)
+
 def s_empty():
 	"""Files lose all or a part of their clusters.  The image goes to chkdsk."""
 	fresh('256M'); g3(); want = {}; S = (0, 1, 4096, 40960, 50000)
