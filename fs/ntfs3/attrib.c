@@ -2343,8 +2343,8 @@ check_seg:
 				err = ni_insert_nonresident(
 					ni, ATTR_DATA, ni->file.ads.name,
 					ni->file.ads.len, run, next_svcn,
-					evcn1 - eat - next_svcn, a_flags, &attr,
-					&mi, &le);
+					evcn1 - eat - done - next_svcn,
+					a_flags, &attr, &mi, &le);
 				if (err)
 					goto out;
 
