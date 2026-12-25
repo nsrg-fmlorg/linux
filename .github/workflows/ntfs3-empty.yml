@@ -3,7 +3,7 @@ name: ntfs3 segments
 # Builds the ntfs3 master (kernels ending in m: a newer one, c<commit>m: that commit) with KASAN and lockdep and runs t/plan.json.
 on:
   push:
-    branches: [ufsntfs-ntfs3-rework]
+    branches: [ufsntfs-ntfs3-recheck]
 
 concurrency: { group: '${{ github.ref }}', cancel-in-progress: true }
 
@@ -75,7 +75,7 @@ jobs:
           for c in NTFS3_FS KASAN PROVE_LOCKING DETECT_HUNG_TASK DM_LOG_WRITES FAILSLAB FAULT_INJECTION_DEBUG_FS; do grep -q "^CONFIG_$c=y" .config || { echo "no $c"; exit 1; }; done
           ap() { for f in "$@"; do patch -p1 -F0 -f -i $f < /dev/null > $HOME/pl || { cat $HOME/pl; echo "$f: failed"; exit 1; }; if grep -qiE 'fuzz|FAILED|reject' $HOME/pl; then cat $HOME/pl; exit 1; fi; echo "applied $(basename $f)"; done; }
           w() { rm -f fs/ntfs3/*.o fs/ntfs3/lib/*.o; command make W=123 C=2 fs/ntfs3/ > $HOME/wl-$1 2>&1 || true; echo "$1: CHECK lines $(grep -c ' CHECK ' $HOME/wl-$1), CC lines $(grep -c ' CC ' $HOME/wl-$1)"; [ $(grep -c ' CC ' $HOME/wl-$1) -gt 10 ] || { tail -20 $HOME/wl-$1; exit 1; }; grep -E 'warning:|error:' $HOME/wl-$1 | sed -E 's/:[0-9]+(:[0-9]+)?:/:/' | sort > $HOME/ws-$1 || true; }
-          case $K in plain|plainm) L=;; x4m|w4m|l3m|a4m|a6m|b6m|v5m|x5m|w5m|u5m|w6m|r6m|c6m|s6m|g6m|h6m|j6m|k6m|y6m|i6m|o6m|z7m|d7m|h7m|j7m|k7m|z8m) L=$(ls $P/$K-*.diff);; *) exit 1;; esac
+          case $K in plain|plainm) L=;; x4m|w4m|l3m|a4m|a6m|b6m|v5m|x5m|w5m|u5m|w6m|r6m|c6m|s6m|g6m|h6m|j6m|k6m|y6m|i6m|o6m|z7m|d7m|h7m|j7m|k7m|z8m|z9m|r8m|r9m|o7m|n4m) L=$(ls $P/$K-*.diff);; *) exit 1;; esac
           if [ -n "$L" ]; then
             mk -s prepare; mk -s -j$(nproc) fs/ntfs3/; w before; w before
             for p in $L; do ap $p; command make W=1 fs/ntfs3/ 2>&1 | grep -E 'error:' && exit 1; perl scripts/checkpatch.pl --strict --no-signoff $p || true; done

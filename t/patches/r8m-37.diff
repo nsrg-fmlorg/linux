@@ -1,0 +1,14 @@
+diff --git a/fs/ntfs3/namei.c b/fs/ntfs3/namei.c
+index 85fb924..69545e0 100644
+--- a/fs/ntfs3/namei.c
++++ b/fs/ntfs3/namei.c
+@@ -308,6 +308,9 @@ static int ntfs_unlink(struct inode *dir, struct dentry *dentry)
+ 
+ 		if (!err)
+ 			ntfs_drop_ads_names(inode, dentry->d_parent);
++	} else if (ntfs_is_meta_file(ni->mi.sbi, ni->mi.rno)) {
++		/* As in ntfs_unlink_inode(). */
++		err = -EINVAL;
+ 	} else {
+ 		ni_lock(ni);
+ 		/* Remove ADS. */

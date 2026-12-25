@@ -1,0 +1,178 @@
+diff --git a/fs/ntfs3/attrib.c b/fs/ntfs3/attrib.c
+index 9eea810..5da2929 100644
+--- a/fs/ntfs3/attrib.c
++++ b/fs/ntfs3/attrib.c
+@@ -422,6 +422,8 @@ int attr_set_size_ex(struct ntfs_inode *ni, enum ATTR_TYPE type,
+ 			      &mi_b);
+ 	if (!attr_b) {
+ 		err = -ENOENT;
++		if (ni->ni_flags & NI_FLAG_ADS_REMOVED)
++			goto out; /* The volume is not corrupted. */
+ 		goto bad_inode;
+ 	}
+ 
+@@ -2847,7 +2849,8 @@ int attr_force_nonresident(struct ntfs_inode *ni)
+ 	attr = ni_find_attr(ni, NULL, &le, ATTR_DATA, ni->file.ads.name,
+ 			    ni->file.ads.len, NULL, &mi);
+ 	if (!attr) {
+-		_ntfs_bad_inode(&ni->vfs_inode);
++		if (!(ni->ni_flags & NI_FLAG_ADS_REMOVED))
++			_ntfs_bad_inode(&ni->vfs_inode);
+ 		return -ENOENT;
+ 	}
+ 
+diff --git a/fs/ntfs3/frecord.c b/fs/ntfs3/frecord.c
+index 0fe3ce1..4edca6b 100644
+--- a/fs/ntfs3/frecord.c
++++ b/fs/ntfs3/frecord.c
+@@ -209,6 +209,10 @@ struct ATTRIB *ni_find_attr(struct ntfs_inode *ni, struct ATTRIB *attr,
+ 	struct ATTR_LIST_ENTRY *le;
+ 	struct mft_inode *m;
+ 
++	/* A new stream may have the name of the removed one. */
++	if (type == ATTR_DATA && (ni->ni_flags & NI_FLAG_ADS_REMOVED))
++		return NULL;
++
+ 	ni = ni->base;
+ 	if (!ni->attr_list.size ||
+ 	    (!name_len && (type == ATTR_LIST || type == ATTR_STD))) {
+diff --git a/fs/ntfs3/inode.c b/fs/ntfs3/inode.c
+index c073875..8d8fc8e 100644
+--- a/fs/ntfs3/inode.c
++++ b/fs/ntfs3/inode.c
+@@ -723,7 +723,8 @@ static int ntfs_test_inode(struct inode *inode, void *data)
+ 			/* default file (not ads) match. */
+ 			return 1;
+ 		}
+-	} else if (ni->file.ads.len == name->ads_len &&
++	} else if (!(ni->ni_flags & NI_FLAG_ADS_REMOVED) &&
++		   ni->file.ads.len == name->ads_len &&
+ 		   !memcmp(ni->file.ads.name, &name->name[name->len + 1],
+ 			   name->ads_len * sizeof(u16))) {
+ 		/* ads name match. */
+diff --git a/fs/ntfs3/namei.c b/fs/ntfs3/namei.c
+index 69545e0..1b1e84d 100644
+--- a/fs/ntfs3/namei.c
++++ b/fs/ntfs3/namei.c
+@@ -75,20 +75,15 @@ int fill_name_de(struct ntfs_sb_info *sbi, void *buf, const struct qstr *name,
+  * ntfs_get_alias - Find a name of an ADS inode in the dcache.
+  *
+  * @parent: directory of the name, or NULL for any.
+- * @skip: dentry to ignore, or NULL.
+  *
+  * The caller holds i_lock of the inode and drops the reference.
+  */
+ static struct dentry *ntfs_get_alias(struct inode *inode,
+-				     const struct dentry *parent,
+-				     const struct dentry *skip)
++				     const struct dentry *parent)
+ {
+ 	struct dentry *alias;
+ 
+ 	for_each_alias(alias, inode) {
+-		if (alias == skip)
+-			continue;
+-
+ 		spin_lock(&alias->d_lock);
+ 		if (!d_unhashed(alias) &&
+ 		    (!parent || alias->d_parent == parent)) {
+@@ -124,7 +119,7 @@ static void ntfs_drop_ads_names(struct inode *inode, struct dentry *parent)
+ 		list_for_each_entry(ads, &ntfs_i(inode)->ads_list, ads_list) {
+ 			spin_lock_nested(&ads->vfs_inode.i_lock,
+ 					 SINGLE_DEPTH_NESTING);
+-			alias = ntfs_get_alias(&ads->vfs_inode, parent, NULL);
++			alias = ntfs_get_alias(&ads->vfs_inode, parent);
+ 			spin_unlock(&ads->vfs_inode.i_lock);
+ 			if (alias) {
+ 				/* Do not look at the ones before it again. */
+@@ -143,17 +138,19 @@ static void ntfs_drop_ads_names(struct inode *inode, struct dentry *parent)
+ }
+ 
+ /*
+- * ntfs_drop_other_names - Forget the other names of a removed stream.
++ * ntfs_drop_names - Forget all names of a removed stream.
+  *
+- * If "g" is a link to "f", "g:s" is the same stream as "f:s".
++ * If "g" is a link to "f", "g:s" is the same stream as "f:s".  The unlinked
++ * name goes too: it would stay as a negative dentry, and only a lookup can
++ * make a stream.
+  */
+-static void ntfs_drop_other_names(struct inode *inode, struct dentry *dentry)
++static void ntfs_drop_names(struct inode *inode)
+ {
+ 	struct dentry *alias;
+ 
+ 	do {
+ 		spin_lock(&inode->i_lock);
+-		alias = ntfs_get_alias(inode, NULL, dentry);
++		alias = ntfs_get_alias(inode, NULL);
+ 		spin_unlock(&inode->i_lock);
+ 
+ 		if (alias) {
+@@ -172,6 +169,7 @@ static struct dentry *ntfs_lookup(struct inode *dir, struct dentry *dentry,
+ 	struct ntfs_inode *ni = ntfs_i(dir);
+ 	struct cpu_str *uni = kmalloc(PATH_MAX, GFP_KERNEL);
+ 	struct inode *inode;
++	struct dentry *alias;
+ 	bool ads;
+ 	int err;
+ 
+@@ -213,7 +211,17 @@ static struct dentry *ntfs_lookup(struct inode *dir, struct dentry *dentry,
+ 	if (!inode && ads)
+ 		return NULL;
+ 
+-	return d_splice_alias(inode, dentry);
++	alias = d_splice_alias(inode, dentry);
++
++	/*
++	 * ntfs_unlink() of the ADS through another link could have missed
++	 * this dentry. Do not leave it for the next lookup.
++	 */
++	if (!IS_ERR_OR_NULL(inode) && !IS_ERR(alias) &&
++	    (READ_ONCE(ntfs_i(inode)->ni_flags) & NI_FLAG_ADS_REMOVED))
++		d_drop(alias ?: dentry);
++
++	return alias;
+ }
+ 
+ /*
+@@ -313,15 +321,22 @@ static int ntfs_unlink(struct inode *dir, struct dentry *dentry)
+ 		err = -EINVAL;
+ 	} else {
+ 		ni_lock(ni);
+-		/* Remove ADS. */
+-		err = ni_remove_attr(ni, ATTR_DATA, ni->file.ads.name,
+-				     ni->file.ads.len, false, NULL);
++		if (ni->ni_flags & NI_FLAG_ADS_REMOVED) {
++			/* Removed through another link. Keep a new one. */
++			err = -ENOENT;
++		} else {
++			/* Remove ADS. */
++			err = ni_remove_attr(ni, ATTR_DATA, ni->file.ads.name,
++					     ni->file.ads.len, false, NULL);
++			if (!err)
++				ni->ni_flags |= NI_FLAG_ADS_REMOVED;
++		}
+ 		ni_unlock(ni);
+ 
+ 		if (!err) {
+ 			drop_nlink(inode);
+ 			mark_inode_dirty(&ni->base->vfs_inode);
+-			ntfs_drop_other_names(inode, dentry);
++			ntfs_drop_names(inode);
+ 		}
+ 	}
+ 
+diff --git a/fs/ntfs3/ntfs_fs.h b/fs/ntfs3/ntfs_fs.h
+index 4b5127c..44178d1 100644
+--- a/fs/ntfs3/ntfs_fs.h
++++ b/fs/ntfs3/ntfs_fs.h
+@@ -86,6 +86,8 @@ enum utf16_endian;
+ #define NI_FLAG_DIR			0x00000040
+ #define NI_FLAG_RESIDENT		0x00000080
+ #define NI_FLAG_UPDATE_PARENT		0x00000100
++/* ADS: the attribute is removed, the inode may still be open. */
++#define NI_FLAG_ADS_REMOVED		0x00000200
+ // clang-format on
+ 
+ struct ntfs_mount_options {

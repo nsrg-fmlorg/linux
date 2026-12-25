@@ -1,0 +1,268 @@
+diff --git a/fs/ntfs3/file.c b/fs/ntfs3/file.c
+index 6b6e62b..498ef1a 100644
+--- a/fs/ntfs3/file.c
++++ b/fs/ntfs3/file.c
+@@ -148,6 +148,11 @@ int ntfs_fileattr_set(const struct mnt_idmap *idmap, struct dentry *dentry,
+ 	if (flags & ~(FS_IMMUTABLE_FL | FS_APPEND_FL | FS_NODUMP_FL))
+ 		return -EOPNOTSUPP;
+ 
++	if (!is_ni_base(ni)) {
++		/* The flags belong to the file. Change them there. */
++		return -EOPNOTSUPP;
++	}
++
+ 	if (flags & FS_IMMUTABLE_FL)
+ 		new_fl |= S_IMMUTABLE;
+ 
+@@ -155,6 +160,7 @@ int ntfs_fileattr_set(const struct mnt_idmap *idmap, struct dentry *dentry,
+ 		new_fl |= S_APPEND;
+ 
+ 	inode_set_flags(inode, new_fl, S_IMMUTABLE | S_APPEND);
++	ntfs_share_perm(inode);
+ 
+ 	/* Save nodump flag to return in ntfs_getattr. */
+ 	if (flags & FS_NODUMP_FL)
+@@ -740,6 +746,38 @@ out:
+ 	return err;
+ }
+ 
++/*
++ * ntfs_setattr_ads - Change the owner or the mode through an ADS.
++ *
++ * They belong to the file, and a change needs the i_rwsem of its base inode.
++ * It cannot be taken here: the caller has the one of the ADS, and rename()
++ * takes both in the order of their addresses.
++ *
++ * Only a write or a truncate that takes away setuid and setgid is allowed.
++ */
++static int ntfs_setattr_ads(struct inode *inode, struct iattr *attr)
++{
++	struct ntfs_inode *ni = ntfs_i(inode);
++	struct inode *base = &ni->base->vfs_inode;
++
++	if ((attr->ia_valid & (ATTR_UID | ATTR_GID)) ||
++	    !(attr->ia_valid & ATTR_FORCE))
++		return -EOPNOTSUPP;
++
++	ni_lock(ni);
++	base->i_mode &= attr->ia_mode | ~(S_ISUID | S_ISGID);
++	ntfs_share_perm(base);
++	ni_unlock(ni);
++
++	attr->ia_valid &= ~ATTR_MODE;
++	mark_inode_dirty(base);
++
++	/* Like ntfs_setattr(), do not fail if the EAs cannot be written. */
++	ntfs_save_wsl_perm(base, NULL);
++
++	return 0;
++}
++
+ /*
+  * ntfs_setattr - inode_operations::setattr
+  */
+@@ -763,6 +801,14 @@ int ntfs_setattr(const struct mnt_idmap *idmap, struct dentry *dentry,
+ 	if (err)
+ 		goto out;
+ 
++	if (!is_ni_base(ni) &&
++	    (ia_valid & (ATTR_UID | ATTR_GID | ATTR_MODE))) {
++		err = ntfs_setattr_ads(inode, attr);
++		if (err)
++			goto out;
++		ia_valid = attr->ia_valid;
++	}
++
+ 	if (ia_valid & ATTR_SIZE) {
+ 		loff_t newsize, oldsize;
+ 
+@@ -790,7 +836,14 @@ int ntfs_setattr(const struct mnt_idmap *idmap, struct dentry *dentry,
+ 		}
+ 	}
+ 
+-	setattr_copy(idmap, inode, attr);
++	if (ia_valid & (ATTR_UID | ATTR_GID | ATTR_MODE)) {
++		ni_lock(ni);
++		setattr_copy(idmap, inode, attr);
++		ntfs_share_perm(inode);
++		ni_unlock(ni);
++	} else {
++		setattr_copy(idmap, inode, attr);
++	}
+ 
+ 	if (!is_ni_base(ni)) {
+ 		ia_valid &= ~ATTR_SIZE;
+@@ -1314,6 +1367,10 @@ static ssize_t ntfs_file_write_iter(struct kiocb *iocb, struct iov_iter *from)
+ 		goto out;
+ 	}
+ 
++	/* See ntfs_fill_super(). An ADS must look at the mode each time. */
++	if (is_ni_base(ni) && !is_sxid(inode->i_mode))
++		inode->i_flags |= S_NOSEC;
++
+ 	if (WARN_ON(ni->ni_flags & NI_FLAG_COMPRESSED_MASK)) {
+ 		/* Should never be here, see ntfs_file_open(). */
+ 		ret = -EOPNOTSUPP;
+diff --git a/fs/ntfs3/inode.c b/fs/ntfs3/inode.c
+index ac5e111..bb0ce12 100644
+--- a/fs/ntfs3/inode.c
++++ b/fs/ntfs3/inode.c
+@@ -522,6 +522,49 @@ out:
+ 	return err;
+ }
+ 
++static void ntfs_copy_perm(struct inode *ads, const struct inode *base)
++{
++	ads->i_mode = base->i_mode;
++	ads->i_uid = base->i_uid;
++	ads->i_gid = base->i_gid;
++	inode_set_flags(ads, base->i_flags & (S_IMMUTABLE | S_APPEND),
++			S_IMMUTABLE | S_APPEND);
++}
++
++/*
++ * ntfs_share_perm - Copy the permissions of a base inode to its ADS inodes.
++ *
++ * The owner, the mode and the flags belong to the file. The VFS reads them
++ * from the inode it has, so each ADS inode needs a copy.
++ */
++void ntfs_share_perm(struct inode *inode)
++{
++	struct ntfs_inode *ads;
++
++	spin_lock(&inode->i_lock);
++	list_for_each_entry(ads, &ntfs_i(inode)->ads_list, ads_list)
++		ntfs_copy_perm(&ads->vfs_inode, inode);
++	spin_unlock(&inode->i_lock);
++}
++
++/*
++ * ntfs_set_mode - Set the bits of @mask in the mode of a base inode to those
++ * of @mode, and copy the result to its ADS inodes.
++ *
++ * ntfs_setattr_ads() can take setuid and setgid away at any time, because it
++ * does not have the i_rwsem of the base inode. So the new mode has to be made
++ * from i_mode under ni_lock.
++ */
++void ntfs_set_mode(struct inode *inode, umode_t mask, umode_t mode)
++{
++	struct ntfs_inode *ni = ntfs_i(inode);
++
++	ni_lock(ni);
++	inode->i_mode = (inode->i_mode & ~mask) | (mode & mask);
++	ntfs_share_perm(inode);
++	ni_unlock(ni);
++}
++
+ /*
+  * ntfs_init_ads_node
+  *
+@@ -639,15 +682,14 @@ ok:
+ 	inode->i_op = nb->vfs_inode.i_op;
+ 	inode->i_fop = nb->vfs_inode.i_fop;
+ 	inode->i_mapping->a_ops = nb->vfs_inode.i_mapping->a_ops;
+-	inode->i_flags = nb->vfs_inode.i_flags;
+-	inode->i_mode = nb->vfs_inode.i_mode;
+-	inode->i_uid = nb->vfs_inode.i_uid;
+-	inode->i_gid = nb->vfs_inode.i_gid;
++	/* The base can get a setuid bit later, so do not take S_NOSEC. */
++	inode->i_flags = nb->vfs_inode.i_flags & ~S_NOSEC;
+ 	inode->i_generation = NTFS_ADS_GENERATION |
+ 			      jhash(ni->file.ads.name, ads_len * sizeof(u16),
+ 				    nb->vfs_inode.i_generation);
+ 
+ 	spin_lock(&nb->vfs_inode.i_lock);
++	ntfs_copy_perm(inode, &nb->vfs_inode);
+ 	list_add(&ni->ads_list, &nb->ads_list);
+ 	spin_unlock(&nb->vfs_inode.i_lock);
+ 
+diff --git a/fs/ntfs3/ntfs_fs.h b/fs/ntfs3/ntfs_fs.h
+index fa08197..6db40c0 100644
+--- a/fs/ntfs3/ntfs_fs.h
++++ b/fs/ntfs3/ntfs_fs.h
+@@ -839,6 +839,8 @@ int ntfs_create_inode(const struct mnt_idmap *idmap, struct inode *dir,
+ 		      struct dentry *dentry, const struct cpu_str *uni,
+ 		      umode_t mode, dev_t dev, const char *symname, u32 size,
+ 		      struct ntfs_fnd *fnd);
++void ntfs_share_perm(struct inode *inode);
++void ntfs_set_mode(struct inode *inode, umode_t mask, umode_t mode);
+ int ntfs_link_inode(struct inode *inode, struct dentry *dentry);
+ int ntfs_unlink_name(struct inode *dir, const struct dentry *dentry,
+ 		     struct NTFS_DE *de, struct NTFS_DE **de2, int *undo_step);
+diff --git a/fs/ntfs3/super.c b/fs/ntfs3/super.c
+index ecf01ca..d99e948 100644
+--- a/fs/ntfs3/super.c
++++ b/fs/ntfs3/super.c
+@@ -1357,6 +1357,12 @@ static int ntfs_fill_super(struct super_block *sb, struct fs_context *fc)
+ 	}
+ 	sbi->options = options;
+ 	sb->s_flags |= SB_NODIRATIME;
++	/*
++	 * Do not let the VFS set S_NOSEC. If a file gets a setuid bit later, the
++	 * VFS clears S_NOSEC only in the inode of the file, not in those of its
++	 * ADS. ntfs_file_write_iter() sets it for the file.
++	 */
++	sb->s_flags &= ~SB_NOSEC;
+ 	sb->s_magic = 0x7366746e; // "ntfs"
+ 	sb->s_op = &ntfs_sops;
+ 	sb->s_export_op = &ntfs_export_ops;
+diff --git a/fs/ntfs3/xattr.c b/fs/ntfs3/xattr.c
+index 49d490e..f034628 100644
+--- a/fs/ntfs3/xattr.c
++++ b/fs/ntfs3/xattr.c
+@@ -665,10 +665,12 @@ static noinline int ntfs_set_acl_ex(const struct mnt_idmap *idmap,
+ 
+ 	if (inode->i_mode != mode) {
+ 		umode_t old_mode = inode->i_mode;
+-		inode->i_mode = mode;
++
++		/* An ACL sets the permission bits, and can only clear setgid. */
++		ntfs_set_mode(inode, 0777 | (~mode & S_ISGID), mode);
+ 		err = ntfs_save_wsl_perm(inode, NULL);
+ 		if (err) {
+-			inode->i_mode = old_mode;
++			ntfs_set_mode(inode, 0777, old_mode);
+ 			goto out;
+ 		}
+ 	}
+@@ -898,6 +900,11 @@ static noinline int ntfs_setxattr(const struct xattr_handler *handler,
+ 	if (!strcmp(name, SYSTEM_DOS_ATTRIB)) {
+ 		if (sizeof(u8) != size)
+ 			goto out;
++		if (!is_ni_base(ni)) {
++			/* They belong to the file. Change them there. */
++			err = -EOPNOTSUPP;
++			goto out;
++		}
+ 		/* system.dos_attrib only covers the low DOS attribute byte. */
+ 		new_fa = (ni->std_fa & ~cpu_to_le32(0xff)) |
+ 			 cpu_to_le32(*(u8 *)value);
+@@ -913,6 +920,12 @@ static noinline int ntfs_setxattr(const struct xattr_handler *handler,
+ 		else
+ 			new_fa = cpu_to_le32(*(u32 *)value);
+ 
++		if (!is_ni_base(ni) && (new_fa & FILE_ATTRIBUTE_READONLY)) {
++			/* It belongs to the file. Change it there. */
++			err = -EOPNOTSUPP;
++			goto out;
++		}
++
+ 		if (S_ISREG(inode->i_mode)) {
+ 			/* Process compressed/sparsed in special way. */
+ 			ni_lock(ni);
+@@ -933,10 +946,11 @@ set_new_fa:
+ 
+ 		if (ni->std_fa != new_fa) {
+ 			ni->std_fa = new_fa;
+-			if (new_fa & FILE_ATTRIBUTE_READONLY)
+-				inode->i_mode &= ~0222;
+-			else
+-				inode->i_mode |= 0222;
++			if (is_ni_base(ni))
++				ntfs_set_mode(inode, 0222,
++					      new_fa & FILE_ATTRIBUTE_READONLY ?
++						      0 :
++						      0222);
+ 			/* Std attribute always in primary record. */
+ 			ni->mi.dirty = true;
+ 			mark_inode_dirty(inode);

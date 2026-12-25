@@ -1,0 +1,63 @@
+diff --git a/fs/ntfs3/attrib.c b/fs/ntfs3/attrib.c
+index 9eea810..95a7d17 100644
+--- a/fs/ntfs3/attrib.c
++++ b/fs/ntfs3/attrib.c
+@@ -357,6 +357,10 @@ static int attr_set_size_res(struct ntfs_inode *ni, struct ATTRIB *attr,
+ 					     NULL);
+ 	}
+ 
++	/* data_off of an empty attribute may point into the header. */
++	if (!rsize && le16_to_cpu(attr->res.data_off) < SIZEOF_RESIDENT)
++		attr->res.data_off = SIZEOF_RESIDENT_LE;
++
+ 	if (dsize < 0) {
+ 		memmove(next + dsize, next, tail);
+ 	} else if (dsize > 0) {
+diff --git a/fs/ntfs3/record.c b/fs/ntfs3/record.c
+index ac510b5..8eaddb0 100644
+--- a/fs/ntfs3/record.c
++++ b/fs/ntfs3/record.c
+@@ -200,7 +200,7 @@ struct ATTRIB *mi_enum_attr(struct ntfs_inode *ni, struct mft_inode *mi,
+ {
+ 	const struct MFT_REC *rec = mi->mrec;
+ 	u32 used = le32_to_cpu(rec->used);
+-	u32 t32, off, asize, prev_type;
++	u32 t32, off, hdr, asize, prev_type;
+ 	u16 t16;
+ 	u64 svcn, evcn, data_size, alloc_size, tot_size;
+ 
+@@ -280,15 +280,18 @@ struct ATTRIB *mi_enum_attr(struct ntfs_inode *ni, struct mft_inode *mi,
+ 		if (asize < SIZEOF_RESIDENT)
+ 			goto out;
+ 
++		/* The data follows the header. An empty one may have any place. */
+ 		t16 = le16_to_cpu(attr->res.data_off);
+-		if (t16 > asize)
++		if (t16 > asize ||
++		    (t16 < SIZEOF_RESIDENT && attr->res.data_size))
+ 			goto out;
+ 
+ 		if (le32_to_cpu(attr->res.data_size) > asize - t16)
+ 			goto out;
+ 
+ 		t32 = sizeof(short) * attr->name_len;
+-		if (t32 && le16_to_cpu(attr->name_off) + t32 > t16)
++		if (t32 && (le16_to_cpu(attr->name_off) < SIZEOF_RESIDENT ||
++			    le16_to_cpu(attr->name_off) + t32 > t16))
+ 			goto out;
+ 
+ 		return attr;
+@@ -306,8 +309,12 @@ struct ATTRIB *mi_enum_attr(struct ntfs_inode *ni, struct mft_inode *mi,
+ 	if (t16 > asize)
+ 		goto out;
+ 
++	/* The header is longer in the first segment if total_size is there. */
++	hdr = is_attr_ext(attr) && !attr->nres.svcn ? SIZEOF_NONRESIDENT_EX :
++						      SIZEOF_NONRESIDENT;
+ 	t32 = sizeof(short) * attr->name_len;
+-	if (t32 && le16_to_cpu(attr->name_off) + t32 > t16)
++	if (t32 && (le16_to_cpu(attr->name_off) < hdr ||
++		    le16_to_cpu(attr->name_off) + t32 > t16))
+ 		goto out;
+ 
+ 	/*

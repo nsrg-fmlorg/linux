@@ -649,7 +649,7 @@ def s_collapse():
 	"""Collapse and insert ranges at the borders of the segments of a file, then grow and shrink it."""
 	c = 4096; F = {'normal': ('', 'f'), 'sparse': ('sparse', 'f'), 'stream': ('ads', 'f:s'), 'sparse stream': ('ads,sparse', 'f:s')}; save = ('all of the first', 'the first two and 10 more', 'all but 5 of the first and the second')
 	for kind, (opt, nm) in F.items():
-		if 'stream' in kind and kname not in ('slm', 'a4m', 'a6m', 'b6m', 's6m', 'z7m'):		# needs the stream patches
+		if 'stream' in kind and kname not in ('slm', 'a4m', 'a6m', 'b6m', 's6m', 'z7m', 'z9m'):		# needs the stream patches
 			continue
 		for what in ('all of the first', 'the first and 10 more', 'all but one of the first', '10 around the border', 'the first two', 'the first two and 10 more', 'all but 5 of the first and the second', 'all but 5 of the first, the second and 5', 'the second', 'all but the last cluster', 'insert at 0', 'insert at the border'):
 			fresh('128M'); want = b''; kind == 'sparse stream' and sparse_stream(); mnt(opt); p = M + '/' + nm; err(lambda: open(M + '/f', 'x').close())

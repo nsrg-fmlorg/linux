@@ -1,0 +1,27 @@
+diff --git a/fs/ntfs3/namei.c b/fs/ntfs3/namei.c
+index 6992db5..054e52d 100644
+--- a/fs/ntfs3/namei.c
++++ b/fs/ntfs3/namei.c
+@@ -163,6 +163,14 @@ static void ntfs_drop_names(struct inode *inode)
+ /*
+  * ntfs_lookup - inode_operations::lookup
+  */
++#include <linux/delay.h>
++/* Only for the test: a process with this name waits here. */
++static void ntfs_slow(void)
++{
++	if (!strcmp(current->comm, "ntfsslow"))
++		msleep(1000);
++}
++
+ static struct dentry *ntfs_lookup(struct inode *dir, struct dentry *dentry,
+ 				  u32 flags)
+ {
+@@ -211,6 +219,7 @@ static struct dentry *ntfs_lookup(struct inode *dir, struct dentry *dentry,
+ 	if (!inode && ads)
+ 		return NULL;
+ 
++	ntfs_slow();
+ 	alias = d_splice_alias(inode, dentry);
+ 
+ 	/*

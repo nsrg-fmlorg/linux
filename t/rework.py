@@ -557,6 +557,27 @@ def s_race():
 	time.sleep(1.1); l = ['create c/f:s %s' % err(lambda: put(M + '/c/f:s', new))]; os.waitpid(p, 0); os.waitpid(q, 0)
 	end('two unlinks', ['unlink a/f:s %s' % open(W + '/slow').read(), 'unlink b/f:s %s' % open(W + '/two').read()] + l)
 
+def s_late():
+	"""open() through a second link, whose lookup is slow, while the stream is unlinked through the first."""
+	old, new, x = A[:1 << 20], B[:1 << 19], b'written by the slow one'
+	def wr(fl):
+		fd = os.open(M + '/b/f:s', fl, 0o644); os.pwrite(fd, x, 0); os.fsync(fd); os.close(fd)
+	for what, fl, again_ in (('O_CREAT', os.O_RDWR | os.O_CREAT, False), ('no O_CREAT', os.O_RDWR, False), ('no O_CREAT, a new stream', os.O_RDWR, True), ('O_CREAT, a new stream', os.O_RDWR | os.O_CREAT, True)):
+		fresh('64M'); g3()
+		for q in 'abc':
+			os.mkdir(M + '/' + q)
+		put(M + '/a/f', b'base'); put(M + '/a/f:s', old); g3um(); mnt(); [os.link(M + '/a/f', M + '/%s/f' % q) for q in 'bc']; um(); mnt(); [os.stat(M + '/' + q) for q in 'abc']
+		p = slow(lambda: wr(fl)); time.sleep(.3); l = 'unlink a/f:s %s' % err(lambda: os.unlink(M + '/a/f:s'))
+		if again_:
+			l += ', create a/f:s %s' % err(lambda: put(M + '/a/f:s', new))
+		os.waitpid(p, 0); r = open(W + '/slow').read(); c = err(lambda: open(M + '/c/f:s', 'rb').read()); os.sync(); um()
+		try:
+			g = cat(IMG, 'c/f', 's')
+		except Exception as e:
+			g = repr(e)
+		h = lambda b: 'has it' if isinstance(b, bytes) and b[:len(x)] == x else 'LOST it, %s' % (desc(b) if isinstance(b, bytes) else str(b)[:80])
+		note('  %s: %s; open, write, fsync: %s; the stream %s; on disk %s; %s' % (what, l, r, *((h(c), h(g)) if r in ('ok', 'None', '0') else (c if isinstance(c, str) else '%d bytes' % len(c),) * 2), d.st())); dmesg(BADMSG, 12)
+
 def s_deadfd():
 	"""What an open deleted stream answers, and does the volume get dirty; a mount on a dentry of it."""
 	libc = ctypes.CDLL(None, use_errno=True); libc.fallocate.argtypes = [ctypes.c_int, ctypes.c_int, ctypes.c_long, ctypes.c_long]

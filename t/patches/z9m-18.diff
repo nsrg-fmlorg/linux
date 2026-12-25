@@ -1,0 +1,16 @@
+diff --git a/fs/ntfs3/namei.c b/fs/ntfs3/namei.c
+index 41a19b0..162eae1 100644
+--- a/fs/ntfs3/namei.c
++++ b/fs/ntfs3/namei.c
+@@ -143,6 +143,11 @@ static int ntfs_link(struct dentry *ode, struct inode *dir, struct dentry *de)
+ 	if (S_ISDIR(inode->i_mode))
+ 		return -EPERM;
+ 
++	if (!is_ni_base(ni)) {
++		/* No link for ADS. */
++		return -EOPNOTSUPP;
++	}
++
+ 	if (inode->i_nlink >= NTFS_LINK_MAX)
+ 		return -EMLINK;
+ 
