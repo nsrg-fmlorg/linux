@@ -1,7 +1,7 @@
 From 6488e8c5daad7cd3fc7089582138ace0ca455d6e Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Thu, 24 Dec 2026 13:43:33 +0900
-Subject: [PATCH v3 1/3] smb: client: use the rights that the mode means in
+Subject: [PATCH v4 1/3] smb: client: use the rights that the mode means in
  chmod with cifsacl
 
 On a mount with cifsacl, chmod turns each class of the mode into an ACE

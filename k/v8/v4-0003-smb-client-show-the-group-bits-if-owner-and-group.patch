@@ -1,7 +1,7 @@
-From 797ac2972e5ad5c5ff950c453d837b845a5648c3 Mon Sep 17 00:00:00 2001
+From 66ee741e4027150faf97f4a9ffdb62a5c4013889 Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Fri, 25 Dec 2026 07:48:29 +0900
-Subject: [PATCH v3 3/3] smb: client: show the group bits if owner and group
+Subject: [PATCH v4 3/3] smb: client: show the group bits if owner and group
  have the same SID
 
 On Windows the owner and the group of a file can be the same SID. With
@@ -25,7 +25,7 @@ Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
  1 file changed, 20 insertions(+), 1 deletion(-)
 
 diff --git a/fs/smb/client/cifsacl.c b/fs/smb/client/cifsacl.c
-index 48050bc..45d6033 100644
+index 05c65d7..c8f505a 100644
 --- a/fs/smb/client/cifsacl.c
 +++ b/fs/smb/client/cifsacl.c
 @@ -985,6 +985,8 @@ static void parse_dacl(struct smb_acl *pdacl, char *end_of_acl,

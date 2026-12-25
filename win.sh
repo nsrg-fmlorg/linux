@@ -37,6 +37,16 @@ for m in 0700 0755 0750 0775 0757 0777 0711 0555 1700 1755 1775 1777; do for u i
 done; done
 echo "RESULT delete: $n tries, more than the mode $more, less $less"
 for m in 0600 0755 1755 1777 0604; do chmod $m $M/t/r; echo "-- $m: $(stat -c %a $M/t/r)"; cacl t/r; done
+echo "== what the owner of a directory can delete there: a file of bob"
+n=0; more=0; less=0; mkdir -p $B/bc; mount -t cifs $SH $B/bc -o credentials=$B/cr.bob,uid=3002,gid=4001,vers=3.1.1,cifsacl,actimeo=0,closetimeo=0,nosharesock || echo FAIL bc
+for u in 0 1 2 3 4 5 6 7; do for g in 0 2 5 7; do for z in 0 2 5 7; do for a in 0 1; do
+	m=$a$u$g$z; chmod 0777 $M/t/r; echo b > $B/bc/t/r/o$n; chmod 0600 $B/bc/t/r/o$n; chmod $m $M/t/r
+	c=$((u & 2)); [ $a = 0 ] || [ $(((g | z) & 2)) = 0 ] || c=2 # a sticky bit needs it
+	rm -f $B/wown/t/r/o$n 2>/dev/null; sleep 0.1
+	if [ -e $M/t/r/o$n ]; then [ $c = 0 ] || { less=$((less+1)); echo "  $m cannot delete"; }; else [ $c != 0 ] || { more=$((more+1)); [ $more -gt 5 ] || echo "  $m deletes"; }; fi
+	n=$((n+1))
+done; done; done; done
+echo "RESULT owner deletes a file of bob: $n tries, more than the mode $more, less $less"; chmod 0777 $M/t/r; rm -f $B/bc/t/r/o*; umount $B/bc
 echo "== what the owner, who is in the group, can do"
 for m in 0204 0402 0602 0705; do
 	chmod 0777 $M/t/r; echo a > $M/t/r/w$m; chmod 0777 $M/t/f; r=

@@ -53,10 +53,10 @@ for name, isdir in (('t\\f', False), ('t\\d', True)):
             w = want(mode >> sh & 7, mode & 0o1000)
             if u == 'own':
                 # the owner has these besides r, w and x, also as a group member
-                w |= {DC} | ({REA, WEA, WA, DEL, WDAC, WO} if mode >> 6 & 7 else set())
+                w |= ({DC} if mode & 0o1000 and mode & 0o022 else set()) | ({REA, WEA, WA, DEL, WDAC, WO} if mode >> 6 & 7 else set())
             for b in NAME:
                 h = has(users[u], name, b, isdir)
-                if u == 'own' and h and b not in (R, WD, X): continue
+                if u == 'own' and h and b not in (R, WD, X, DC): continue
                 if h != (b in w):
                     (wide if h else narrow).setdefault((u, NAME[b]), []).append(mode)
     what = 'dir ' if isdir else 'file'
