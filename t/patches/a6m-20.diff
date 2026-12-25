@@ -1,0 +1,57 @@
+diff --git a/fs/ntfs3/inode.c b/fs/ntfs3/inode.c
+index 9ef2c96..f60f437 100644
+--- a/fs/ntfs3/inode.c
++++ b/fs/ntfs3/inode.c
+@@ -7,6 +7,7 @@
+ 
+ #include <linux/buffer_head.h>
+ #include <linux/fs.h>
++#include <linux/jhash.h>
+ #include <linux/mpage.h>
+ #include <linux/namei.h>
+ #include <linux/nls.h>
+@@ -635,7 +636,9 @@ static int ntfs_init_ads_node(struct inode *inode, const __le16 *ads_name,
+ 	inode->i_mode = nb->vfs_inode.i_mode;
+ 	inode->i_uid = nb->vfs_inode.i_uid;
+ 	inode->i_gid = nb->vfs_inode.i_gid;
+-	inode->i_generation = nb->vfs_inode.i_generation;
++	inode->i_generation = NTFS_ADS_GENERATION |
++			      jhash(ni->file.ads.name, ads_len * sizeof(u16),
++				    nb->vfs_inode.i_generation);
+ 
+ 	spin_lock(&nb->vfs_inode.i_lock);
+ 	list_add(&ni->ads_list, &nb->ads_list);
+diff --git a/fs/ntfs3/ntfs_fs.h b/fs/ntfs3/ntfs_fs.h
+index ab87979..a9d75a4 100644
+--- a/fs/ntfs3/ntfs_fs.h
++++ b/fs/ntfs3/ntfs_fs.h
+@@ -471,6 +471,14 @@ enum REPARSE_SIGN {
+ 	REPARSE_LINK = 3
+ };
+ 
++/*
++ * Set in i_generation of an ADS inode, and never in the one of a base inode,
++ * which is the 16 bit sequence number of the MFT record. A file handle has
++ * only the inode number and the generation. The other bits are a hash of the
++ * name, so that the handles of two ADS of a file differ.
++ */
++#define NTFS_ADS_GENERATION BIT(31)
++
+ static inline bool is_ni_base(const struct ntfs_inode *ni)
+ {
+ 	return ni == ni->base;
+diff --git a/fs/ntfs3/super.c b/fs/ntfs3/super.c
+index 6854621..ecf01ca 100644
+--- a/fs/ntfs3/super.c
++++ b/fs/ntfs3/super.c
+@@ -926,6 +926,10 @@ static struct inode *ntfs_export_get_inode(struct super_block *sb, u64 ino,
+ 	struct MFT_REF ref;
+ 	struct inode *inode;
+ 
++	/* The handle of an ADS. The ADS cannot be found by it. */
++	if (generation & NTFS_ADS_GENERATION)
++		return ERR_PTR(-ESTALE);
++
+ 	ref.low = cpu_to_le32(ino);
+ #ifdef CONFIG_NTFS3_64BIT_CLUSTER
+ 	ref.high = cpu_to_le16(ino >> 32);

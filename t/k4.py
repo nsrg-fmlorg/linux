@@ -636,9 +636,9 @@ def segs(name):
 
 def s_collapse():
 	"""Collapse and insert ranges at the borders of the segments of a file, then grow and shrink it."""
-	c = 4096; F = {'normal': ('', 'f'), 'sparse': ('sparse', 'f'), 'stream': ('ads', 'f:s')}; save = ('all of the first', 'the first two and 10 more', 'all but 5 of the first and the second')
+	c = 4096; F = {'normal': ('', 'f'), 'sparse': ('sparse', 'f'), 'stream': ('ads', 'f:s'), 'sparse stream': ('ads,sparse', 'f:s')}; save = ('all of the first', 'the first two and 10 more', 'all but 5 of the first and the second')
 	for kind, (opt, nm) in F.items():
-		if kind == 'stream' and kname not in ('slm', 'a4m'):		# needs the stream patches
+		if 'stream' in kind and kname not in ('slm', 'a4m', 'a6m', 'c6m'):		# needs the stream patches
 			continue
 		for what in ('all of the first', 'the first and 10 more', 'all but one of the first', '10 around the border', 'the first two', 'the first two and 10 more', 'all but 5 of the first and the second', 'all but 5 of the first, the second and 5', 'the second', 'all but the last cluster', 'insert at 0', 'insert at the border'):
 			fresh('128M'); want = b''; mnt(opt); p = M + '/' + nm; err(lambda: open(M + '/f', 'x').close())
@@ -668,24 +668,84 @@ def s_collapse():
 			if what in save:
 				sh('cp --sparse=always %s %s/img-coll%s%d-%s.raw' % (IMG, OUT, kind, save.index(what), kname))
 
+def s_shole():
+	"""Punch holes into a stream or file with many segments and write into them, each time followed by a new mount."""
+	c = 4096
+	for kind, nm in (('file', 'f'), ('stream', 'f:s')):
+		for off, l in ((-40, 20), (-20, 40), (20, 20), (-3, 1), (0, 1), (100, 10)):
+			fresh('128M'); mnt('ads,sparse'); p = M + '/' + nm; want = bytearray(); err(lambda: open(M + '/f', 'x').close())
+			with open(p, 'wb', 0) as f, open(M + '/g', 'wb', 0) as g:
+				for i in range(900):
+					b = A[(i * c + 7) % (1 << 19):][:c]
+					for h in (f, g):
+						h.write(b); os.fsync(h.fileno())
+					want += b
+			os.sync(); um(); s0 = segs('f'); res = []
+			def chk():
+				a = err(lambda: open(p, 'rb').read() == bytes(want)); os.sync(); um(); mnt('ads,sparse,force'); return '%s, after a new mount %s' % (a, err(lambda: open(p, 'rb').read() == bytes(want)))
+			mnt('ads,sparse')
+			for q in s0[1:]:
+				o = q[0] + off; fd = os.open(p, os.O_RDWR); r = err(lambda: d.falloc(fd, d.KEEP | d.PUNCH, o * c, l * c)); os.close(fd)
+				if r in ('ok', None, 0):
+					want[o * c:(o + l) * c] = bytes(l * c)
+				res.append('punch %s %s' % (r, chk()))
+				for j in range(o, o + l, 2):
+					fd = os.open(p, os.O_RDWR); b = B[j * c % (1 << 18):][:c]; r = err(lambda: os.pwrite(fd, b, j * c)); os.close(fd)
+					if r == c:
+						want[j * c:(j + 1) * c] = b
+				res.append('writes %s %s' % (r, chk()))
+			um(); note('  %s, %d clusters at %d from the start of each later segment: %s -> %s; %s; %s' % (kind, l, off, [q[:2] for q in s0], [q[:2] for q in segs('f')], '; '.join(res), d.st())); dmesg(BADMSG, 6)
+
 def s_colstale():
 	"""Collapse the second segment, let another file fill the volume, write to the first file."""
-	c = 4096; fresh('32M'); mnt(); p = M + '/f'; want = b''
+	c = 4096; fresh('128M'); mnt(); p = M + '/f'; want = b''
 	with open(p, 'wb', 0) as f, open(M + '/g', 'wb', 0) as g:
 		for i in range(900):
 			b = A[(i * c + 7) % (1 << 19):][:c]
 			for h in (f, g):
 				h.write(b); os.fsync(h.fileno())
 			want += b
+	put(M + '/h', bytes(4 << 20))
 	os.sync(); um(); s0 = segs('f'); n, n2 = s0[0][1] + 1, s0[1][1] + 1; mnt(); fd = os.open(p, os.O_RDWR); r = err(lambda: d.falloc(fd, d.COLLAPSE, n * c, (n2 - n) * c)); os.close(fd)
 	want = want[:n * c] + want[n2 * c:]; k = 0
 	with open(M + '/n', 'wb', 0) as f:
 		while err(lambda: f.write(struct.pack('<Q', k) * 512)) == c:
 			k += 1
+	os.unlink(M + '/h'); os.sync()
 	os.sync(); q = open(p, 'rb').read(); a = [i for i in range(len(want) // c) if q[i * c:][:c] != want[i * c:][:c]]; z = sum(q[i * c:][:c] == q[i * c:][:8] * 512 for i in a)
 	fd = os.open(p, os.O_RDWR); w = b'W' * c * (n2 - n); os.pwrite(fd, w, n * c); os.fsync(fd); os.close(fd); want = want[:n * c] + w + want[n2 * c:]; os.sync(); um(); mnt('force')
 	q = err(lambda: open(M + '/n', 'rb').read()); bad = [i for i in range(k) if q[i * c:][:c] != struct.pack('<Q', i) * 512]; f = err(lambda: open(p, 'rb').read() == want); um()
 	note('  collapse %d..%d: %s; the other file has %d clusters; read: %d clusters wrong, %d of them from the other file; after a write to the first file and a new mount: %d clusters of the other file have changed, the first file is as written: %s; %s' % (n, n2 - 1, r, k, len(a), z, len(bad), f, d.st())); dmesg(BADMSG, 8)
+
+def s_unlist():
+	"""Files with some names and streams, whose first $DATA segment gets small while a later one stays."""
+	rng = random.Random(7); c = 4096; res = {}; shown = 0
+	for i in range(60):
+		fresh('64M'); mnt('sparse'); p = M + '/f'; want = b''; N = rng.choice((330, 420, 520, 700)); open(p, 'x').close(); nl = rng.randrange(4)
+		for k in range(nl):
+			os.link(p, M + '/' + 'l%d' % k + 'x' * rng.choice((1, 60, 150)))
+		early = rng.random() < .5; xs = rng.choice((0, 200, 500))
+		if xs and early:
+			os.setxattr(p, 'user.x', A[:xs])
+		with open(p, 'wb', 0) as f, open(M + '/g', 'wb', 0) as g:
+			for j in range(N):
+				b = A[(j * c + 7) % (1 << 19):][:c]
+				for h in (f, g):
+					h.write(b); os.fsync(h.fileno())
+				want += b
+		if xs and not early:
+			err(lambda: os.setxattr(p, 'user.x', A[:xs]))
+		os.sync(); um(); s0 = segs('f'); base = Vol(IMG).find('f')[0]
+		if len(s0) < 2:
+			res['one segment'] = res.get('one segment', 0) + 1; continue
+		n = s0[0][1] + 1; lay = 'first %s, later %s' % ('in the base record' if s0[0][2] == base else 'outside', 'in the base record' if any(q[2] == base for q in s0[1:]) else 'outside')
+		mnt('sparse'); fd = os.open(p, os.O_RDWR); r = err(lambda: d.falloc(fd, 3, c, (n - 2) * c)); os.fsync(fd); os.close(fd); want = want[:c] + bytes((n - 2) * c) + want[(n - 1) * c:]
+		os.link(p, M + '/another name'); err(lambda: os.setxattr(p, 'user.y', b'y' * 20)); os.sync(); um(); s1 = segs('f'); mnt('sparse,force'); q = err(lambda: 'right' if open(p, 'rb').read() == want else 'WRONG'); um(); st = d.st(); ok = q == 'right' and st.startswith('in use but free 0, marked but unused 0, owned twice 0')
+		x = '%s, punch %s: %s' % (lay, r, 'right' if ok else 'BAD'); res[x] = res.get(x, 0) + 1
+		if not ok and shown < 6:
+			shown += 1; note('  %d links, xattr %d %s, %d clusters: read %s; base record %d, segments %s -> %s; %s' % (nl, xs, 'first' if early else 'last', N, q, base, s0, s1, st)); dmesg(BADMSG, 4)
+	for k in sorted(res):
+		note('  %3d %s' % (res[k], k))
 
 def s_empty():
 	"""Files lose all or a part of their clusters.  The image goes to chkdsk."""
