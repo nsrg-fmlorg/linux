@@ -1,5 +1,5 @@
 diff --git a/fs/ntfs3/attrib.c b/fs/ntfs3/attrib.c
-index 4ee41a7..a988753 100644
+index 72b8f81..016fcde 100644
 --- a/fs/ntfs3/attrib.c
 +++ b/fs/ntfs3/attrib.c
 @@ -818,7 +818,7 @@ int attr_set_size_ex(struct ntfs_inode *ni, enum ATTR_TYPE type,
@@ -47,7 +47,7 @@ index 4ee41a7..a988753 100644
  	mi->dirty = true;
  
  	next_svcn = le64_to_cpu(attr->nres.evcn) + 1;
-@@ -2387,7 +2387,7 @@ int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
+@@ -2398,7 +2398,7 @@ int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
  			attr->nres.evcn = cpu_to_le64(evcn1 - 1 - len);
  			if (le) {
  				le->vcn = attr->nres.svcn;
@@ -56,7 +56,7 @@ index 4ee41a7..a988753 100644
  			}
  			mi->dirty = true;
  			goto next_attr;
-@@ -2431,7 +2431,7 @@ int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
+@@ -2442,7 +2442,7 @@ int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
  				attr->nres.svcn = cpu_to_le64(vcn);
  				if (le && attr->nres.svcn != le->vcn) {
  					le->vcn = attr->nres.svcn;
@@ -65,7 +65,7 @@ index 4ee41a7..a988753 100644
  				}
  			}
  
-@@ -2495,7 +2495,7 @@ int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
+@@ -2506,7 +2506,7 @@ int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
  			if (evcn1 >= alen)
  				break;
  
@@ -74,7 +74,7 @@ index 4ee41a7..a988753 100644
  				err = -EINVAL;
  				goto out;
  			}
-@@ -2954,7 +2954,7 @@ int attr_insert_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
+@@ -2952,7 +2952,7 @@ int attr_insert_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
  		le64_add_cpu(&attr->nres.evcn, len);
  		if (le) {
  			le->vcn = attr->nres.svcn;
@@ -83,7 +83,7 @@ index 4ee41a7..a988753 100644
  		}
  		mi->dirty = true;
  	}
-@@ -3049,7 +3049,7 @@ int attr_insert_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
+@@ -3047,7 +3047,7 @@ int attr_insert_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
  		le64_sub_cpu(&attr->nres.evcn, len);
  		if (le) {
  			le->vcn = attr->nres.svcn;

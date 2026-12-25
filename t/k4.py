@@ -1047,49 +1047,61 @@ def g_opt(what):
 	sh('ntfs-3g -o streams_interface=windows,%s %s %s' % (what, IMG, M))
 
 def f_fill(name):
-	"""Let a small stream fill the base record of the file. ntfs-3g writes it. Returns the free bytes and the room for mapping pairs."""
-	sh('cp --sparse=always %s %s.t' % (IMG, IMG)); best = None
-	for more in range(0, 1024, 8):
-		v = Vol(IMG); n, b = base_of(v, name); free = v.rs - struct.unpack_from('<I', b, 0x18)[0]; v.f.close()
-		size = free - more
-		if size < 1:
-			break
-		g3(); r = err(lambda: put(M + '/' + name + ':z', A[:size])); g3um()
-		v = Vol(IMG); n, s = v_segs(v, name); q = v.rec(n); f = v.rs - struct.unpack_from('<I', q, 0x18)[0]; v.f.close()
-		if r == 'ok' and s[0][2] == n and f == 0:
-			return 'free %d, room for mapping pairs %d, segments %s' % (f, s[0][3], [t[:3] for t in s])
-		sh('cp --sparse=always %s.t %s' % (IMG, IMG))
-	return None
+	"""Let a small stream or an extended attribute fill the base record of the file. What did it, or None."""
+	sh('cp --sparse=always %s %s.t' % (IMG, IMG)); v = Vol(IMG); n, b = base_of(v, name); free = v.rs - struct.unpack_from('<I', b, 0x18)[0]; v.f.close(); seen = {}; p = M + '/' + name
+	for how in ('a stream, by ntfs-3g', 'a stream, by ntfs3', 'an extended attribute, by ntfs3'):
+		for size in range(free, 0, -4 if 'ext' in how else -8):
+			if '3g' in how:
+				g3(); r = err(lambda: put(p + ':z', A[:size])); g3um()
+			else:
+				mnt('ads'); r = err(lambda: put(p + ':z', A[:size]) if 'stream' in how else os.setxattr(p, 'user.z', A[:size])); os.sync(); um()
+			v = Vol(IMG); n, s = v_segs(v, name); f = v.rs - struct.unpack_from('<I', v.rec(n), 0x18)[0]; v.f.close(); k = (how, r, 'in the base record' if s[0][2] == n else 'moved'); seen[k] = min(seen.get(k, 9999), f)
+			if r == 'ok' and s[0][2] == n and f == 0:
+				return '%s of %d bytes; free %d, room for mapping pairs %d, segments %s' % (how, size, f, s[0][3], [t[:3] for t in s])
+			sh('cp --sparse=always %s.t %s' % (IMG, IMG))
+	return 'no, least free bytes: %s' % seen
+
+def f_only_free(want):
+	"""Files of 16384 clusters take the whole volume, then those from <want> on, 7 of them, are removed. Returns where the free part begins."""
+	k = 0; os.path.isdir(M + '/x') or os.mkdir(M + '/x')
+	for size in (16384, 1024, 8):
+		while True:
+			fd = os.open(M + '/x/%d' % k, os.O_RDWR | os.O_CREAT); e = err(lambda: d.falloc(fd, 0, 0, size * 512)); os.close(fd); k += 1
+			if e != 'ok':
+				os.unlink(M + '/x/%d' % (k - 1)); break
+	os.sync(); um(); v = Vol(IMG); at = {}
+	for r in range(24, sum(l for _, _, l in v.runs) * v.cs // v.rs):
+		q = v.rec(r)
+		if q[:4] == b'FILE' and q[0x16] & 1:
+			nm = [ntfspoke.fname(t)[0] for t in attrs(q) if t['type'] == 0x30]; x = [list(d.runs(t['raw'])) for t in attrs(q) if t['type'] == 0x80 and t['nonres']]
+			if nm and nm[0].isdigit() and len(x) == 1 and len(x[0]) == 1 and x[0][0][2] == 16384:
+				at[x[0][0][1]] = nm[0]
+	v.f.close(); b = [a for a in sorted(at) if a >= want and all(a + i * 16384 in at for i in range(7))]
+	if not b:
+		raise SystemExit('no place at %d in %s' % (want, sorted(at)[-12:]))
+	mnt(); [os.unlink(M + '/x/' + at[b[0] + i * 16384]) for i in range(7)]; os.sync(); return b[0]
 
 def s_full():
 	"""Collapse when the base record is full, and the first run that is left needs more room than there is. Clusters of 512 bytes, 6 GiB."""
-	c = 512; u = 4096
-	for what in ('a run that is left begins after 4 GiB', 'the whole first segment'):
-		sh('rm -f %s; truncate -s 6G %s; mkntfs -F -Q -q -c 512 -L T %s' % (IMG, IMG, IMG)); mnt(); p = M + '/f'; want = bytearray()
-		def runs_of(name):
-			v = Vol(IMG); r = [x for t in v_segs(v, name)[1] for x in t[4]]; v.f.close(); return r
-		def filler(name, n):
-			fd = os.open(M + '/' + name, os.O_RDWR | os.O_CREAT); d.falloc(fd, 0, 0, n * c); os.close(fd)
-		if 'whole' in what:
-			with open(p, 'wb', 0) as f, open(M + '/g', 'wb', 0) as g:
-				for i in range(400):
-					b = A[(i * u + 7) % (1 << 19):][:u]
-					for h in (f, g):
-						h.write(b); os.fsync(h.fileno())
-					want += b
-			filler('low', (1 << 23) + 100000)
-		else:
-			filler('probe', 8); os.sync(); um(); l = runs_of('probe')[-1][1]; mnt(); filler('low', (1 << 23) - 20000 - l); os.sync(); um(); at = runs_of('low')[-1]; mnt(); filler('low2', max(8, (1 << 23) - 20000 - at[1] - at[2]))
-		big = (A * 21)[:80000 * c]
+	c = 512; u = 4096; G4 = 1 << 23
+	for what in ('the LCN of the run that is left has a byte more', 'the whole first segment'):
+		sh('rm -f %s; truncate -s 6G %s; mkntfs -F -Q -q -c 512 -L T %s' % (IMG, IMG, IMG)); mnt(); p = M + '/f'; want = bytearray(); whole = 'whole' in what
+		with open(p, 'wb', 0) as f, open(M + '/g', 'wb', 0) as g:
+			for i in range(400 if whole else 0):
+				b = A[(i * u + 7) % (1 << 19):][:u]
+				for h in (f, g):
+					h.write(b); os.fsync(h.fileno())
+				want += b
+		at = f_only_free(G4 if whole else G4 - 32768); big = (A * 21)[:80000 * c]
 		with open(p, 'ab', 0) as f:
 			f.write(big); os.fsync(f.fileno())
 		want += big; os.sync(); um(); v = Vol(IMG); s = v_segs(v, 'f')[1]; v.f.close(); r = [x for t in s for x in t[4]]; note('  %s: segments %s, last runs %s' % (what, [t[:4] for t in s], r[-2:]))
 		def coll(a, n):
 			fd = os.open(p, os.O_RDWR); e = err(lambda: d.falloc(fd, d.COLLAPSE, a * c, n * c)); os.close(fd); return e
-		if 'whole' in what:
+		if whole:
 			n = s[0][1] + 1; mnt(); note('    all but 8 clusters of the first segment: %s' % coll(0, n - 8)); del want[:(n - 8) * c]; os.sync(); um(); o = 400 * 8 - (n - 8)
 		else:
-			o = 30000 // 8 * 8
+			o = (G4 - at) // 8 * 8 + 16
 		note('    base record filled up: %s' % f_fill('f')); v = Vol(IMG); note('    before: ' + v_check(v)); v.f.close()
 		mnt(); e = coll(0, o)
 		if e == 'ok':
@@ -1097,6 +1109,8 @@ def s_full():
 		rd = lambda: err(lambda: 'right' if open(p, 'rb').read() == want else 'WRONG, %d bytes for %d' % (os.stat(p).st_size, len(want)))
 		x = rd(); err(os.sync); um(); v = Vol(IMG); s = v_segs(v, 'f')[1]; k = v_check(v); v.f.close(); mnt('force'); y = rd(); um()
 		note('    collapse of %d clusters: %s; read %s, after a new mount %s; segments %s, first runs %s; %s' % (o, e, x, y, [t[:4] for t in s], [q for t in s for q in t[4]][:3], k)); dmesg(BADMSG, 6)
+		if e != 'ok':		# do the clusters that are free now go to another file?
+			mnt('force'); r = err(lambda: put(M + '/n', B[:1000 * u])); os.sync(); um(); v = Vol(IMG); note('    another file is written: %s; %s' % (r, v_check(v))); v.f.close()
 	sh('rm -f %s.t' % IMG)
 
 def v_scan(what):
@@ -1145,7 +1159,12 @@ def s_layout():
 	"""Files with several segments that ntfs-3g and Windows have written: does the check accept them?"""
 	c = 4096
 	for kind in ('fragmented', 'sparse', 'compressed'):
-		fresh('128M'); g_opt('compression'); q = M + '/d'; os.mkdir(q)
+		fresh('64M' if kind == 'fragmented' else '128M'); g_opt('compression'); q = M + '/d'; os.mkdir(q)
+		if kind == 'fragmented':		# leave only pieces of two clusters
+			i = 0
+			while err(lambda: put(q + '/k%d' % i, A[:2 * c])) == 'ok':
+				i += 1
+			[os.unlink(q + '/k%d' % j) for j in range(0, i, 2)]
 		if kind == 'compressed':
 			sh('setfattr -h -v 0x00080000 -n system.ntfs_attrib %s' % q)
 		with open(q + '/f', 'wb', 0) as f, open(q + '/g', 'wb', 0) as g:
@@ -1161,7 +1180,7 @@ def s_layout():
 	for f in sorted(glob.glob(OUT + '/win-*.raw')):
 		n = os.path.basename(f)[4:-4]; sh('cp --sparse=always %s %s; truncate -s +4096 %s' % (f, IMG, IMG)); v_scan('Windows, ' + n)
 		if n == 'segments':
-			for k, u in (('frag', 1), ('holes', 16), ('comp', 16)):
+			for k, u in (('pieces', 1), ('holes', 16), ('comp', 16)):
 				sh('cp --sparse=always %s %s; truncate -s +4096 %s' % (f, IMG, IMG)); f_ranges('Windows, ' + k, k, u)
 
 if __name__ == '__main__':

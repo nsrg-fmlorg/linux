@@ -41,6 +41,14 @@ foreach ($n in 'compressed', 'sparse', 'spread-compressed', 'files', 'segments')
 			$h['holes'].Position = $i * 131072; $h['holes'].Write($b, 0, 4096); $h['holes'].Flush($true); $x.Write($b, 0, 4096); $x.Flush($true)
 			if ($i -lt 500) { $b = [St]::Data($i, 65536); $h['comp'].Write($b, 0, 65536); $h['comp'].Flush($true); $x.Write($b, 0, 4096); $x.Flush($true) }
 		}
+		# leave only pieces of 64 KiB for a file that is not sparse
+		$z = [St]::Open('T:\filler'); [St]::Ctl($z, $SPARSE, [byte[]]@(1)); $l = [long](([IO.DriveInfo]'T').AvailableFreeSpace / 131072 - 40) * 131072
+		$b = New-Object byte[] 131072; for ($i = 0; $i -lt $b.Length; $i++) { $b[$i] = 1 }
+		for ($o = 0; $o -lt $l; $o += 131072) { $z.Write($b, 0, 131072) }
+		$z.Flush($true); $t = [IO.File]::Create('T:\rest', 1); try { while ($true) { $t.Write($b, 0, 65536); $t.Flush($true) } } catch { }; $t.Close()
+		for ($o = 0; $o -lt $l; $o += 131072) { [St]::Ctl($z, [uint32]0x980C8, [BitConverter]::GetBytes([long]$o) + [BitConverter]::GetBytes([long]($o + 65536))) }	# FSCTL_SET_ZERO_DATA
+		$z.Close(); $t = [St]::Open('T:\pieces'); for ($i = 0; $i -lt 400; $i++) { $b = [St]::Data($i, 131072); $t.Write($b, 0, 131072) }; $t.Close()
+		(fsutil file queryextents T:\pieces | Measure-Object -Line).Lines
 		$h.Values | ForEach-Object { $_.Close() }; $x.Close()
 		chkdsk T: | Select-String 'no problems|error|corrupt'
 		"select vdisk file=""$v""`ndetach vdisk" | Set-Content dp.txt

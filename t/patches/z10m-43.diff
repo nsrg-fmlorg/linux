@@ -1,8 +1,8 @@
 diff --git a/fs/ntfs3/attrib.c b/fs/ntfs3/attrib.c
-index 9c6e413..389a128 100644
+index 4e526b5..a887749 100644
 --- a/fs/ntfs3/attrib.c
 +++ b/fs/ntfs3/attrib.c
-@@ -2467,6 +2467,9 @@ int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
+@@ -2478,6 +2478,9 @@ int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
  
  			err = attr_pack_seg(mi, attr, run, evcn1 - svcn - eat,
  					    &attr_b, mi_b);

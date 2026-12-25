@@ -1,8 +1,8 @@
 diff --git a/fs/ntfs3/attrib.c b/fs/ntfs3/attrib.c
-index 155cc59..20143ad 100644
+index 58ffd34..eabfe3d 100644
 --- a/fs/ntfs3/attrib.c
 +++ b/fs/ntfs3/attrib.c
-@@ -2082,6 +2082,10 @@ static int attr_check_segments(struct ntfs_inode *ni, CLST vcn, CLST alen,
+@@ -2090,6 +2090,10 @@ static int attr_check_segments(struct ntfs_inode *ni, CLST vcn, CLST alen,
  		if (evcn1 == svcn)
  			return -EINVAL; /* No clusters. */
  
@@ -13,8 +13,8 @@ index 155cc59..20143ad 100644
  		if (svcn <= vcn && vcn < evcn1) {
  			*attr = a;
  			*le = a_le;
-@@ -2097,6 +2101,85 @@ static int attr_check_segments(struct ntfs_inode *ni, CLST vcn, CLST alen,
- 	}
+@@ -2108,6 +2112,85 @@ static int attr_check_segments(struct ntfs_inode *ni, CLST vcn, CLST alen,
+ 	return a && attr_is_file_data(ni, a) ? -EINVAL : 0;
  }
  
 +/*
@@ -99,7 +99,7 @@ index 155cc59..20143ad 100644
  /*
   * attr_collapse_range - Collapse range in file.
   */
-@@ -2115,6 +2198,7 @@ int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
+@@ -2126,6 +2209,7 @@ int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
  	u32 mask;
  	u64 i_size;
  	__le16 a_flags;
@@ -107,7 +107,7 @@ index 155cc59..20143ad 100644
  
  	if (!bytes)
  		return 0;
-@@ -2223,7 +2307,7 @@ int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
+@@ -2234,7 +2318,7 @@ int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
  		svcn = le64_to_cpu(attr->nres.svcn);
  		evcn1 = le64_to_cpu(attr->nres.evcn) + 1;
  
@@ -116,7 +116,7 @@ index 155cc59..20143ad 100644
  			/* Shift VCN- */
  			attr->nres.svcn = cpu_to_le64(svcn - len);
  			attr->nres.evcn = cpu_to_le64(evcn1 - 1 - len);
-@@ -2256,6 +2340,18 @@ int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
+@@ -2267,6 +2351,18 @@ int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
  				goto out;
  			}
  
@@ -135,7 +135,7 @@ index 155cc59..20143ad 100644
  			if (svcn >= vcn) {
  				/* Shift VCN */
  				attr->nres.svcn = cpu_to_le64(vcn);
-@@ -2269,6 +2365,7 @@ int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
+@@ -2280,6 +2376,7 @@ int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
  			if (err)
  				goto out;
  
@@ -143,7 +143,7 @@ index 155cc59..20143ad 100644
  			next_svcn = le64_to_cpu(attr->nres.evcn) + 1;
  			if (next_svcn + eat + done < evcn1) {
  				err = ni_insert_nonresident(
-@@ -2286,6 +2383,20 @@ int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
+@@ -2297,6 +2394,20 @@ int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
  			/* Free all allocated memory. */
  			run_truncate(run, 0);
  			done += eat;
@@ -164,7 +164,7 @@ index 155cc59..20143ad 100644
  		} else {
  			u16 le_sz;
  
-@@ -2306,24 +2417,6 @@ int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
+@@ -2317,24 +2428,6 @@ int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
  			if (evcn1 >= alen)
  				break;
  
