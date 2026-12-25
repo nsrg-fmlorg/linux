@@ -16,11 +16,11 @@ jobs:
   test:
     runs-on: ubuntu-24.04
     timeout-minutes: 45
-    continue-on-error: ${{ matrix.series == 'base' }}
+    continue-on-error: ${{ matrix.series == 'base' || matrix.series == 'prev' }}
     strategy:
       fail-fast: false
       matrix:
-        series: [base, fix, debug]
+        series: [base, prev, fix, debug]
     env:
       CCACHE_DIR: /home/runner/.cache/ccache
       CCACHE_MAXSIZE: 2G
@@ -37,7 +37,7 @@ jobs:
           cp -r .github "$RUNNER_TEMP/gh"
           git fetch -q --depth 1 origin $BASE
           git checkout -q $BASE
-          S=series
+          S=series; [ ${{ matrix.series }} != prev ] || S=prev
           if [ ${{ matrix.series }} != base ]; then
             git -c user.name=ci -c user.email=ci@invalid am -q "$RUNNER_TEMP"/gh/ci/$S/*.patch
           fi

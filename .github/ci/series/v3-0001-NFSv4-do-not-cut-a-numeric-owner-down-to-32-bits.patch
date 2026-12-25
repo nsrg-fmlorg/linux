@@ -1,6 +1,6 @@
-From 99b5e3a8db86f4602e228427e65c0b05b4a00e4e Mon Sep 17 00:00:00 2001
+From c759b56b9085cb3c7cc70f17f2ae2e7d9070c797 Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
-Date: Fri, 25 Dec 2026 17:25:33 +0900
+Date: Fri, 25 Dec 2026 18:02:10 +0900
 Subject: [PATCH v3] NFSv4: do not cut a numeric owner down to 32 bits
 
 nfs_map_string_to_numeric() parses an owner or group that the server sent
@@ -16,9 +16,13 @@ way.  So "04294967296", " 4294967296" and "4294967296x" are root as well.
 
 Read all the digits, as a decimal number.  RFC 8881 section 5.9 has no
 leading zeros there, but nfsd and nfsidmap accept them, as decimal too.
-Treat a number that does not fit, or is negative, as an owner without a
-local id, and do not ask the idmapper about it, not even if strtol() would
-have to skip something to find that number.
+Do not ask the idmapper about a number that does not fit, or is negative,
+not even if strtol() would have to skip something to find that number.
+
+There is no local id for such an owner, so use -2, as nfs_fhget() does for
+an owner that it does not know.  If the mapping just failed, a file that
+the client has seen before would keep its old owner, which may be root.
+The same goes for the other ids that are not valid here, like 4294967295.
 
 A name with a domain still goes to the idmapper, as a user can be called
 "4294967296@example.com".  If there is none, only nfsidmap itself can
@@ -28,8 +32,8 @@ Fixes: 5cf36cfdc8ca ("NFSv4: If the server sends us a numeric uid/gid then accep
 Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
 ---
  fs/nfs/flexfilelayout/flexfilelayout.c |  2 +-
- fs/nfs/nfs4idmap.c                     | 52 +++++++++++++++++++-------
- 2 files changed, 40 insertions(+), 14 deletions(-)
+ fs/nfs/nfs4idmap.c                     | 63 ++++++++++++++++++++------
+ 2 files changed, 51 insertions(+), 14 deletions(-)
 
 diff --git a/fs/nfs/flexfilelayout/flexfilelayout.c b/fs/nfs/flexfilelayout/flexfilelayout.c
 index 5c2897373..7d0e857d3 100644
@@ -45,7 +49,7 @@ index 5c2897373..7d0e857d3 100644
  
  	return 0;
 diff --git a/fs/nfs/nfs4idmap.c b/fs/nfs/nfs4idmap.c
-index bc397110d..4336226e2 100644
+index bc397110d..44140e51e 100644
 --- a/fs/nfs/nfs4idmap.c
 +++ b/fs/nfs/nfs4idmap.c
 @@ -33,6 +33,7 @@
@@ -74,6 +78,11 @@ index bc397110d..4336226e2 100644
 +	const char *p = name, *digits, *end;
 +	bool negative;
 +	u64 val = 0;
++
++	/* The idmapper does not see what follows a NUL. */
++	end = name + strnlen(name, namelen);
++	if (memchr(name, '@', end - name))
++		return -EINVAL;
  
 -	if (memchr(name, '@', namelen) != NULL || namelen >= sizeof(buf))
 -		return 0;
@@ -81,11 +90,6 @@ index bc397110d..4336226e2 100644
 -	buf[namelen] = '\0';
 -	if (kstrtoul(buf, 0, &val) != 0)
 -		return 0;
-+	/* The idmapper does not see what follows a NUL. */
-+	end = name + strnlen(name, namelen);
-+	if (memchr(name, '@', end - name))
-+		return -EINVAL;
-+
 +	while (p < end && (*p == ':' || isspace(*p)))
 +		p++;
 +	negative = p < end && *p == '-';
@@ -121,7 +125,20 @@ index bc397110d..4336226e2 100644
  		ret = nfs_idmap_lookup_id(name, namelen, "uid", &id, idmap);
  	if (ret == 0) {
  		*uid = make_kuid(idmap_userns(idmap), id);
-@@ -750,9 +775,10 @@ int nfs_map_group_to_gid(const struct nfs_server *server, const char *name, size
+@@ -743,6 +768,12 @@ int nfs_map_name_to_uid(const struct nfs_server *server, const char *name, size_
+ 			ret = -ERANGE;
+ 	}
+ 	trace_nfs4_map_name_to_uid(name, namelen, id, ret);
++
++	/* As in nfs_fhget(); a file would keep the owner it had before. */
++	if (ret == -ERANGE) {
++		*uid = make_kuid(&init_user_ns, -2);
++		ret = 0;
++	}
+ 	return ret;
+ }
+ 
+@@ -750,9 +781,10 @@ int nfs_map_group_to_gid(const struct nfs_server *server, const char *name, size
  {
  	struct idmap *idmap = server->nfs_client->cl_idmap;
  	__u32 id = -1;
@@ -134,6 +151,18 @@ index bc397110d..4336226e2 100644
  		ret = nfs_idmap_lookup_id(name, namelen, "gid", &id, idmap);
  	if (ret == 0) {
  		*gid = make_kgid(idmap_userns(idmap), id);
+@@ -760,6 +792,11 @@ int nfs_map_group_to_gid(const struct nfs_server *server, const char *name, size
+ 			ret = -ERANGE;
+ 	}
+ 	trace_nfs4_map_group_to_gid(name, namelen, id, ret);
++
++	if (ret == -ERANGE) {
++		*gid = make_kgid(&init_user_ns, -2);
++		ret = 0;
++	}
+ 	return ret;
+ }
+ 
 -- 
 2.54.0 (Apple Git-157)
 

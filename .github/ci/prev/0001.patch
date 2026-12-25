@@ -1,0 +1,139 @@
+From 99b5e3a8db86f4602e228427e65c0b05b4a00e4e Mon Sep 17 00:00:00 2001
+From: Showta Ishizaki <zakinko@snowrabbit.org>
+Date: Fri, 25 Dec 2026 17:25:33 +0900
+Subject: [PATCH v3] NFSv4: do not cut a numeric owner down to 32 bits
+
+nfs_map_string_to_numeric() parses an owner or group that the server sent
+as a number into an unsigned long and stores that in a __u32.  On a 64-bit
+machine "4294967296" becomes 0, so a file whose owner cannot be a valid uid
+shows up as root's.  The flexfiles layout driver decodes the uid and gid
+for its data servers with the same function, and would use 0 there.
+
+It also takes only strings of up to 15 characters, and reads one with a
+leading zero as octal or hexadecimal.  What it does not take goes to
+nfsidmap, which reads numbers with strtol() and cuts them down in the same
+way.  So "04294967296", " 4294967296" and "4294967296x" are root as well.
+
+Read all the digits, as a decimal number.  RFC 8881 section 5.9 has no
+leading zeros there, but nfsd and nfsidmap accept them, as decimal too.
+Treat a number that does not fit, or is negative, as an owner without a
+local id, and do not ask the idmapper about it, not even if strtol() would
+have to skip something to find that number.
+
+A name with a domain still goes to the idmapper, as a user can be called
+"4294967296@example.com".  If there is none, only nfsidmap itself can
+refuse the number.
+
+Fixes: 5cf36cfdc8ca ("NFSv4: If the server sends us a numeric uid/gid then accept it")
+Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
+---
+ fs/nfs/flexfilelayout/flexfilelayout.c |  2 +-
+ fs/nfs/nfs4idmap.c                     | 52 +++++++++++++++++++-------
+ 2 files changed, 40 insertions(+), 14 deletions(-)
+
+diff --git a/fs/nfs/flexfilelayout/flexfilelayout.c b/fs/nfs/flexfilelayout/flexfilelayout.c
+index 5c2897373..7d0e857d3 100644
+--- a/fs/nfs/flexfilelayout/flexfilelayout.c
++++ b/fs/nfs/flexfilelayout/flexfilelayout.c
+@@ -159,7 +159,7 @@ decode_name(struct xdr_stream *xdr, u32 *id)
+ 	if (unlikely(!p))
+ 		return -ENOBUFS;
+ 
+-	if (!nfs_map_string_to_numeric((char *)p, len, id))
++	if (nfs_map_string_to_numeric((char *)p, len, id))
+ 		return -EINVAL;
+ 
+ 	return 0;
+diff --git a/fs/nfs/nfs4idmap.c b/fs/nfs/nfs4idmap.c
+index bc397110d..4336226e2 100644
+--- a/fs/nfs/nfs4idmap.c
++++ b/fs/nfs/nfs4idmap.c
+@@ -33,6 +33,7 @@
+  *  NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE OF THIS
+  *  SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+  */
++#include <linux/ctype.h>
+ #include <linux/types.h>
+ #include <linux/parser.h>
+ #include <linux/fs.h>
+@@ -162,19 +163,42 @@ void nfs_fattr_map_and_free_names(struct nfs_server *server, struct nfs_fattr *f
+ 		nfs_fattr_free_group_name(fattr);
+ }
+ 
++/*
++ * A numeric owner is decimal (RFC 8881 5.9); accept leading zeros as well.
++ * Returns -EINVAL if @name is for the idmapper to look up, and -ERANGE if it
++ * has a number that is no 32-bit id.  nfsidmap could make another id of that:
++ * it skips colons and then uses strtol(), which skips blanks, takes a sign
++ * and stops at the first other character.
++ */
+ int nfs_map_string_to_numeric(const char *name, size_t namelen, __u32 *res)
+ {
+-	unsigned long val;
+-	char buf[16];
++	const char *p = name, *digits, *end;
++	bool negative;
++	u64 val = 0;
+ 
+-	if (memchr(name, '@', namelen) != NULL || namelen >= sizeof(buf))
+-		return 0;
+-	memcpy(buf, name, namelen);
+-	buf[namelen] = '\0';
+-	if (kstrtoul(buf, 0, &val) != 0)
+-		return 0;
++	/* The idmapper does not see what follows a NUL. */
++	end = name + strnlen(name, namelen);
++	if (memchr(name, '@', end - name))
++		return -EINVAL;
++
++	while (p < end && (*p == ':' || isspace(*p)))
++		p++;
++	negative = p < end && *p == '-';
++	if (p < end && (*p == '-' || *p == '+'))
++		p++;
++	for (digits = p; p < end && isdigit(*p); p++) {
++		/* Once it is too large, more digits do not matter. */
++		if (val <= U32_MAX)
++			val = val * 10 + (*p - '0');
++	}
++	if (p == digits)
++		return -EINVAL;
++	if (negative || val > U32_MAX)
++		return -ERANGE;
++	if (digits != name || p != end)
++		return -EINVAL;
+ 	*res = val;
+-	return 1;
++	return 0;
+ }
+ EXPORT_SYMBOL_GPL(nfs_map_string_to_numeric);
+ 
+@@ -733,9 +757,10 @@ int nfs_map_name_to_uid(const struct nfs_server *server, const char *name, size_
+ {
+ 	struct idmap *idmap = server->nfs_client->cl_idmap;
+ 	__u32 id = -1;
+-	int ret = 0;
++	int ret;
+ 
+-	if (!nfs_map_string_to_numeric(name, namelen, &id))
++	ret = nfs_map_string_to_numeric(name, namelen, &id);
++	if (ret == -EINVAL)
+ 		ret = nfs_idmap_lookup_id(name, namelen, "uid", &id, idmap);
+ 	if (ret == 0) {
+ 		*uid = make_kuid(idmap_userns(idmap), id);
+@@ -750,9 +775,10 @@ int nfs_map_group_to_gid(const struct nfs_server *server, const char *name, size
+ {
+ 	struct idmap *idmap = server->nfs_client->cl_idmap;
+ 	__u32 id = -1;
+-	int ret = 0;
++	int ret;
+ 
+-	if (!nfs_map_string_to_numeric(name, namelen, &id))
++	ret = nfs_map_string_to_numeric(name, namelen, &id);
++	if (ret == -EINVAL)
+ 		ret = nfs_idmap_lookup_id(name, namelen, "gid", &id, idmap);
+ 	if (ret == 0) {
+ 		*gid = make_kgid(idmap_userns(idmap), id);
+-- 
+2.54.0 (Apple Git-157)
+

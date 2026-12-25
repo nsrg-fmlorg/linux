@@ -72,6 +72,31 @@ sent '1000\n' 1000
 sent root@localdomain 0
 sent nosuchuser 65534	# from nfsidmap
 
+# The owner changes while the client knows the file.
+changed() {	# what the server says from then on, and what to make of it
+	python3 "$(dirname "$0")/rewrite.py" $port 1234567890 "$1" &
+	p=$!
+	sleep 1
+	: > $B/s/g; chown 1000:1000 $B/s/g
+	timeout 60 mount -t nfs -o vers=4.2,noac,port=$port 127.0.0.1:/ $B/c || echo "FAIL: mount through the proxy"
+	exec 9< $B/c/g	# keep the inode
+	is "before the change to $1" "$(timeout 30 stat -c %u:%g $B/c/g)" 1000:1000
+	chown 1234567890:1234567890 $B/s/g
+	is "after the change to $1" "$(timeout 30 stat -c %u:%g $B/c/g)" $2:$2
+	chown 7:7 $B/s/g
+	is "after the change from $1 to 7" "$(timeout 30 stat -c %u:%g $B/c/g)" 7:7
+	exec 9<&-
+	umount $B/c
+	kill $p
+	port=$((port + 1))
+}
+changed 4294967296 $nobody
+changed ' 4294967296' $nobody
+changed -1 $nobody
+changed 4294967295 $nobody
+changed 1001 1001
+changed nosuchuser 65534
+
 # The flexfiles layout has the ids for the data server as strings too.  nfsd
 # is its own data server there, over NFSv3 and past the proxy.
 exportfs -ua
