@@ -1,0 +1,3546 @@
+From 2b7f9a074bf15c893f1943764780a2e5e0b57baa Mon Sep 17 00:00:00 2001
+From: Ralph Boehme <slow@samba.org>
+Date: Wed, 23 Dec 2026 16:23:04 +0000
+Subject: [PATCH 1/4] tests: check how NT ACLs with deny ACEs are mapped to
+ POSIX ACLs
+
+An explicit allow ACE followed by an inherited deny ACE is the normal order on
+Windows, but smbd refuses to set such an ACL if it has to be mapped to a POSIX
+ACL. Files and directories created below a directory that has such an ACL are
+then created without any inherited ACL.
+
+Even with all deny ACEs first a deny can get lost: if Everyone or a group has
+both a deny and an allow ACE, the deny isn't applied to users that have an allow
+ACE of their own.
+
+An inheritable deny can also get lost if there's an inherit-only ACE for the
+same trustee with the same access mask. Users then get access to new files that
+they shouldn't have.
+
+Also check which ACE flags are stored in the user.SAMBA_PAI xattr if a user has
+both an allow and a deny ACE.
+---
+ python/samba/tests/libsmb-basic.py     |  56 +++++++
+ python/samba/tests/posixacl.py         | 215 +++++++++++++++++++++++++
+ selftest/knownfail.d/posix_acl_mapping |  13 ++
+ 3 files changed, 284 insertions(+)
+ create mode 100644 selftest/knownfail.d/posix_acl_mapping
+
+diff --git a/python/samba/tests/libsmb-basic.py b/python/samba/tests/libsmb-basic.py
+index abde1b304c5..e07ad999ccd 100644
+--- a/python/samba/tests/libsmb-basic.py
++++ b/python/samba/tests/libsmb-basic.py
+@@ -839,6 +839,62 @@ class LibsmbTestCase(samba.tests.libsmb.LibsmbTests):
+         finally:
+             self.clean_file(c1, filename)
+ 
++    def test_inherit_allow_before_deny(self):
++        """
++        An explicit allow ACE followed by an inherited deny ACE is the normal
++        order on Windows. Check that a directory accepts such an ACL and that
++        new files and directories inherit it.
++        """
++        c = libsmb.Conn(self.server_ip,
++                        self.share_name("tmp"),
++                        self.lp,
++                        self.creds)
++        dirname = "inherit_allow_before_deny"
++        children = [(dirname + "\\dir", libsmb.FILE_DIRECTORY_FILE),
++                    (dirname + "\\file", libsmb.FILE_NON_DIRECTORY_FILE)]
++        paths = [name for (name, _) in children] + [dirname]
++        secinfo = security.SECINFO_OWNER | security.SECINFO_DACL
++
++        for name in paths:
++            self.clean_file(c, name)
++
++        try:
++            f = c.create(dirname,
++                         DesiredAccess=security.SEC_FLAG_MAXIMUM_ALLOWED,
++                         CreateDisposition=libsmb.FILE_CREATE,
++                         CreateOptions=libsmb.FILE_DIRECTORY_FILE)
++            try:
++                owner = str(c.get_sd(f, secinfo).owner_sid)
++                sd = security.descriptor.from_sddl(
++                    "D:(A;OICI;0x1301bf;;;%s)(D;OICIID;WD;;;%s)" %
++                    (owner, owner),
++                    security.dom_sid(security.SID_NT_SELF))
++                self.assertNoNTSTATUSError(c.set_sd,
++                                           f,
++                                           sd,
++                                           security.SECINFO_DACL)
++            finally:
++                c.close(f)
++
++            for (name, options) in children:
++                f = c.create(name,
++                             DesiredAccess=security.SEC_FLAG_MAXIMUM_ALLOWED,
++                             CreateDisposition=libsmb.FILE_CREATE,
++                             CreateOptions=options)
++                sd = c.get_sd(f, secinfo)
++                c.close(f)
++                aces = [(ace.type, ace.access_mask, str(ace.trustee))
++                        for ace in sd.dacl.aces]
++                self.assertEqual(
++                    aces,
++                    [(security.SEC_ACE_TYPE_ACCESS_ALLOWED, 0x1301bf, owner),
++                     (security.SEC_ACE_TYPE_ACCESS_DENIED,
++                      security.SEC_STD_WRITE_DAC,
++                      owner)])
++        finally:
++            for name in paths:
++                self.clean_file(c, name)
++
+ if __name__ == "__main__":
+     import unittest
+     unittest.main()
+diff --git a/python/samba/tests/posixacl.py b/python/samba/tests/posixacl.py
+index a82fa768988..c5b7795b77b 100644
+--- a/python/samba/tests/posixacl.py
++++ b/python/samba/tests/posixacl.py
+@@ -21,8 +21,10 @@
+ from samba.ntacls import setntacl, getntacl, checkset_backend
+ from samba.dcerpc import security, smb_acl, idmap
+ from samba.tests.smbd_base import SmbdBaseTests
++from samba import NTSTATUSError
+ from samba import provision
+ import os
++import struct
+ from samba.samba3 import smbd, passdb
+ from samba.samba3 import param as s3param
+ from samba import auth
+@@ -313,6 +315,219 @@ class PosixAclMappingTests(SmbdBaseTests):
+         self.assertEqual(posix_acl.acl[4].a_type, smb_acl.SMB_ACL_MASK)
+         self.assertEqual(posix_acl.acl[4].a_perm, 7)
+ 
++    def set_dacl_get_perms(self, path, dacl, acl_type):
++        """
++        Set dacl through smbd and return the permissions of the resulting
++        POSIX ACL entries as a dictionary. LA and BA in the DACL are the local
++        domain's Administrator and BUILTIN\\Administrators.
++        """
++        domsid = passdb.get_global_sam_sid()
++        session_info = self.get_session_info(domsid)
++        try:
++            setntacl(self.lp, path, "O:SYG:SY" + dacl, str(domsid),
++                     session_info, use_ntvfs=False)
++        except NTSTATUSError as e:
++            self.fail("Setting %s failed: %s" % (dacl, e))
++
++        # The NT ACL has to be stored unmodified along with the POSIX ACL
++        facl = getntacl(self.lp, path, session_info, direct_db_access=True)
++        self.assertEqual(facl.as_sddl(domsid), "O:SYG:SY" + dacl)
++
++        perms = {}
++        posix_acl = smbd.get_sys_acl(path, acl_type, session_info)
++        for entry in posix_acl.acl:
++            key = entry.a_type
++            if entry.a_type == smb_acl.SMB_ACL_USER:
++                key = (entry.a_type, entry.info.uid)
++            elif entry.a_type == smb_acl.SMB_ACL_GROUP:
++                key = (entry.a_type, entry.info.gid)
++            self.assertNotIn(key, perms, self.print_posix_acl(posix_acl))
++            perms[key] = entry.a_perm
++        return perms
++
++    def check_dacl_mapping(self, dacl, la=None, ba=None, other=None):
++        """
++        Check the POSIX permissions dacl is mapped to, for the access ACL of a
++        file and for both ACLs of a directory if all ACEs are inheritable.
++        """
++        domsid = passdb.get_global_sam_sid()
++        s4_passdb = passdb.PDB(self.lp.get("passdb backend"))
++        LA_sid = security.dom_sid("%s-%d" % (
++            domsid, security.DOMAIN_RID_ADMINISTRATOR))
++        BA_sid = security.dom_sid(security.SID_BUILTIN_ADMINISTRATORS)
++        (LA_uid, _) = s4_passdb.sid_to_id(LA_sid)
++        (BA_gid, _) = s4_passdb.sid_to_id(BA_sid)
++
++        expected = {
++            (smb_acl.SMB_ACL_USER, LA_uid): la,
++            (smb_acl.SMB_ACL_GROUP, BA_gid): ba,
++            smb_acl.SMB_ACL_OTHER: other,
++        }
++
++        testdir = os.path.join(self.tempdir, "dir")
++        os.mkdir(testdir)
++        self.addCleanup(os.rmdir, testdir)
++
++        for (path, flags, acl_type) in [
++                (self.tempf, "", smb_acl.SMB_ACL_TYPE_ACCESS),
++                (testdir, "OICI", smb_acl.SMB_ACL_TYPE_ACCESS),
++                (testdir, "OICI", smb_acl.SMB_ACL_TYPE_DEFAULT)]:
++            perms = self.set_dacl_get_perms(path,
++                                            dacl.replace("%", flags),
++                                            acl_type)
++            for (key, perm) in expected.items():
++                if perm is None:
++                    continue
++                self.assertEqual(perms.get(key), perm,
++                                 "%s: entry %s of ACL type %d, got %s" %
++                                 (dacl, key, acl_type, perms))
++
++    def test_dacl_mapping_deny_everyone_merge(self):
++        self.check_dacl_mapping(
++            "D:(D;%;FW;;;WD)(A;%;FR;;;WD)(A;%;0x12019f;;;LA)", la=4, other=4)
++
++    def test_dacl_mapping_allow_user_allow_everyone(self):
++        self.check_dacl_mapping(
++            "D:(A;%;FR;;;LA)(A;%;0x12019f;;;WD)", la=4, other=6)
++
++    def test_dacl_mapping_deny_user_allow_everyone(self):
++        self.check_dacl_mapping(
++            "D:(D;%;FW;;;LA)(A;%;0x12019f;;;WD)", la=4, other=6)
++
++    def test_dacl_mapping_allow_user_deny_user_write_dac(self):
++        self.check_dacl_mapping(
++            "D:(A;%;0x12019f;;;LA)(D;%;WD;;;LA)", la=6, other=0)
++
++    def test_dacl_mapping_allow_deny_allow_user(self):
++        self.check_dacl_mapping(
++            "D:(A;%;FR;;;LA)(D;%;FW;;;LA)(A;%;FW;;;LA)", la=4, other=0)
++
++    def test_dacl_mapping_allow_user_deny_everyone(self):
++        self.check_dacl_mapping(
++            "D:(A;%;0x12019f;;;LA)(D;%;FW;;;WD)(A;%;0x12019f;;;WD)", la=6, other=4)
++
++    def test_dacl_mapping_allow_everyone_deny_user(self):
++        self.check_dacl_mapping(
++            "D:(A;%;FR;;;WD)(D;%;0x12019f;;;LA)", la=4, other=4)
++
++    def test_dacl_mapping_allow_append_deny_write_data(self):
++        # Append and write data are both mapped to w
++        self.check_dacl_mapping(
++            "D:(A;%;0x12008d;;;LA)(D;%;DC;;;LA)", la=4, other=0)
++
++    def test_dacl_mapping_deny_allow_user_allow_everyone(self):
++        self.check_dacl_mapping(
++            "D:(D;%;FW;;;LA)(A;%;FW;;;LA)(A;%;FR;;;WD)", la=4, other=4)
++
++    def test_dacl_mapping_deny_allow_user_write_dac(self):
++        # The ACEs for the user don't affect its POSIX permissions
++        self.check_dacl_mapping(
++            "D:(D;%;WD;;;LA)(A;%;WD;;;LA)(A;%;FR;;;WD)", la=4, other=4)
++
++    def test_dacl_mapping_empty_allow_user_allow_everyone(self):
++        # This is how smbd returns a POSIX ACL entry without permissions
++        self.check_dacl_mapping(
++            "D:(A;%;;;;LA)(A;%;FR;;;WD)", la=0, other=4)
++
++    def test_dacl_mapping_allow_generic_all_deny_everyone(self):
++        self.check_dacl_mapping(
++            "D:(A;%;GA;;;LA)(D;%;FW;;;WD)(A;%;FR;;;WD)", la=7, other=4)
++
++    def check_default_dacl_mapping(self, dacl, expected):
++        """
++        Check the permissions of Administrator in the default ACL
++        """
++        domsid = passdb.get_global_sam_sid()
++        s4_passdb = passdb.PDB(self.lp.get("passdb backend"))
++        LA_sid = security.dom_sid("%s-%d" % (
++            domsid, security.DOMAIN_RID_ADMINISTRATOR))
++        (LA_uid, _) = s4_passdb.sid_to_id(LA_sid)
++
++        testdir = os.path.join(self.tempdir, "dir")
++        os.mkdir(testdir)
++        self.addCleanup(os.rmdir, testdir)
++
++        perms = self.set_dacl_get_perms(testdir, dacl,
++                                        smb_acl.SMB_ACL_TYPE_DEFAULT)
++        self.assertEqual(perms.get((smb_acl.SMB_ACL_USER, LA_uid)), expected,
++                         "%s: got %s" % (dacl, perms))
++
++    def test_default_dacl_deny_inherit_only_allow(self):
++        self.check_default_dacl_mapping(
++            "D:(D;OICI;FW;;;LA)(A;OICIIO;FW;;;LA)(A;OICI;FR;;;LA)", 4)
++
++    def test_default_dacl_deny_allow_inherit_only_deny(self):
++        self.check_default_dacl_mapping(
++            "D:(D;OICI;FW;;;LA)(A;OICI;0x12019f;;;LA)(D;OICIIO;FW;;;LA)", 4)
++
++    def check_group_dacl_mapping(self, *args, **kwargs):
++        # smbd only knows the groups of Administrator if winbindd resolves
++        # them or if it's the user of the session.
++        winbind = os.getenv('NSS_WRAPPER_MODULE_FN_PREFIX') == "winbind"
++        session_info = self.get_session_info(passdb.get_global_sam_sid())
++        if not winbind and session_info.security_token.is_system():
++            self.skipTest("Group memberships not available")
++        self.check_dacl_mapping(*args, **kwargs)
++
++    def test_dacl_mapping_deny_group_merge(self):
++        self.check_group_dacl_mapping(
++            "D:(D;%;FW;;;BA)(A;%;FR;;;BA)(A;%;0x12019f;;;LA)", la=4, ba=4)
++
++    def test_dacl_mapping_deny_user_allow_group(self):
++        self.check_group_dacl_mapping(
++            "D:(D;%;FW;;;LA)(A;%;0x12019f;;;BA)", la=4, ba=6)
++
++    def test_dacl_mapping_allow_user_deny_group(self):
++        self.check_group_dacl_mapping(
++            "D:(A;%;0x12019f;;;LA)(D;%;FW;;;BA)(A;%;FR;;;WD)",
++            la=6, ba=4, other=4)
++
++    def test_dacl_mapping_allow_group_deny_user(self):
++        self.check_group_dacl_mapping(
++            "D:(A;%;0x12019f;;;BA)(D;%;FW;;;LA)", la=6, ba=6)
++
++    def check_pai_flags(self, dacl, expected):
++        """
++        Check the ACE flags stored for Administrator in the user.SAMBA_PAI
++        xattr if dacl is set.
++        """
++        domsid = passdb.get_global_sam_sid()
++        s4_passdb = passdb.PDB(self.lp.get("passdb backend"))
++        LA_sid = security.dom_sid("%s-%d" % (
++            domsid, security.DOMAIN_RID_ADMINISTRATOR))
++        (LA_uid, _) = s4_passdb.sid_to_id(LA_sid)
++
++        self.lp.set("map acl inherit", "yes")
++        self.addCleanup(self.lp.set, "map acl inherit", "no")
++        self.set_dacl_get_perms(self.tempf, dacl, smb_acl.SMB_ACL_TYPE_ACCESS)
++
++        (backend_obj, dbname) = checkset_backend(self.lp, None, None)
++        pai = backend_obj.wrap_getxattr(dbname, self.tempf, "user.SAMBA_PAI")
++
++        # Version, type, number of access and of default ACL entries
++        (version, _, num_entries, _) = struct.unpack_from("<BHHH", pai)
++        self.assertEqual(version, 2)
++
++        # ACE flags, owner type (0 is a user) and id
++        entries = [struct.unpack_from("<BBI", pai, 7 + i * 6)
++                   for i in range(num_entries)]
++        flags = [f for (f, owner_type, xid) in entries
++                 if (owner_type, xid) == (0, LA_uid)]
++        self.assertEqual(flags, [expected])
++
++    def test_pai_flags_inherited_deny_explicit_allow(self):
++        self.check_pai_flags("D:(D;ID;FW;;;LA)(A;;0x12019f;;;LA)", 0)
++
++    def test_pai_flags_explicit_allow_inherited_deny(self):
++        self.check_pai_flags("D:(A;;0x12019f;;;LA)(D;ID;FW;;;LA)", 0)
++
++    def test_pai_flags_explicit_deny_inherited_allow(self):
++        self.check_pai_flags("D:(D;;FA;;;LA)(A;ID;FR;;;LA)", 0)
++
++    def test_pai_flags_inherited_deny(self):
++        self.check_pai_flags("D:(D;ID;FW;;;LA)(A;;FR;;;WD)",
++                             security.SEC_ACE_FLAG_INHERITED_ACE)
++
+     def test_setntacl_sysvol_check_getposixacl(self):
+         acl = provision.SYSVOL_ACL
+         domsid = passdb.get_global_sam_sid()
+diff --git a/selftest/knownfail.d/posix_acl_mapping b/selftest/knownfail.d/posix_acl_mapping
+new file mode 100644
+index 00000000000..02200d487b8
+--- /dev/null
++++ b/selftest/knownfail.d/posix_acl_mapping
+@@ -0,0 +1,13 @@
++^samba.tests.posixacl.samba.tests.posixacl.*.test_dacl_mapping_deny_everyone_merge
++^samba.tests.posixacl.samba.tests.posixacl.*.test_dacl_mapping_deny_group_merge
++^samba.tests.posixacl.samba.tests.posixacl.*.test_dacl_mapping_allow_deny_allow_user
++^samba.tests.posixacl.samba.tests.posixacl.*.test_dacl_mapping_allow_everyone_deny_user
++^samba.tests.posixacl.samba.tests.posixacl.*.test_dacl_mapping_allow_group_deny_user
++^samba.tests.posixacl.samba.tests.posixacl.*.test_dacl_mapping_allow_user_deny
++^samba.tests.libsmb-basic.samba.tests.libsmb-basic.LibsmbTestCase.test_inherit_allow_before_deny
++^samba.tests.posixacl.samba.tests.posixacl.*.test_pai_flags_explicit_allow_inherited_deny
++^samba.tests.posixacl.samba.tests.posixacl.*.test_dacl_mapping_allow_append_deny_write_data
++^samba.tests.posixacl.samba.tests.posixacl.*.test_dacl_mapping_deny_allow_user_write_dac
++^samba.tests.posixacl.samba.tests.posixacl.*.test_dacl_mapping_allow_generic_all_deny_everyone
++^samba.tests.posixacl.samba.tests.posixacl.*.test_default_dacl_deny_inherit_only_allow
++^samba.tests.posixacl.samba.tests.posixacl.*.test_default_dacl_deny_allow_inherit_only_deny
+-- 
+GitLab
+
+
+From e4117b32a0cee7735e30b43f6afc952f4cf01068 Mon Sep 17 00:00:00 2001
+From: Ralph Boehme <slow@samba.org>
+Date: Wed, 23 Dec 2026 20:52:10 +0000
+Subject: [PATCH 2/4] smbd: don't reorder inheritable ACEs when setting an ACL
+
+NT4 splits an inheritable ACE into two ACEs with different inheritance flags.
+smbd reverts that before it creates the default ACL: if two ACEs have the same
+trustee and access mask and one of them is inherit-only, that one gets the
+inheritance flags of both.
+
+smbd also did this if one ACE was an allow and the other one a deny, and for
+ACEs that had not been split. The ACE that lost its flags was then missing in
+the default ACL, or a later one took its place. If this was a deny ACE, users
+got access to new files although the directory's NT ACL denied it.
+---
+ selftest/knownfail.d/posix_acl_mapping |  1 -
+ source3/smbd/posix_acls.c              | 17 +++++++++++++++++
+ 2 files changed, 17 insertions(+), 1 deletion(-)
+
+diff --git a/selftest/knownfail.d/posix_acl_mapping b/selftest/knownfail.d/posix_acl_mapping
+index 02200d487b8..3ea27c73249 100644
+--- a/selftest/knownfail.d/posix_acl_mapping
++++ b/selftest/knownfail.d/posix_acl_mapping
+@@ -9,5 +9,4 @@
+ ^samba.tests.posixacl.samba.tests.posixacl.*.test_dacl_mapping_allow_append_deny_write_data
+ ^samba.tests.posixacl.samba.tests.posixacl.*.test_dacl_mapping_deny_allow_user_write_dac
+ ^samba.tests.posixacl.samba.tests.posixacl.*.test_dacl_mapping_allow_generic_all_deny_everyone
+-^samba.tests.posixacl.samba.tests.posixacl.*.test_default_dacl_deny_inherit_only_allow
+ ^samba.tests.posixacl.samba.tests.posixacl.*.test_default_dacl_deny_allow_inherit_only_deny
+diff --git a/source3/smbd/posix_acls.c b/source3/smbd/posix_acls.c
+index 52c880b1ad9..adc34fa12d0 100644
+--- a/source3/smbd/posix_acls.c
++++ b/source3/smbd/posix_acls.c
+@@ -1801,6 +1801,8 @@ static bool create_canon_ace_lists(files_struct *fsp,
+ 					canon_ace **ppdir_ace,
+ 					const struct security_acl *dacl)
+ {
++	const uint8_t oi_ci = SEC_ACE_FLAG_OBJECT_INHERIT |
++			      SEC_ACE_FLAG_CONTAINER_INHERIT;
+ 	bool all_aces_are_inherit_only = (fsp->fsp_flags.is_directory);
+ 	canon_ace *file_ace = NULL;
+ 	canon_ace *dir_ace = NULL;
+@@ -1831,14 +1833,29 @@ static bool create_canon_ace_lists(files_struct *fsp,
+ 	 * to a inherited directory ACE then NT changes the bits so that the
+ 	 * first ACE is set to OI|IO and the second ACE for this SID is set
+ 	 * to CI. We need to repair this. JRA.
++	 *
++	 * An ACE that still has OI and CI was not split. Leave it alone, as
++	 * moving its flags to another ACE would change the order of the ACEs.
+ 	 */
+ 
+ 	for(i = 0; i < dacl->num_aces; i++) {
+ 		struct security_ace *psa1 = &dacl->aces[i];
+ 
++		if ((psa1->flags & oi_ci) == oi_ci) {
++			continue;
++		}
++
+ 		for (j = i + 1; j < dacl->num_aces; j++) {
+ 			struct security_ace *psa2 = &dacl->aces[j];
+ 
++			if (psa1->type != psa2->type) {
++				continue;
++			}
++
++			if ((psa2->flags & oi_ci) == oi_ci) {
++				continue;
++			}
++
+ 			if (psa1->access_mask != psa2->access_mask)
+ 				continue;
+ 
+-- 
+GitLab
+
+
+From 01d489380f869729313c56673bb5e97f6b0099e7 Mon Sep 17 00:00:00 2001
+From: Ralph Boehme <slow@samba.org>
+Date: Wed, 23 Dec 2026 16:39:51 +0000
+Subject: [PATCH 3/4] smbd: evaluate ACEs in order when mapping NT ACLs to
+ POSIX ACLs
+
+A directory with an explicit allow ACE that inherits a deny ACE from its parent
+has the deny after the allow. This is the normal order on Windows, but smbd
+rejects such an ACL if it has to be mapped to a POSIX ACL. Clients can't set it,
+and new files and directories that should inherit it are created without an NT
+ACL, so only their mode controls access.
+
+smbd rejects the ACL because the mapping first merges the ACEs of each trustee
+and then subtracts the deny ACEs from the allow ACEs. That only works if all
+deny ACEs come first.
+
+Instead, go through the ACEs in order for each trustee. The first ACE that
+mentions a permission decides whether it is granted, as in an NT access check.
+This works for any order, so there's no need to reject the ACL anymore.
+
+It also fixes a case with all deny ACEs first:
+
+  Deny  Everyone write
+  Allow Everyone read
+  Allow user     read, write
+
+Merging the two ACEs for Everyone dropped the deny, so the user got write access
+in the POSIX ACL. The smb2.streams.perms test sets such an ACL, so it now passes
+on shares that only store POSIX ACLs.
+---
+ selftest/knownfail                     |   3 -
+ selftest/knownfail.d/posix_acl_mapping |  12 -
+ source3/smbd/posix_acls.c              | 748 ++++++++-----------------
+ source4/torture/smb2/acls.c            |  25 +-
+ 4 files changed, 256 insertions(+), 532 deletions(-)
+ delete mode 100644 selftest/knownfail.d/posix_acl_mapping
+
+diff --git a/selftest/knownfail b/selftest/knownfail
+index 4fc81c9a212..c4d81c5b55c 100644
+--- a/selftest/knownfail
++++ b/selftest/knownfail
+@@ -200,11 +200,8 @@
+ ^samba3.smb2.dir.modify
+ ^samba3.smb2.oplock.stream1
+ ^samba3.smb2.streams.rename2
+-# https://bugzilla.samba.org/show_bug.cgi?id=16157
+-^samba3.smb2.streams.perms\(simpleserver\) # POSIX ACL backend doesn't apply DENY ACE for S-1-1-0 to all ALLOW ACE
+ ^samba3.smb2.streams streams_xattr.rename2\(nt4_dc\)
+ ^samba3.smb2.streams streams_xattr.attributes\(nt4_dc\)
+-^samba3.smb2.streams streams_xattr.perms\(nt4_dc\) # We don't run the equiv raw.stream test against the streams_xattr test, but if we did, it would fail in the same way.
+ ^samba3.smb2.getinfo.complex
+ ^samba3.smb2.getinfo.fsinfo # quotas don't work yet
+ ^samba3.smb2.setinfo.setinfo
+diff --git a/selftest/knownfail.d/posix_acl_mapping b/selftest/knownfail.d/posix_acl_mapping
+deleted file mode 100644
+index 3ea27c73249..00000000000
+--- a/selftest/knownfail.d/posix_acl_mapping
++++ /dev/null
+@@ -1,12 +0,0 @@
+-^samba.tests.posixacl.samba.tests.posixacl.*.test_dacl_mapping_deny_everyone_merge
+-^samba.tests.posixacl.samba.tests.posixacl.*.test_dacl_mapping_deny_group_merge
+-^samba.tests.posixacl.samba.tests.posixacl.*.test_dacl_mapping_allow_deny_allow_user
+-^samba.tests.posixacl.samba.tests.posixacl.*.test_dacl_mapping_allow_everyone_deny_user
+-^samba.tests.posixacl.samba.tests.posixacl.*.test_dacl_mapping_allow_group_deny_user
+-^samba.tests.posixacl.samba.tests.posixacl.*.test_dacl_mapping_allow_user_deny
+-^samba.tests.libsmb-basic.samba.tests.libsmb-basic.LibsmbTestCase.test_inherit_allow_before_deny
+-^samba.tests.posixacl.samba.tests.posixacl.*.test_pai_flags_explicit_allow_inherited_deny
+-^samba.tests.posixacl.samba.tests.posixacl.*.test_dacl_mapping_allow_append_deny_write_data
+-^samba.tests.posixacl.samba.tests.posixacl.*.test_dacl_mapping_deny_allow_user_write_dac
+-^samba.tests.posixacl.samba.tests.posixacl.*.test_dacl_mapping_allow_generic_all_deny_everyone
+-^samba.tests.posixacl.samba.tests.posixacl.*.test_default_dacl_deny_allow_inherit_only_deny
+diff --git a/source3/smbd/posix_acls.c b/source3/smbd/posix_acls.c
+index adc34fa12d0..c21486f521d 100644
+--- a/source3/smbd/posix_acls.c
++++ b/source3/smbd/posix_acls.c
+@@ -46,6 +46,7 @@ typedef struct canon_ace {
+ 	struct canon_ace *next, *prev;
+ 	SMB_ACL_TAG_T type;
+ 	mode_t perms; /* Only use S_I(R|W|X)USR mode bits here. */
++	uint32_t access_mask; /* From windows ACE entry. */
+ 	struct dom_sid trustee;
+ 	enum ace_owner owner_type;
+ 	enum ace_attribute attr;
+@@ -853,145 +854,6 @@ static void create_file_sids(const SMB_STRUCT_STAT *psbuf,
+ 	gid_to_sid( pgroup_sid, psbuf->st_ex_gid );
+ }
+ 
+-/****************************************************************************
+- Merge aces with a common UID or GID - if both are allow or deny, OR the permissions together and
+- delete the second one. If the first is deny, mask the permissions off and delete the allow
+- if the permissions become zero, delete the deny if the permissions are non zero.
+-****************************************************************************/
+-
+-static void merge_aces( canon_ace **pp_list_head, bool dir_acl)
+-{
+-	canon_ace *l_head = *pp_list_head;
+-	canon_ace *curr_ace_outer;
+-	canon_ace *curr_ace_outer_next;
+-
+-	/*
+-	 * First, merge allow entries with identical SIDs, and deny entries
+-	 * with identical SIDs.
+-	 */
+-
+-	for (curr_ace_outer = l_head; curr_ace_outer; curr_ace_outer = curr_ace_outer_next) {
+-		canon_ace *curr_ace;
+-		canon_ace *curr_ace_next;
+-
+-		curr_ace_outer_next = curr_ace_outer->next; /* Save the link in case we delete. */
+-
+-		for (curr_ace = curr_ace_outer->next; curr_ace; curr_ace = curr_ace_next) {
+-			bool can_merge = false;
+-
+-			curr_ace_next = curr_ace->next; /* Save the link in case of delete. */
+-
+-			/* For file ACLs we can merge if the SIDs and ALLOW/DENY
+-			 * types are the same. For directory acls we must also
+-			 * ensure the POSIX ACL types are the same.
+-			 *
+-			 * For the IDMAP_BOTH case, we must not merge
+-			 * the UID and GID ACE values for same SID
+-			 */
+-
+-			if (!dir_acl) {
+-				can_merge = (curr_ace->unix_ug.id == curr_ace_outer->unix_ug.id &&
+-					     curr_ace->owner_type == curr_ace_outer->owner_type &&
+-					     (curr_ace->attr == curr_ace_outer->attr));
+-			} else {
+-				can_merge = (curr_ace->unix_ug.id == curr_ace_outer->unix_ug.id &&
+-					     curr_ace->owner_type == curr_ace_outer->owner_type &&
+-					     (curr_ace->type == curr_ace_outer->type) &&
+-					     (curr_ace->attr == curr_ace_outer->attr));
+-			}
+-
+-			if (can_merge) {
+-				if( DEBUGLVL( 10 )) {
+-					dbgtext("merge_aces: Merging ACE's\n");
+-					print_canon_ace( curr_ace_outer, 0);
+-					print_canon_ace( curr_ace, 0);
+-				}
+-
+-				/* Merge two allow or two deny ACE's. */
+-
+-				/* Theoretically we shouldn't merge a dir ACE if
+-				 * one ACE has the CI flag set, and the other
+-				 * ACE has the OI flag set, but this is rare
+-				 * enough we can ignore it. */
+-
+-				curr_ace_outer->perms |= curr_ace->perms;
+-				curr_ace_outer->ace_flags |= curr_ace->ace_flags;
+-				DLIST_REMOVE(l_head, curr_ace);
+-				TALLOC_FREE(curr_ace);
+-				curr_ace_outer_next = curr_ace_outer->next; /* We may have deleted the link. */
+-			}
+-		}
+-	}
+-
+-	/*
+-	 * Now go through and mask off allow permissions with deny permissions.
+-	 * We can delete either the allow or deny here as we know that each SID
+-	 * appears only once in the list.
+-	 */
+-
+-	for (curr_ace_outer = l_head; curr_ace_outer; curr_ace_outer = curr_ace_outer_next) {
+-		canon_ace *curr_ace;
+-		canon_ace *curr_ace_next;
+-
+-		curr_ace_outer_next = curr_ace_outer->next; /* Save the link in case we delete. */
+-
+-		for (curr_ace = curr_ace_outer->next; curr_ace; curr_ace = curr_ace_next) {
+-
+-			curr_ace_next = curr_ace->next; /* Save the link in case of delete. */
+-
+-			/*
+-			 * Subtract ACE's with different entries. Due to the ordering constraints
+-			 * we've put on the ACL, we know the deny must be the first one.
+-			 */
+-
+-			if (curr_ace->unix_ug.id == curr_ace_outer->unix_ug.id &&
+-			    (curr_ace->owner_type == curr_ace_outer->owner_type) &&
+-			    (curr_ace_outer->attr == DENY_ACE) && (curr_ace->attr == ALLOW_ACE)) {
+-
+-				if( DEBUGLVL( 10 )) {
+-					dbgtext("merge_aces: Masking ACE's\n");
+-					print_canon_ace( curr_ace_outer, 0);
+-					print_canon_ace( curr_ace, 0);
+-				}
+-
+-				curr_ace->perms &= ~curr_ace_outer->perms;
+-
+-				if (curr_ace->perms == 0) {
+-
+-					/*
+-					 * The deny overrides the allow. Remove the allow.
+-					 */
+-
+-					DLIST_REMOVE(l_head, curr_ace);
+-					TALLOC_FREE(curr_ace);
+-					curr_ace_outer_next = curr_ace_outer->next; /* We may have deleted the link. */
+-
+-				} else {
+-
+-					/*
+-					 * Even after removing permissions, there
+-					 * are still allow permissions - delete the deny.
+-					 * It is safe to delete the deny here,
+-					 * as we are guaranteed by the deny first
+-					 * ordering that all the deny entries for
+-					 * this SID have already been merged into one
+-					 * before we can get to an allow ace.
+-					 */
+-
+-					DLIST_REMOVE(l_head, curr_ace_outer);
+-					TALLOC_FREE(curr_ace_outer);
+-					break;
+-				}
+-			}
+-
+-		} /* end for curr_ace */
+-	} /* end for curr_ace_outer */
+-
+-	/* We may have modified the list. */
+-
+-	*pp_list_head = l_head;
+-}
+-
+ /****************************************************************************
+  Map canon_ace perms to permission bits NT.
+  The attr element is not used here - we only process deny entries on set,
+@@ -1245,6 +1107,224 @@ static bool uid_entry_in_group(connection_struct *conn, canon_ace *uid_ace, cano
+ 	return user_sid_in_group_sid(&uid_ace->trustee, &group_ace->trustee);
+ }
+ 
++/*
++ * Check whether two entries end up as the same POSIX ACL entry. In a default
++ * ACL CREATOR OWNER and CREATOR GROUP are separate from the entries of the
++ * current owner and group, so there the POSIX type has to match too.
++ *
++ * Compare ids, not SIDs: an ID_TYPE_BOTH SID has both a user and a group
++ * entry, and different SIDs can map to the same id.
++ */
++static bool canon_ace_same_entry(const canon_ace *a,
++				 const canon_ace *b,
++				 bool dir_acl)
++{
++	if (a->owner_type != b->owner_type) {
++		return false;
++	}
++	if (a->unix_ug.id != b->unix_ug.id) {
++		return false;
++	}
++	return !dir_acl || (a->type == b->type);
++}
++
++/*
++ * Get the permissions the list grants to the trustee of target.
++ *
++ * As in an NT access check, the first ACE that mentions an access right
++ * decides about it. Deny ACEs count if they are for the trustee itself, for
++ * Everyone or, if the trustee is a user, for one of its groups. The same
++ * applies to allow ACEs, unless own_allow_only is set.
++ *
++ * Several access rights map to the same POSIX permission. It is only granted
++ * if none of them is denied, so evaluate the NT access masks and map the
++ * result.
++ *
++ * In a default ACL the owning group and CREATOR GROUP have separate entries,
++ * but both apply to a new file that gets the same group. POSIX grants what any
++ * of them is granted, so a deny ACE for one of them has to limit both. The
++ * same applies to the owner and CREATOR OWNER.
++ */
++static mode_t canon_ace_effective_perms(connection_struct *conn,
++					canon_ace *ace_list,
++					canon_ace *target,
++					bool dir_acl,
++					bool own_allow_only)
++{
++	canon_ace *ace = NULL;
++	uint32_t allowed = 0;
++	uint32_t denied = 0;
++
++	for (ace = ace_list; ace != NULL; ace = ace->next) {
++		uint32_t undecided = ace->access_mask & ~(allowed | denied);
++		bool match_type = dir_acl && (ace->attr == ALLOW_ACE);
++
++		if (map_nt_perms(undecided, S_IRUSR) == 0) {
++			continue;
++		}
++
++		if (!canon_ace_same_entry(ace, target, match_type)) {
++			if (ace->attr == ALLOW_ACE && own_allow_only) {
++				continue;
++			}
++
++			if (ace->owner_type != WORLD_ACE) {
++				bool in_group;
++
++				if (target->owner_type != UID_ACE ||
++				    ace->owner_type != GID_ACE)
++				{
++					continue;
++				}
++
++				/* This is expensive, so check it last. */
++				in_group = uid_entry_in_group(conn,
++							      target,
++							      ace);
++				if (!in_group) {
++					continue;
++				}
++			}
++		}
++
++		if (ace->attr == ALLOW_ACE) {
++			allowed |= undecided;
++		} else {
++			denied |= undecided;
++		}
++	}
++
++	return map_nt_perms(allowed, S_IRUSR) & ~map_nt_perms(denied, S_IRUSR);
++}
++
++/*
++ * Turn new_ace, a copy of the first ACE of its trustee in the list, into the
++ * allow entry for this trustee.
++ *
++ * Allow ACEs for Everyone and for groups are ignored if the trustee has allow
++ * ACEs of its own. Otherwise the entry would preserve permissions the user has
++ * only by means of its current group memberships.
++ *
++ * If nothing of that is left and the trustee has deny ACEs, it still needs an
++ * entry, as this is the only way to give it less than Everyone or its groups.
++ * POSIX doesn't combine that entry with less specific ones, so it has to
++ * include what the deny ACEs leave of the permissions of Everyone and the
++ * groups.
++ *
++ * The flags are stored in the user.SAMBA_PAI xattr. Use those of the ACEs that
++ * determine the permissions.
++ */
++static void resolve_canon_ace(connection_struct *conn,
++			      canon_ace *ace_list,
++			      canon_ace *new_ace,
++			      bool dir_acl)
++{
++	canon_ace *ace = NULL;
++	uint8_t allow_flags = 0;
++	uint8_t deny_flags = 0;
++	bool got_deny = false;
++
++	for (ace = ace_list; ace != NULL; ace = ace->next) {
++		if (!canon_ace_same_entry(ace, new_ace, dir_acl)) {
++			continue;
++		}
++		if (ace->attr == ALLOW_ACE) {
++			allow_flags |= ace->ace_flags;
++		} else {
++			deny_flags |= ace->ace_flags;
++			got_deny = true;
++		}
++	}
++
++	new_ace->attr = ALLOW_ACE;
++	new_ace->ace_flags = allow_flags;
++	new_ace->perms = canon_ace_effective_perms(
++		conn, ace_list, new_ace, dir_acl, true);
++
++	if (new_ace->perms == 0 && got_deny) {
++		new_ace->ace_flags = deny_flags;
++		new_ace->perms = canon_ace_effective_perms(
++			conn, ace_list, new_ace, dir_acl, false);
++	}
++}
++
++/*
++ * Convert a list of allow and deny entries in NT ACL order to a list with one
++ * allow entry per trustee, as POSIX ACLs have neither an order nor deny
++ * entries.
++ *
++ * Group memberships are evaluated at the time the ACL is set. If a user has no
++ * entry of its own, POSIX grants what any of its groups is granted, so a deny
++ * for one group doesn't override an allow for another one. This also happens
++ * without an allow ACE for another group: if there's no ACE for the owning
++ * group, ensure_canon_entry_valid_on_set() gives it the permissions of
++ * Everyone, so a deny for a group has no effect on users that are also in the
++ * owning group.
++ */
++static bool resolve_canon_ace_list(connection_struct *conn,
++				   canon_ace **pp_ace_list,
++				   bool dir_acl)
++{
++	canon_ace *new_list = NULL;
++	canon_ace *ace = NULL;
++	bool denied_all = false;
++
++	for (ace = *pp_ace_list; ace != NULL; ace = ace->next) {
++		canon_ace *new_ace = NULL;
++
++		if (ace->attr == DENY_ACE && ace->perms == 0) {
++			/* Denies nothing POSIX knows about. */
++			continue;
++		}
++
++		if (denied_all &&
++		    (ace->type == SMB_ACL_USER || ace->type == SMB_ACL_GROUP))
++		{
++			/*
++			 * This ACE is after a full deny for Everyone, so it
++			 * makes no difference. An additional entry would
++			 * prevent the conversion to a mode if there's no
++			 * support for POSIX ACLs.
++			 */
++			continue;
++		}
++
++		if (ace->attr == DENY_ACE && ace->owner_type == WORLD_ACE) {
++			uint32_t remaining = FILE_GENERIC_ALL &
++					     ~ace->access_mask;
++
++			if (map_nt_perms(remaining, S_IRUSR) == 0) {
++				denied_all = true;
++			}
++		}
++
++		for (new_ace = new_list; new_ace != NULL;
++		     new_ace = new_ace->next)
++		{
++			if (canon_ace_same_entry(new_ace, ace, dir_acl)) {
++				break;
++			}
++		}
++
++		if (new_ace != NULL) {
++			continue;
++		}
++
++		new_ace = dup_canon_ace(ace);
++		if (new_ace == NULL) {
++			DBG_ERR("dup_canon_ace failed\n");
++			free_canon_ace_list(new_list);
++			return false;
++		}
++		resolve_canon_ace(conn, *pp_ace_list, new_ace, dir_acl);
++		DLIST_ADD_END(new_list, new_ace);
++	}
++
++	free_canon_ace_list(*pp_ace_list);
++	*pp_ace_list = new_list;
++	return true;
++}
++
+ /****************************************************************************
+  A well formed POSIX file or default ACL has at least 3 entries, a
+  SMB_ACL_USER_OBJ, SMB_ACL_GROUP_OBJ, SMB_ACL_OTHER_OBJ.
+@@ -1616,7 +1696,6 @@ static void check_owning_objs(canon_ace *ace, struct dom_sid *pfile_owner_sid, s
+ 
+ static bool add_current_ace_to_acl(files_struct *fsp, struct security_ace *psa,
+ 				   canon_ace **file_ace, canon_ace **dir_ace,
+-				   bool *got_file_allow, bool *got_dir_allow,
+ 				   bool *all_aces_are_inherit_only,
+ 				   canon_ace *current_ace)
+ {
+@@ -1627,6 +1706,10 @@ static bool add_current_ace_to_acl(files_struct *fsp, struct security_ace *psa,
+ 	 */
+ 
+ 	current_ace->perms |= map_nt_perms(psa->access_mask, S_IRUSR);
++
++	/* Generic rights have to be comparable with specific ones. */
++	current_ace->access_mask = psa->access_mask;
++	se_map_generic(&current_ace->access_mask, &file_generic_mapping);
+ 	current_ace->attr = (psa->type == SEC_ACE_TYPE_ACCESS_ALLOWED) ? ALLOW_ACE : DENY_ACE;
+ 
+ 	/* Store the ace_flag. */
+@@ -1651,24 +1734,6 @@ static bool add_current_ace_to_acl(files_struct *fsp, struct security_ace *psa,
+ 			canon_ace *current_dir_ace = current_ace;
+ 			DLIST_ADD_END(*dir_ace, current_ace);
+ 
+-			/*
+-			 * Note if this was an allow ace. We can't process
+-			 * any further deny ace's after this.
+-			 */
+-
+-			if (current_ace->attr == ALLOW_ACE)
+-				*got_dir_allow = True;
+-
+-			if ((current_ace->attr == DENY_ACE) && *got_dir_allow) {
+-				DEBUG(0,("add_current_ace_to_acl: "
+-					 "malformed ACL in "
+-					 "inheritable ACL! Deny entry "
+-					 "after Allow entry. Failing "
+-					 "to set on file %s.\n",
+-					 fsp_str_dbg(fsp)));
+-				return False;
+-			}
+-
+ 			if( DEBUGLVL( 10 )) {
+ 				dbgtext("add_current_ace_to_acl: adding dir ACL:\n");
+ 				print_canon_ace( current_ace, 0);
+@@ -1753,22 +1818,6 @@ static bool add_current_ace_to_acl(files_struct *fsp, struct security_ace *psa,
+ 	if (current_ace && !(psa->flags & SEC_ACE_FLAG_INHERIT_ONLY)) {
+ 		DLIST_ADD_END(*file_ace, current_ace);
+ 
+-		/*
+-		 * Note if this was an allow ace. We can't process
+-		 * any further deny ace's after this.
+-		 */
+-
+-		if (current_ace->attr == ALLOW_ACE)
+-			*got_file_allow = True;
+-
+-		if ((current_ace->attr == DENY_ACE) && *got_file_allow) {
+-			DEBUG(0,("add_current_ace_to_acl: malformed "
+-				 "ACL in file ACL ! Deny entry after "
+-				 "Allow entry. Failing to set on file "
+-				 "%s.\n", fsp_str_dbg(fsp)));
+-			return False;
+-		}
+-
+ 		if( DEBUGLVL( 10 )) {
+ 			dbgtext("add_current_ace_to_acl: adding file ACL:\n");
+ 			print_canon_ace( current_ace, 0);
+@@ -1807,8 +1856,6 @@ static bool create_canon_ace_lists(files_struct *fsp,
+ 	canon_ace *file_ace = NULL;
+ 	canon_ace *dir_ace = NULL;
+ 	canon_ace *current_ace = NULL;
+-	bool got_dir_allow = False;
+-	bool got_file_allow = False;
+ 	uint32_t i, j;
+ 
+ 	*ppfile_ace = NULL;
+@@ -1977,8 +2024,6 @@ static bool create_canon_ace_lists(files_struct *fsp,
+ 						psa,
+ 						&file_ace,
+ 						&dir_ace,
+-						&got_file_allow,
+-						&got_dir_allow,
+ 						&all_aces_are_inherit_only,
+ 						current_ace)) {
+ 					free_canon_ace_list(file_ace);
+@@ -2071,7 +2116,6 @@ static bool create_canon_ace_lists(files_struct *fsp,
+ 
+ 		/* handles the talloc_free of current_ace if not added for some reason */
+ 		if (!add_current_ace_to_acl(fsp, psa, &file_ace, &dir_ace,
+-					    &got_file_allow, &got_dir_allow,
+ 					    &all_aces_are_inherit_only, current_ace)) {
+ 			free_canon_ace_list(file_ace);
+ 			free_canon_ace_list(dir_ace);
+@@ -2110,318 +2154,6 @@ static bool create_canon_ace_lists(files_struct *fsp,
+ 	return True;
+ }
+ 
+-/****************************************************************************
+- ASCII art time again... JRA :-).
+-
+- We have 4 cases to process when moving from an NT ACL to a POSIX ACL. Firstly,
+- we insist the ACL is in canonical form (ie. all DENY entries precede ALLOW
+- entries). Secondly, the merge code has ensured that all duplicate SID entries for
+- allow or deny have been merged, so the same SID can only appear once in the deny
+- list or once in the allow list.
+-
+- We then process as follows :
+-
+- ---------------------------------------------------------------------------
+- First pass - look for a Everyone DENY entry.
+-
+- If it is deny all (rwx) trunate the list at this point.
+- Else, walk the list from this point and use the deny permissions of this
+- entry as a mask on all following allow entries. Finally, delete
+- the Everyone DENY entry (we have applied it to everything possible).
+-
+- In addition, in this pass we remove any DENY entries that have
+- no permissions (ie. they are a DENY nothing).
+- ---------------------------------------------------------------------------
+- Second pass - only deal with deny user entries.
+-
+- DENY user1 (perms XXX)
+-
+- new_perms = 0
+- for all following allow group entries where user1 is in group
+-	new_perms |= group_perms;
+-
+- user1 entry perms = new_perms & ~ XXX;
+-
+- Convert the deny entry to an allow entry with the new perms and
+- push to the end of the list. Note if the user was in no groups
+- this maps to a specific allow nothing entry for this user.
+-
+- The common case from the NT ACL chooser (userX deny all) is
+- optimised so we don't do the group lookup - we just map to
+- an allow nothing entry.
+-
+- What we're doing here is inferring the allow permissions the
+- person setting the ACE on user1 wanted by looking at the allow
+- permissions on the groups the user is currently in. This will
+- be a snapshot, depending on group membership but is the best
+- we can do and has the advantage of failing closed rather than
+- open.
+- ---------------------------------------------------------------------------
+- Third pass - only deal with deny group entries.
+-
+- DENY group1 (perms XXX)
+-
+- for all following allow user entries where user is in group1
+-   user entry perms = user entry perms & ~ XXX;
+-
+- If there is a group Everyone allow entry with permissions YYY,
+- convert the group1 entry to an allow entry and modify its
+- permissions to be :
+-
+- new_perms = YYY & ~ XXX
+-
+- and push to the end of the list.
+-
+- If there is no group Everyone allow entry then convert the
+- group1 entry to a allow nothing entry and push to the end of the list.
+-
+- Note that the common case from the NT ACL chooser (groupX deny all)
+- cannot be optimised here as we need to modify user entries who are
+- in the group to change them to a deny all also.
+-
+- What we're doing here is modifying the allow permissions of
+- user entries (which are more specific in POSIX ACLs) to mask
+- out the explicit deny set on the group they are in. This will
+- be a snapshot depending on current group membership but is the
+- best we can do and has the advantage of failing closed rather
+- than open.
+- ---------------------------------------------------------------------------
+- Fourth pass - cope with cumulative permissions.
+-
+- for all allow user entries, if there exists an allow group entry with
+- more permissive permissions, and the user is in that group, rewrite the
+- allow user permissions to contain both sets of permissions.
+-
+- Currently the code for this is #ifdef'ed out as these semantics make
+- no sense to me. JRA.
+- ---------------------------------------------------------------------------
+-
+- Note we *MUST* do the deny user pass first as this will convert deny user
+- entries into allow user entries which can then be processed by the deny
+- group pass.
+-
+- The above algorithm took a *lot* of thinking about - hence this
+- explanation :-). JRA.
+-****************************************************************************/
+-
+-/****************************************************************************
+- Process a canon_ace list entries. This is very complex code. We need
+- to go through and remove the "deny" permissions from any allow entry that matches
+- the id of this entry. We have already refused any NT ACL that wasn't in correct
+- order (DENY followed by ALLOW). If any allow entry ends up with zero permissions,
+- we just remove it (to fail safe). We have already removed any duplicate ace
+- entries. Treat an "Everyone" DENY_ACE as a special case - use it to mask all
+- allow entries.
+-****************************************************************************/
+-
+-static void process_deny_list(connection_struct *conn, canon_ace **pp_ace_list )
+-{
+-	canon_ace *ace_list = *pp_ace_list;
+-	canon_ace *curr_ace = NULL;
+-	canon_ace *curr_ace_next = NULL;
+-
+-	/* Pass 1 above - look for an Everyone, deny entry. */
+-
+-	for (curr_ace = ace_list; curr_ace; curr_ace = curr_ace_next) {
+-		canon_ace *allow_ace_p;
+-
+-		curr_ace_next = curr_ace->next; /* So we can't lose the link. */
+-
+-		if (curr_ace->attr != DENY_ACE)
+-			continue;
+-
+-		if (curr_ace->perms == (mode_t)0) {
+-
+-			/* Deny nothing entry - delete. */
+-
+-			DLIST_REMOVE(ace_list, curr_ace);
+-			continue;
+-		}
+-
+-		if (!dom_sid_equal(&curr_ace->trustee, &global_sid_World))
+-			continue;
+-
+-		/* JRATEST - assert. */
+-		SMB_ASSERT(curr_ace->owner_type == WORLD_ACE);
+-
+-		if (curr_ace->perms == ALL_ACE_PERMS) {
+-
+-			/*
+-			 * Optimisation. This is a DENY_ALL to Everyone. Truncate the
+-			 * list at this point including this entry.
+-			 */
+-
+-			canon_ace *prev_entry = DLIST_PREV(curr_ace);
+-
+-			free_canon_ace_list( curr_ace );
+-			if (prev_entry)
+-				DLIST_REMOVE(ace_list, prev_entry);
+-			else {
+-				/* We deleted the entire list. */
+-				ace_list = NULL;
+-			}
+-			break;
+-		}
+-
+-		for (allow_ace_p = curr_ace->next; allow_ace_p; allow_ace_p = allow_ace_p->next) {
+-
+-			/*
+-			 * Only mask off allow entries.
+-			 */
+-
+-			if (allow_ace_p->attr != ALLOW_ACE)
+-				continue;
+-
+-			allow_ace_p->perms &= ~curr_ace->perms;
+-		}
+-
+-		/*
+-		 * Now it's been applied, remove it.
+-		 */
+-
+-		DLIST_REMOVE(ace_list, curr_ace);
+-	}
+-
+-	/* Pass 2 above - deal with deny user entries. */
+-
+-	for (curr_ace = ace_list; curr_ace; curr_ace = curr_ace_next) {
+-		mode_t new_perms = (mode_t)0;
+-		canon_ace *allow_ace_p;
+-
+-		curr_ace_next = curr_ace->next; /* So we can't lose the link. */
+-
+-		if (curr_ace->attr != DENY_ACE)
+-			continue;
+-
+-		if (curr_ace->owner_type != UID_ACE)
+-			continue;
+-
+-		if (curr_ace->perms == ALL_ACE_PERMS) {
+-
+-			/*
+-			 * Optimisation - this is a deny everything to this user.
+-			 * Convert to an allow nothing and push to the end of the list.
+-			 */
+-
+-			curr_ace->attr = ALLOW_ACE;
+-			curr_ace->perms = (mode_t)0;
+-			DLIST_DEMOTE(ace_list, curr_ace);
+-			continue;
+-		}
+-
+-		for (allow_ace_p = curr_ace->next; allow_ace_p; allow_ace_p = allow_ace_p->next) {
+-
+-			if (allow_ace_p->attr != ALLOW_ACE)
+-				continue;
+-
+-			/* We process GID_ACE and WORLD_ACE entries only. */
+-
+-			if (allow_ace_p->owner_type == UID_ACE)
+-				continue;
+-
+-			if (uid_entry_in_group(conn, curr_ace, allow_ace_p))
+-				new_perms |= allow_ace_p->perms;
+-		}
+-
+-		/*
+-		 * Convert to a allow entry, modify the perms and push to the end
+-		 * of the list.
+-		 */
+-
+-		curr_ace->attr = ALLOW_ACE;
+-		curr_ace->perms = (new_perms & ~curr_ace->perms);
+-		DLIST_DEMOTE(ace_list, curr_ace);
+-	}
+-
+-	/* Pass 3 above - deal with deny group entries. */
+-
+-	for (curr_ace = ace_list; curr_ace; curr_ace = curr_ace_next) {
+-		canon_ace *allow_ace_p;
+-		canon_ace *allow_everyone_p = NULL;
+-
+-		curr_ace_next = curr_ace->next; /* So we can't lose the link. */
+-
+-		if (curr_ace->attr != DENY_ACE)
+-			continue;
+-
+-		if (curr_ace->owner_type != GID_ACE)
+-			continue;
+-
+-		for (allow_ace_p = curr_ace->next; allow_ace_p; allow_ace_p = allow_ace_p->next) {
+-
+-			if (allow_ace_p->attr != ALLOW_ACE)
+-				continue;
+-
+-			/* Store a pointer to the Everyone allow, if it exists. */
+-			if (allow_ace_p->owner_type == WORLD_ACE)
+-				allow_everyone_p = allow_ace_p;
+-
+-			/* We process UID_ACE entries only. */
+-
+-			if (allow_ace_p->owner_type != UID_ACE)
+-				continue;
+-
+-			/* Mask off the deny group perms. */
+-
+-			if (uid_entry_in_group(conn, allow_ace_p, curr_ace))
+-				allow_ace_p->perms &= ~curr_ace->perms;
+-		}
+-
+-		/*
+-		 * Convert the deny to an allow with the correct perms and
+-		 * push to the end of the list.
+-		 */
+-
+-		curr_ace->attr = ALLOW_ACE;
+-		if (allow_everyone_p)
+-			curr_ace->perms = allow_everyone_p->perms & ~curr_ace->perms;
+-		else
+-			curr_ace->perms = (mode_t)0;
+-		DLIST_DEMOTE(ace_list, curr_ace);
+-	}
+-
+-	/* Doing this fourth pass allows Windows semantics to be layered
+-	 * on top of POSIX semantics. I'm not sure if this is desirable.
+-	 * For example, in W2K ACLs there is no way to say, "Group X no
+-	 * access, user Y full access" if user Y is a member of group X.
+-	 * This seems completely broken semantics to me.... JRA.
+-	 */
+-
+-#if 0
+-	/* Pass 4 above - deal with allow entries. */
+-
+-	for (curr_ace = ace_list; curr_ace; curr_ace = curr_ace_next) {
+-		canon_ace *allow_ace_p;
+-
+-		curr_ace_next = curr_ace->next; /* So we can't lose the link. */
+-
+-		if (curr_ace->attr != ALLOW_ACE)
+-			continue;
+-
+-		if (curr_ace->owner_type != UID_ACE)
+-			continue;
+-
+-		for (allow_ace_p = ace_list; allow_ace_p; allow_ace_p = allow_ace_p->next) {
+-
+-			if (allow_ace_p->attr != ALLOW_ACE)
+-				continue;
+-
+-			/* We process GID_ACE entries only. */
+-
+-			if (allow_ace_p->owner_type != GID_ACE)
+-				continue;
+-
+-			/* OR in the group perms. */
+-
+-			if (uid_entry_in_group(conn, curr_ace, allow_ace_p))
+-				curr_ace->perms |= allow_ace_p->perms;
+-		}
+-	}
+-#endif
+-
+-	*pp_ace_list = ace_list;
+-}
+-
+ /****************************************************************************
+  Unpack a struct security_descriptor into two canonical ace lists. We don't depend on this
+  succeeding.
+@@ -2470,28 +2202,24 @@ static bool unpack_canon_ace(files_struct *fsp,
+ 	}
+ 
+ 	/*
+-	 * Go through the canon_ace list and merge entries
+-	 * belonging to identical users of identical allow or deny type.
+-	 * We can do this as all deny entries come first, followed by
+-	 * all allow entries (we have mandated this before accepting this acl).
+-	 */
+-
+-	print_canon_ace_list( "file ace - before merge", file_ace);
+-	merge_aces( &file_ace, false);
+-
+-	print_canon_ace_list( "dir ace - before merge", dir_ace);
+-	merge_aces( &dir_ace, true);
+-
+-	/*
+-	 * NT ACLs are order dependent. Go through the acl lists and
+-	 * process DENY entries by masking the allow entries.
++	 * NT ACLs are order dependent and have deny entries, resolve both.
+ 	 */
+ 
+-	print_canon_ace_list( "file ace - before deny", file_ace);
+-	process_deny_list(fsp->conn, &file_ace);
++	print_canon_ace_list("file ace - before resolve", file_ace);
++	ok = resolve_canon_ace_list(fsp->conn, &file_ace, false);
++	if (!ok) {
++		free_canon_ace_list(file_ace);
++		free_canon_ace_list(dir_ace);
++		return false;
++	}
+ 
+-	print_canon_ace_list( "dir ace - before deny", dir_ace);
+-	process_deny_list(fsp->conn, &dir_ace);
++	print_canon_ace_list("dir ace - before resolve", dir_ace);
++	ok = resolve_canon_ace_list(fsp->conn, &dir_ace, true);
++	if (!ok) {
++		free_canon_ace_list(file_ace);
++		free_canon_ace_list(dir_ace);
++		return false;
++	}
+ 
+ 	/*
+ 	 * A well formed POSIX file or default ACL has at least 3 entries, a
+diff --git a/source4/torture/smb2/acls.c b/source4/torture/smb2/acls.c
+index 86f31aa9511..e4539c1601e 100644
+--- a/source4/torture/smb2/acls.c
++++ b/source4/torture/smb2/acls.c
+@@ -3299,6 +3299,7 @@ static bool test_non_canonical_order(struct torture_context *tctx,
+ 	struct smb2_create cr = {};
+ 	struct smb2_handle testdirh = {};
+ 	struct smb2_handle handle = {};
++	union smb_fileinfo q = {};
+ 	union smb_setfileinfo si;
+ 	struct security_descriptor *sd = NULL;
+ 	NTSTATUS status;
+@@ -3316,8 +3317,8 @@ static bool test_non_canonical_order(struct torture_context *tctx,
+ 
+ 	/*
+ 	 * Create an ACL with an allow ACE before a deny ACE. That is
+-	 * non-canonical order, Windows allows this but our POSIX ACL mapping
+-	 * code chokes on this.
++	 * non-canonical order, but has to be accepted and stored unmodified,
++	 * also if it is mapped to a POSIX ACL.
+ 	 */
+ 
+ 	sd = security_descriptor_dacl_create(tctx,
+@@ -3340,7 +3341,7 @@ static bool test_non_canonical_order(struct torture_context *tctx,
+ 	torture_assert_not_null_goto(tctx, sd, ret, done, "SD create failed\n");
+ 
+ 	cr = (struct smb2_create) {
+-		.in.desired_access = SEC_STD_WRITE_DAC,
++		.in.desired_access = SEC_STD_WRITE_DAC | SEC_STD_READ_CONTROL,
+ 		.in.file_attributes = FILE_ATTRIBUTE_NORMAL,
+ 		.in.share_access = NTCREATEX_SHARE_ACCESS_MASK,
+ 		.in.create_disposition = NTCREATEX_DISP_OPEN_IF,
+@@ -3361,10 +3362,20 @@ static bool test_non_canonical_order(struct torture_context *tctx,
+ 	};
+ 
+ 	status = smb2_setinfo_file(tree, &si);
+-	torture_assert_ntstatus_equal_goto(tctx, status,
+-					   NT_STATUS_ACCESS_DENIED,
+-					   ret, done,
+-					   "smb2_setinfo_file failed\n");
++	torture_assert_ntstatus_ok_goto(
++		tctx, status, ret, done, "smb2_setinfo_file failed\n");
++
++	q = (union smb_fileinfo){
++		.query_secdesc.level = RAW_FILEINFO_SEC_DESC,
++		.query_secdesc.in.file.handle = handle,
++		.query_secdesc.in.secinfo_flags = SECINFO_DACL,
++	};
++
++	status = smb2_getinfo_file(tree, tctx, &q);
++	torture_assert_ntstatus_ok_goto(
++		tctx, status, ret, done, "smb2_getinfo_file failed\n");
++
++	CHECK_SECURITY_DESCRIPTOR(q.query_secdesc.out.sd, sd);
+ 
+ 	status = smb2_util_close(tree, handle);
+ 	torture_assert_ntstatus_ok_goto(tctx, status, ret, done,
+-- 
+GitLab
+
+
+From b75ea36b939c68f3641ac2d7b3a7a5d0e1d2052f Mon Sep 17 00:00:00 2001
+From: Ralph Boehme <slow@samba.org>
+Date: Wed, 23 Dec 2026 18:20:03 +0000
+Subject: [PATCH 4/4] s3:smbd: compare the POSIX ACL mapping with NT access
+ checks
+
+Whether a client gets access to a file through its POSIX ACL depends on how
+smbd translated the NT ACL that was set on it. The existing tests check this
+for a few selected ACLs, but the result depends on the order of the ACEs, on
+group memberships and on which NT rights an ACE contains, so mistakes are easily
+missed.
+
+Map a large number of ACLs and check that users get the same access from the
+POSIX ACL as from an NT access check, except where POSIX ACLs can't express the
+difference or smbd deliberately grants less. Some ACLs with a fixed expected
+result make sure that the test doesn't only repeat a wrong assumption.
+---
+ source3/selftest/tests.py      |    4 +
+ source3/smbd/test_posix_acls.c | 2083 ++++++++++++++++++++++++++++++++
+ source3/wscript_build          |    5 +
+ 3 files changed, 2092 insertions(+)
+ create mode 100644 source3/smbd/test_posix_acls.c
+
+diff --git a/source3/selftest/tests.py b/source3/selftest/tests.py
+index 3df81e61594..b9a8e8b1aa5 100755
+--- a/source3/selftest/tests.py
++++ b/source3/selftest/tests.py
+@@ -1070,6 +1070,10 @@ plantestsuite("samba3.test_vfs_full_audit", "none",
+               [os.path.join(bindir(), "test_vfs_full_audit"),
+                "$SMB_CONF_PATH"])
+ 
++plantestsuite("samba3.test_posix_acls", "none",
++              [os.path.join(bindir(), "test_posix_acls"),
++               "$SMB_CONF_PATH"])
++
+ plantestsuite("samba3.test_vfs_posixacl", "none",
+               [os.path.join(bindir(), "test_vfs_posixacl"),
+                "$SMB_CONF_PATH"])
+diff --git a/source3/smbd/test_posix_acls.c b/source3/smbd/test_posix_acls.c
+new file mode 100644
+index 00000000000..77de7f2b129
+--- /dev/null
++++ b/source3/smbd/test_posix_acls.c
+@@ -0,0 +1,2083 @@
++/*
++ * Unix SMB/CIFS implementation.
++ *
++ * Compare the mapping of NT ACLs to POSIX ACLs with NT access checks
++ *
++ * This program is free software; you can redistribute it and/or modify
++ * it under the terms of the GNU General Public License as published by
++ * the Free Software Foundation; either version 3 of the License, or
++ * (at your option) any later version.
++ *
++ * This program is distributed in the hope that it will be useful,
++ * but WITHOUT ANY WARRANTY; without even the implied warranty of
++ * MERCHANTABILITY or FITNESS FOR A PARTICULAR PURPOSE.  See the
++ * GNU General Public License for more details.
++ *
++ * You should have received a copy of the GNU General Public License
++ * along with this program.  If not, see <http://www.gnu.org/licenses/>.
++ */
++
++#include <stdarg.h>
++#include <stddef.h>
++#include <setjmp.h>
++#include <stdint.h>
++#include <cmocka.h>
++
++#include "includes.h"
++#include "smbd/smbd.h"
++#include "smbd/globals.h"
++#include "passdb/lookup_sid.h"
++#include "auth.h"
++#include "libcli/security/security.h"
++
++/*
++ * ID mapping and group memberships come from the table below.
++ */
++static bool test_sids_to_unixids(const struct dom_sid *sids,
++				 uint32_t num_sids,
++				 struct unixid *ids);
++static bool test_user_sid_in_group_sid(const struct dom_sid *sid,
++				       const struct dom_sid *group_sid);
++static uid_t test_get_current_uid(connection_struct *conn);
++static gid_t test_get_current_gid(connection_struct *conn);
++static const struct security_unix_token *test_get_current_utok(
++	connection_struct *conn);
++
++#define sids_to_unixids test_sids_to_unixids
++#define user_sid_in_group_sid test_user_sid_in_group_sid
++#define get_current_uid test_get_current_uid
++#define get_current_gid test_get_current_gid
++#define get_current_utok test_get_current_utok
++
++#include "posix_acls.c"
++
++#define MAX_ACES 10
++
++#define READ_MASK (FILE_READ_DATA | FILE_READ_EA)
++#define WRITE_MASK (FILE_WRITE_DATA | FILE_APPEND_DATA | FILE_WRITE_EA)
++#define ALL_MASK 0x1f01ff
++
++enum {
++	/* ALIAS is a second SID of USER1 */
++	USER1,
++	USER2,
++	USER3,
++	OWNER,
++	ALIAS,
++	GROUP1,
++	GROUP2,
++	OWNER_GROUP,
++	/* A SID that is both a user and a group */
++	BOTH,
++	EVERYONE,
++	CREATOR_OWNER,
++	CREATOR_GROUP,
++	NUM_TRUSTEES,
++};
++
++#define NUM_USERS 3
++
++static struct trustee {
++	const char *name;
++	const char *sidstr;
++	struct unixid id;
++	struct dom_sid sid;
++} trustees[NUM_TRUSTEES] = {
++	[USER1] = {
++		.name = "USER1",
++		.sidstr = "S-1-5-21-1-2-3-1001",
++		.id = {1001, ID_TYPE_UID},
++	},
++	[USER2] = {
++		.name = "USER2",
++		.sidstr = "S-1-5-21-1-2-3-1002",
++		.id = {1002, ID_TYPE_UID},
++	},
++	[USER3] = {
++		.name = "USER3",
++		.sidstr = "S-1-5-21-1-2-3-1003",
++		.id = {1003, ID_TYPE_UID},
++	},
++	[OWNER] = {
++		.name = "OWNER",
++		.sidstr = "S-1-5-21-1-2-3-1004",
++		.id = {1004, ID_TYPE_UID},
++	},
++	[ALIAS] = {
++		.name = "ALIAS",
++		.sidstr = "S-1-22-1-1001",
++		.id = {1001, ID_TYPE_UID},
++	},
++	[GROUP1] = {
++		.name = "GROUP1",
++		.sidstr = "S-1-5-21-1-2-3-2001",
++		.id = {2001, ID_TYPE_GID},
++	},
++	[GROUP2] = {
++		.name = "GROUP2",
++		.sidstr = "S-1-5-21-1-2-3-2002",
++		.id = {2002, ID_TYPE_GID},
++	},
++	[OWNER_GROUP] = {
++		.name = "OWNER_GROUP",
++		.sidstr = "S-1-5-21-1-2-3-2003",
++		.id = {2003, ID_TYPE_GID},
++	},
++	[BOTH] = {
++		.name = "BOTH",
++		.sidstr = "S-1-5-21-1-2-3-3001",
++		.id = {3001, ID_TYPE_BOTH},
++	},
++	[EVERYONE] = {
++		.name = "EVERYONE",
++		.sidstr = "S-1-1-0",
++	},
++	[CREATOR_OWNER] = {
++		.name = "CREATOR_OWNER",
++		.sidstr = "S-1-3-0",
++	},
++	[CREATOR_GROUP] = {
++		.name = "CREATOR_GROUP",
++		.sidstr = "S-1-3-1",
++	},
++};
++
++/* Bitmap of the groups of USER1, USER2, USER3 and OWNER */
++static uint32_t member_of[OWNER + 1];
++
++/* The SDs and tokens use this as owner and user to avoid implicit rights. */
++static struct dom_sid unrelated_sid;
++
++static int find_trustee(const struct dom_sid *sid)
++{
++	int i;
++
++	for (i = 0; i < NUM_TRUSTEES; i++) {
++		if (dom_sid_equal(sid, &trustees[i].sid)) {
++			return i;
++		}
++	}
++	return -1;
++}
++
++static bool test_sids_to_unixids(const struct dom_sid *sids,
++				 uint32_t num_sids,
++				 struct unixid *ids)
++{
++	uint32_t i;
++
++	for (i = 0; i < num_sids; i++) {
++		int t = find_trustee(&sids[i]);
++
++		assert_int_not_equal(t, -1);
++		ids[i] = trustees[t].id;
++	}
++	return true;
++}
++
++static bool test_user_sid_in_group_sid(const struct dom_sid *sid,
++				       const struct dom_sid *group_sid)
++{
++	int u = find_trustee(sid);
++	int g = find_trustee(group_sid);
++
++	/* A group must not be affected by ACEs for other groups. */
++	assert_false(u >= GROUP1 && u <= OWNER_GROUP);
++
++	if (u == ALIAS) {
++		u = USER1;
++	}
++	if (u < 0 || u > OWNER) {
++		return u == g;
++	}
++	return member_of[u] & (1 << g);
++}
++
++static uid_t test_get_current_uid(connection_struct *conn)
++{
++	return 0;
++}
++
++static gid_t test_get_current_gid(connection_struct *conn)
++{
++	return 0;
++}
++
++static const struct security_unix_token *test_get_current_utok(
++	connection_struct *conn)
++{
++	static const struct security_unix_token utok = {};
++
++	return &utok;
++}
++
++struct test_ace {
++	int trustee;
++	enum security_ace_type type;
++	uint32_t mask;
++	uint8_t flags;
++};
++
++struct test_state {
++	struct connection_struct conn;
++	struct files_struct fsp;
++	struct smb_filename fname;
++	struct auth_session_info session_info;
++	struct security_token token;
++	const char *description;
++
++	/* Bitmap of the effective ACEs that have the inherited flag */
++	uint32_t inherited;
++	unsigned long num_checks;
++};
++
++static struct security_acl *make_dacl(TALLOC_CTX *mem_ctx,
++				      const struct test_ace *aces,
++				      size_t num_aces)
++{
++	struct security_acl *dacl = talloc_zero(mem_ctx, struct security_acl);
++	size_t i;
++
++	assert_non_null(dacl);
++	dacl->revision = SECURITY_ACL_REVISION_NT4;
++	dacl->num_aces = num_aces;
++	dacl->aces = talloc_zero_array(dacl, struct security_ace, num_aces);
++	assert_non_null(dacl->aces);
++
++	for (i = 0; i < num_aces; i++) {
++		init_sec_ace(&dacl->aces[i],
++			     &trustees[aces[i].trustee].sid,
++			     aces[i].type,
++			     aces[i].mask,
++			     aces[i].flags);
++	}
++	return dacl;
++}
++
++/*
++ * Get the access rights an NT access check grants to a token with the SIDs in
++ * the bitmap.
++ */
++static uint32_t nt_granted(const struct security_acl *dacl, uint32_t sids)
++{
++	TALLOC_CTX *frame = talloc_stackframe();
++	struct security_descriptor sd = {
++		.revision = SECURITY_DESCRIPTOR_REVISION_1,
++		.type = SEC_DESC_DACL_PRESENT | SEC_DESC_SELF_RELATIVE,
++		.owner_sid = &unrelated_sid,
++		.group_sid = &unrelated_sid,
++		.dacl = discard_const_p(struct security_acl, dacl),
++	};
++	struct security_token token = {};
++	uint32_t granted = 0;
++	int i;
++
++	/* Not the owner, so that there are no implicit rights */
++	token.sids = talloc_array(frame, struct dom_sid, NUM_TRUSTEES + 1);
++	assert_non_null(token.sids);
++	for (i = 0; i < NUM_TRUSTEES; i++) {
++		if (sids & (1 << i)) {
++			token.sids[token.num_sids] = trustees[i].sid;
++			token.num_sids++;
++		}
++	}
++
++	(void)se_access_check(&sd, &token, SEC_FLAG_MAXIMUM_ALLOWED, &granted);
++	TALLOC_FREE(frame);
++	return granted & ALL_MASK;
++}
++
++/*
++ * Get the rwx permissions that correspond to what an NT access check grants. A
++ * permission is included if at least one of its rights is granted and none is
++ * denied by a deny ACE.
++ *
++ * The rights denied by a deny ACE, as opposed to those not mentioned at all,
++ * are the ones that are still missing with an additional full access ACE for
++ * Everyone at the end.
++ */
++static mode_t nt_perms(const struct security_acl *dacl, uint32_t sids)
++{
++	TALLOC_CTX *frame = talloc_stackframe();
++	struct security_acl *full = NULL;
++	uint32_t granted;
++	uint32_t denied;
++	mode_t perms = 0;
++
++	sids |= (1 << EVERYONE);
++
++	full = talloc_zero(frame, struct security_acl);
++	assert_non_null(full);
++	full->revision = dacl->revision;
++	full->num_aces = dacl->num_aces + 1;
++	full->aces = talloc_zero_array(full,
++				       struct security_ace,
++				       full->num_aces);
++	assert_non_null(full->aces);
++	if (dacl->num_aces != 0) {
++		memcpy(full->aces,
++		       dacl->aces,
++		       dacl->num_aces * sizeof(struct security_ace));
++	}
++	init_sec_ace(&full->aces[dacl->num_aces],
++		     &global_sid_World,
++		     SEC_ACE_TYPE_ACCESS_ALLOWED,
++		     ALL_MASK,
++		     0);
++
++	granted = nt_granted(dacl, sids);
++	denied = ALL_MASK & ~nt_granted(full, sids);
++
++	if ((granted & READ_MASK) && !(denied & READ_MASK)) {
++		perms |= S_IRUSR;
++	}
++	if ((granted & WRITE_MASK) && !(denied & WRITE_MASK)) {
++		perms |= S_IWUSR;
++	}
++	if ((granted & FILE_EXECUTE) && !(denied & FILE_EXECUTE)) {
++		perms |= S_IXUSR;
++	}
++	TALLOC_FREE(frame);
++	return perms;
++}
++
++/*
++ * Get the ACEs that matter for the access ACL or for the default ACL. Generic
++ * rights are mapped, as this is done before an NT access check.
++ */
++static struct security_acl *effective_dacl(TALLOC_CTX *mem_ctx,
++					   const struct security_acl *dacl,
++					   bool default_acl)
++{
++	const uint8_t oi_ci = SEC_ACE_FLAG_OBJECT_INHERIT |
++			      SEC_ACE_FLAG_CONTAINER_INHERIT;
++	struct security_acl *result = NULL;
++	uint32_t i;
++
++	result = talloc_zero(mem_ctx, struct security_acl);
++	assert_non_null(result);
++	result->revision = dacl->revision;
++	result->aces = talloc_zero_array(result,
++					 struct security_ace,
++					 dacl->num_aces);
++	assert_non_null(result->aces);
++
++	for (i = 0; i < dacl->num_aces; i++) {
++		uint8_t flags = dacl->aces[i].flags;
++		bool use;
++
++		if (default_acl) {
++			use = (flags & oi_ci) == oi_ci;
++		} else {
++			use = !(flags & SEC_ACE_FLAG_INHERIT_ONLY);
++		}
++		if (!use) {
++			continue;
++		}
++		result->aces[result->num_aces] = dacl->aces[i];
++		result->aces[result->num_aces]
++			.flags &= SEC_ACE_FLAG_INHERITED_ACE;
++		result->num_aces++;
++	}
++	security_acl_map_generic(result, &file_generic_mapping);
++	return result;
++}
++
++/* Get the ACEs without the allow ACEs for SIDs that aren't in the bitmap. */
++static struct security_acl *own_allow_dacl(TALLOC_CTX *mem_ctx,
++					   const struct security_acl *dacl,
++					   uint32_t sids)
++{
++	struct security_acl *result = effective_dacl(mem_ctx, dacl, false);
++	uint32_t i;
++
++	result->num_aces = 0;
++	for (i = 0; i < dacl->num_aces; i++) {
++		int t = find_trustee(&dacl->aces[i].trustee);
++
++		if (dacl->aces[i].type == SEC_ACE_TYPE_ACCESS_ALLOWED &&
++		    !(sids & (1 << t)))
++		{
++			continue;
++		}
++		result->aces[result->num_aces] = dacl->aces[i];
++		result->num_aces++;
++	}
++	return result;
++}
++
++static bool denies_all(const struct security_ace *ace)
++{
++	const uint32_t rights = READ_MASK | WRITE_MASK | FILE_EXECUTE;
++
++	return ace->type == SEC_ACE_TYPE_ACCESS_DENIED &&
++	       dom_sid_equal(&ace->trustee, &global_sid_World) &&
++	       (ace->access_mask & rights) == rights;
++}
++
++/*
++ * Get the ACEs up to a full deny for Everyone. Later ones don't get entries,
++ * except for the owner and the owning group.
++ */
++static struct security_acl *relevant_dacl(TALLOC_CTX *mem_ctx,
++					  const struct security_acl *dacl)
++{
++	struct security_acl *result = effective_dacl(mem_ctx, dacl, false);
++	uint32_t i;
++
++	for (i = 0; i < result->num_aces; i++) {
++		if (denies_all(&result->aces[i])) {
++			result->num_aces = i + 1;
++			break;
++		}
++	}
++	return result;
++}
++
++/* Check for ACEs of a type that are for a SID in the bitmap. */
++static bool has_ace(const struct security_acl *dacl,
++		    enum security_ace_type type,
++		    uint32_t sids,
++		    bool need_perms)
++{
++	uint32_t i;
++
++	for (i = 0; i < dacl->num_aces; i++) {
++		const struct security_ace *ace = &dacl->aces[i];
++		int t = find_trustee(&ace->trustee);
++
++		if (ace->type != type || !(sids & (1 << t))) {
++			continue;
++		}
++		if (need_perms && !(ace->access_mask &
++				    (READ_MASK | WRITE_MASK | FILE_EXECUTE)))
++		{
++			continue;
++		}
++		return true;
++	}
++	return false;
++}
++
++static void dump_failure(const struct test_state *state,
++			 const struct security_acl *dacl,
++			 const canon_ace *list,
++			 bool default_acl)
++{
++	const canon_ace *ace = NULL;
++	uint32_t i;
++
++	print_error("%s, %s ACL of a %s\n",
++		    state->description,
++		    default_acl ? "default" : "access",
++		    state->fsp.fsp_flags.is_directory ? "directory" : "file");
++	for (i = 0; i <= OWNER; i++) {
++		int g;
++
++		print_error("%s is in", trustees[i].name);
++		for (g = GROUP1; g <= BOTH; g++) {
++			if (member_of[i] & (1 << g)) {
++				print_error(" %s", trustees[g].name);
++			}
++		}
++		print_error("\n");
++	}
++	for (i = 0; i < dacl->num_aces; i++) {
++		const struct security_ace *a = &dacl->aces[i];
++
++		print_error("  %s %-13s 0x%06" PRIx32 " flags 0x%02x\n",
++			    a->type == SEC_ACE_TYPE_ACCESS_ALLOWED ? "allow"
++								   : "deny ",
++			    trustees[find_trustee(&a->trustee)].name,
++			    a->access_mask,
++			    a->flags);
++	}
++	for (ace = list; ace != NULL; ace = ace->next) {
++		print_error("  -> type %d id %d perms %o\n",
++			    (int)ace->type,
++			    (int)ace->unix_ug.id,
++			    (unsigned)ace->perms >> 6);
++	}
++}
++
++#define check(cond, ...)                                              \
++	do {                                                          \
++		state->num_checks++;                                  \
++		if (!(cond)) {                                        \
++			print_error(__VA_ARGS__);                     \
++			dump_failure(state, dacl, list, default_acl); \
++			fail();                                       \
++		}                                                     \
++	} while (0)
++
++/*
++ * Check the permissions of every entry that is there because of an ACE.
++ */
++static void check_entries(struct test_state *state,
++			  const struct security_acl *dacl,
++			  const struct security_acl *effective,
++			  const canon_ace *list,
++			  bool default_acl)
++{
++	TALLOC_CTX *frame = talloc_stackframe();
++	const struct security_acl *relevant = relevant_dacl(frame, effective);
++	const canon_ace *ace = NULL;
++
++	for (ace = list; ace != NULL; ace = ace->next) {
++		const struct security_acl *present = NULL;
++		struct security_acl *own_dacl = NULL;
++		const canon_ace *other = NULL;
++		uint32_t own = 0;
++		uint32_t sids = 0;
++		uint32_t allow_sids = 0;
++		mode_t expected;
++		mode_t perms = ace->perms;
++		bool is_obj;
++		bool is_creator;
++		int t = find_trustee(&ace->trustee);
++
++		check(ace->attr == ALLOW_ACE, "Entry is not an allow entry\n");
++
++		for (other = ace->next; other != NULL; other = other->next) {
++			check(ace->type != other->type ||
++				      ace->unix_ug.id != other->unix_ug.id,
++			      "Duplicate entry\n");
++		}
++
++		is_obj = (ace->type == SMB_ACL_USER_OBJ ||
++			  ace->type == SMB_ACL_GROUP_OBJ);
++		present = is_obj ? effective : relevant;
++		is_creator = (t == CREATOR_OWNER || t == CREATOR_GROUP);
++		if (default_acl && is_obj != is_creator) {
++			/*
++			 * Added to get a valid POSIX ACL, or a copy of a
++			 * CREATOR entry for the current owner or group
++			 */
++			continue;
++		}
++
++		own = 1 << t;
++		if (t == USER1 || t == ALIAS) {
++			own = (1 << USER1) | (1 << ALIAS);
++		}
++		if (!has_ace(present,
++			     SEC_ACE_TYPE_ACCESS_ALLOWED,
++			     own,
++			     false) &&
++		    !has_ace(present, SEC_ACE_TYPE_ACCESS_DENIED, own, true))
++		{
++			/* Added to get a valid POSIX ACL */
++			continue;
++		}
++
++		sids = own;
++		allow_sids = own | (1 << EVERYONE);
++		if (default_acl && (t == OWNER_GROUP || t == CREATOR_GROUP)) {
++			/* A deny for one of them also applies to the other. */
++			sids |= (1 << OWNER_GROUP) | (1 << CREATOR_GROUP);
++		}
++		if (ace->owner_type == UID_ACE) {
++			if (own & (1 << USER1)) {
++				sids |= member_of[USER1];
++			} else if (t <= OWNER) {
++				sids |= member_of[t];
++			}
++			allow_sids |= sids;
++		}
++
++		own_dacl = own_allow_dacl(frame, effective, own);
++		expected = nt_perms(own_dacl, sids);
++		if (expected == 0 &&
++		    has_ace(effective, SEC_ACE_TYPE_ACCESS_DENIED, own, false))
++		{
++			own_dacl = own_allow_dacl(frame,
++						  effective,
++						  allow_sids);
++			expected = nt_perms(own_dacl, sids);
++		}
++
++		if (ace->type == SMB_ACL_USER_OBJ || t == OWNER) {
++			/* The owner always gets some permissions. */
++			mode_t minimal = S_IRUSR;
++
++			if (state->fsp.fsp_flags.is_directory) {
++				minimal = S_IRWXU;
++			}
++			expected &= ~minimal;
++			perms &= ~minimal;
++		}
++
++		check(perms == expected,
++		      "%s has %o, expected %o\n",
++		      trustees[t].name,
++		      (unsigned)perms >> 6,
++		      (unsigned)expected >> 6);
++	}
++	TALLOC_FREE(frame);
++}
++
++/*
++ * Check that this is a valid POSIX ACL and that no trustee got lost.
++ */
++static void check_structure(struct test_state *state,
++			    const struct security_acl *dacl,
++			    const struct security_acl *effective,
++			    const canon_ace *list,
++			    bool default_acl)
++{
++	const canon_ace *ace = NULL;
++	mode_t other_perms = 0;
++	int num_user_obj = 0;
++	int num_group_obj = 0;
++	int num_other = 0;
++	const struct security_acl *relevant = NULL;
++	uint32_t i;
++
++	for (ace = list; ace != NULL; ace = ace->next) {
++		switch (ace->type) {
++		case SMB_ACL_USER_OBJ:
++			num_user_obj++;
++			check(ace->perms & S_IRUSR, "Owner can't read\n");
++			break;
++		case SMB_ACL_GROUP_OBJ:
++			num_group_obj++;
++			break;
++		case SMB_ACL_OTHER:
++			num_other++;
++			other_perms = ace->perms;
++			break;
++		default:
++			break;
++		}
++		check((ace->perms & ~S_IRWXU) == 0, "Invalid permissions\n");
++	}
++	check(num_user_obj == 1, "%d owner entries\n", num_user_obj);
++	check(num_group_obj == 1, "%d group entries\n", num_group_obj);
++	check(num_other == 1, "%d other entries\n", num_other);
++
++	if (!has_ace(effective,
++		     SEC_ACE_TYPE_ACCESS_ALLOWED,
++		     1 << EVERYONE,
++		     true))
++	{
++		check(other_perms == 0, "Everyone has permissions\n");
++	}
++
++	relevant = relevant_dacl(talloc_tos(), effective);
++	for (i = 0; i < relevant->num_aces; i++) {
++		const struct security_ace *nt_ace = &effective->aces[i];
++		const struct trustee *t = NULL;
++		bool inherited = true;
++		uint32_t j;
++
++		t = &trustees[find_trustee(&nt_ace->trustee)];
++		if (t->id.type == ID_TYPE_NOT_SPECIFIED) {
++			continue;
++		}
++		if (nt_ace->type == SEC_ACE_TYPE_ACCESS_DENIED &&
++		    map_nt_perms(nt_ace->access_mask, S_IRUSR) == 0)
++		{
++			continue;
++		}
++
++		for (ace = list; ace != NULL; ace = ace->next) {
++			if (ace->unix_ug.id == t->id.id) {
++				break;
++			}
++		}
++		check(ace != NULL, "No entry for %s\n", t->name);
++
++		/*
++		 * If all ACEs of a trustee are inherited or none of them is,
++		 * the same applies to the entry.
++		 */
++		inherited = state->inherited & (1 << i);
++		for (j = 0; j < effective->num_aces; j++) {
++			int k = find_trustee(&effective->aces[j].trustee);
++
++			if (trustees[k].id.id == t->id.id &&
++			    inherited != !!(state->inherited & (1 << j)))
++			{
++				break;
++			}
++		}
++		if (j != effective->num_aces || default_acl) {
++			continue;
++		}
++		if (t == &trustees[OWNER] || t == &trustees[OWNER_GROUP]) {
++			/* There are additional entries without flags. */
++			continue;
++		}
++		check(inherited ==
++			      !!(ace->ace_flags & SEC_ACE_FLAG_INHERITED_ACE),
++		      "Wrong inherited flag for %s\n",
++		      t->name);
++	}
++}
++
++/*
++ * Set what smbd returns for a POSIX ACL and check that this doesn't change the
++ * permissions.
++ */
++static void check_round_trip(struct test_state *state,
++			     const struct security_acl *dacl,
++			     canon_ace *list)
++{
++	TALLOC_CTX *frame = talloc_stackframe();
++	const bool default_acl = false;
++	struct security_descriptor sd = {
++		.revision = SECURITY_DESCRIPTOR_REVISION_1,
++		.type = SEC_DESC_DACL_PRESENT | SEC_DESC_SELF_RELATIVE,
++	};
++	struct security_acl *returned = NULL;
++	canon_ace *new_list = NULL;
++	canon_ace *new_dir_list = NULL;
++	canon_ace *ace = NULL;
++	size_t num_aces = 0;
++	bool ok;
++
++	for (ace = list; ace != NULL; ace = ace->next) {
++		num_aces++;
++	}
++
++	returned = talloc_zero(frame, struct security_acl);
++	assert_non_null(returned);
++	returned->revision = SECURITY_ACL_REVISION_NT4;
++	returned->aces = talloc_zero_array(returned,
++					   struct security_ace,
++					   num_aces);
++	assert_non_null(returned->aces);
++
++	for (ace = list; ace != NULL; ace = ace->next) {
++		enum security_ace_type type;
++		uint32_t mask;
++
++		mask = map_canon_ace_perms(GLOBAL_SECTION_SNUM,
++					   &type,
++					   ace->perms,
++					   state->fsp.fsp_flags.is_directory);
++		init_sec_ace(&returned->aces[returned->num_aces],
++			     &ace->trustee,
++			     type,
++			     mask,
++			     0);
++		returned->num_aces++;
++	}
++	sd.dacl = returned;
++
++	ok = unpack_canon_ace(&state->fsp,
++			      &state->fname.st,
++			      &trustees[OWNER].sid,
++			      &trustees[OWNER_GROUP].sid,
++			      &new_list,
++			      &new_dir_list,
++			      SECINFO_DACL,
++			      &sd);
++	assert_true(ok);
++	assert_null(new_dir_list);
++
++	for (ace = list; ace != NULL; ace = ace->next) {
++		const canon_ace *new_ace = NULL;
++		int t = find_trustee(&ace->trustee);
++
++		if (t == OWNER || t == BOTH) {
++			/*
++			 * These can have two entries with different
++			 * permissions, but only one SID.
++			 */
++			continue;
++		}
++		for (new_ace = new_list; new_ace != NULL;
++		     new_ace = new_ace->next)
++		{
++			if (new_ace->type == ace->type &&
++			    new_ace->unix_ug.id == ace->unix_ug.id)
++			{
++				break;
++			}
++		}
++		check(new_ace != NULL && new_ace->perms == ace->perms,
++		      "%s had %o and has %o after a round trip\n",
++		      trustees[t].name,
++		      (unsigned)ace->perms >> 6,
++		      new_ace == NULL ? 0 : (unsigned)new_ace->perms >> 6);
++	}
++	free_canon_ace_list(new_list);
++	TALLOC_FREE(frame);
++}
++
++/*
++ * Evaluate the POSIX ACL for users that aren't the owner and compare that with
++ * an NT access check.
++ */
++static void check_users(struct test_state *state,
++			const struct security_acl *dacl,
++			const struct security_acl *effective,
++			const canon_ace *list,
++			bool default_acl)
++{
++	int u;
++
++	for (u = 0; u < NUM_USERS; u++) {
++		const canon_ace *ace = NULL;
++		const canon_ace *user_entry = NULL;
++		uint32_t own = (1 << u);
++		uint32_t matched = 0;
++		uint32_t sids = 0;
++		int num_groups = 0;
++		bool added_group_obj = false;
++		mode_t group_perms = 0;
++		mode_t other_perms = 0;
++		mode_t posix;
++		mode_t nt;
++
++		if (u == USER1) {
++			own |= (1 << ALIAS);
++		}
++
++		for (ace = list; ace != NULL; ace = ace->next) {
++			int g;
++
++			switch (ace->type) {
++			case SMB_ACL_USER:
++				if (ace->unix_ug.id == trustees[u].id.id) {
++					user_entry = ace;
++				}
++				break;
++			case SMB_ACL_GROUP_OBJ:
++			case SMB_ACL_GROUP:
++				for (g = GROUP1; g <= BOTH; g++) {
++					if (trustees[g].id.id !=
++						    ace->unix_ug.id ||
++					    !(member_of[u] & (1 << g)))
++					{
++						continue;
++					}
++					if (!(matched & (1 << g))) {
++						num_groups++;
++					}
++					matched |= (1 << g);
++					group_perms |= ace->perms;
++				}
++				break;
++			case SMB_ACL_OTHER:
++				other_perms = ace->perms;
++				break;
++			default:
++				break;
++			}
++		}
++
++		if (user_entry != NULL) {
++			posix = user_entry->perms;
++			matched = own;
++		} else if (num_groups != 0) {
++			posix = group_perms;
++		} else {
++			posix = other_perms;
++		}
++
++		sids = own | member_of[u];
++		if (default_acl && user_entry == NULL &&
++		    (member_of[u] & (1 << OWNER_GROUP)))
++		{
++			const uint32_t creator = (1 << CREATOR_GROUP);
++			const uint32_t group = (1 << OWNER_GROUP);
++
++			/* Assume that a new file gets the same group. */
++			sids |= creator;
++			matched |= creator;
++
++			/*
++			 * Without an ACE for CREATOR GROUP its entry has the
++			 * permissions of Everyone, even if there are ACEs for
++			 * the owner group.
++			 */
++			added_group_obj = !has_ace(effective,
++						   SEC_ACE_TYPE_ACCESS_ALLOWED,
++						   creator,
++						   false) &&
++					  !has_ace(effective,
++						   SEC_ACE_TYPE_ACCESS_DENIED,
++						   creator,
++						   true) &&
++					  has_ace(effective,
++						  SEC_ACE_TYPE_ACCESS_DENIED,
++						  group,
++						  true);
++		}
++		nt = nt_perms(effective, sids);
++
++		/*
++		 * POSIX grants what any of the groups is granted, so a deny
++		 * for one of several groups can get lost.
++		 */
++		if (user_entry != NULL || (num_groups < 2 && !added_group_obj))
++		{
++			check((posix & ~nt) == 0,
++			      "%s gets %o, but NT only grants %o\n",
++			      trustees[u].name,
++			      (unsigned)posix >> 6,
++			      (unsigned)nt >> 6);
++		}
++
++		/*
++		 * Entries of trustees with allow ACEs of their own don't
++		 * include the permissions of Everyone and other groups.
++		 */
++		if (!has_ace(effective,
++			     SEC_ACE_TYPE_ACCESS_ALLOWED,
++			     matched,
++			     false))
++		{
++			check((nt & ~posix) == 0,
++			      "%s only gets %o, but NT grants %o\n",
++			      trustees[u].name,
++			      (unsigned)posix >> 6,
++			      (unsigned)nt >> 6);
++		}
++	}
++}
++
++static void check_mapping(struct test_state *state,
++			  const struct test_ace *aces,
++			  size_t num_aces,
++			  bool is_directory)
++{
++	TALLOC_CTX *frame = talloc_stackframe();
++	uint32_t j;
++	struct security_descriptor sd = {
++		.revision = SECURITY_DESCRIPTOR_REVISION_1,
++		.type = SEC_DESC_DACL_PRESENT | SEC_DESC_SELF_RELATIVE,
++	};
++	struct security_acl *dacl = NULL;
++	canon_ace *lists[2] = {};
++	int i;
++	bool ok;
++
++	state->fsp.fsp_flags.is_directory = is_directory;
++
++	/* unpack_canon_ace() modifies the flags, so check a copy. */
++	dacl = make_dacl(frame, aces, num_aces);
++	sd.dacl = make_dacl(frame, aces, num_aces);
++
++	ok = unpack_canon_ace(&state->fsp,
++			      &state->fname.st,
++			      &trustees[OWNER].sid,
++			      &trustees[OWNER_GROUP].sid,
++			      &lists[0],
++			      &lists[1],
++			      SECINFO_DACL,
++			      &sd);
++	assert_true(ok);
++
++	for (i = 0; i < 2; i++) {
++		struct security_acl *effective = NULL;
++
++		if (lists[i] == NULL) {
++			continue;
++		}
++
++		effective = effective_dacl(frame, dacl, i == 1);
++		state->inherited = 0;
++		for (j = 0; j < effective->num_aces; j++) {
++			if (effective->aces[j].flags &
++			    SEC_ACE_FLAG_INHERITED_ACE)
++			{
++				state->inherited |= (1 << j);
++			}
++			effective->aces[j].flags = 0;
++		}
++		check_structure(state, dacl, effective, lists[i], i == 1);
++		check_entries(state, dacl, effective, lists[i], i == 1);
++		check_users(state, dacl, effective, lists[i], i == 1);
++	}
++
++	if (lists[0] != NULL) {
++		check_round_trip(state, dacl, lists[0]);
++	}
++	for (i = 0; i < 2; i++) {
++		free_canon_ace_list(lists[i]);
++	}
++	TALLOC_FREE(frame);
++}
++
++/*
++ * Check all ACLs with num_aces ACEs for a user, its group and Everyone that
++ * can be built with these masks.
++ */
++static void all_acls(struct test_state *state,
++		     size_t num_aces,
++		     const uint32_t *masks,
++		     size_t num_masks)
++{
++	static const int sids[] = {USER1, GROUP1, EVERYONE};
++	const size_t num_choices = ARRAY_SIZE(sids) * num_masks * 2;
++	size_t total = 1;
++	size_t n;
++	size_t i;
++
++	state->description = "all ACLs";
++	ZERO_ARRAY(member_of);
++	member_of[USER1] = (1 << GROUP1);
++	member_of[USER2] = (1 << GROUP1);
++
++	for (i = 0; i < num_aces; i++) {
++		total *= num_choices;
++	}
++
++	for (n = 0; n < total; n++) {
++		struct test_ace aces[MAX_ACES] = {};
++		size_t v = n;
++
++		for (i = 0; i < num_aces; i++) {
++			size_t c = v % num_choices;
++
++			v /= num_choices;
++			if (c % 2) {
++				aces[i].type = SEC_ACE_TYPE_ACCESS_DENIED;
++			} else {
++				aces[i].type = SEC_ACE_TYPE_ACCESS_ALLOWED;
++			}
++			c /= 2;
++			aces[i].trustee = sids[c % ARRAY_SIZE(sids)];
++			c /= ARRAY_SIZE(sids);
++			aces[i].mask = masks[c];
++		}
++		check_mapping(state, aces, num_aces, false);
++	}
++}
++
++static void test_all_3_aces(void **pstate)
++{
++	static const uint32_t masks[] = {
++		0,
++		SEC_STD_WRITE_DAC,
++		FILE_GENERIC_READ,
++		FILE_GENERIC_WRITE,
++		FILE_GENERIC_READ | FILE_GENERIC_WRITE,
++		FILE_APPEND_DATA,
++		FILE_WRITE_DATA,
++	};
++
++	all_acls(*pstate, 1, masks, ARRAY_SIZE(masks));
++	all_acls(*pstate, 2, masks, ARRAY_SIZE(masks));
++	all_acls(*pstate, 3, masks, ARRAY_SIZE(masks));
++}
++
++static void test_all_4_aces(void **pstate)
++{
++	static const uint32_t masks[] = {
++		SEC_STD_WRITE_DAC,
++		FILE_READ_DATA,
++		FILE_APPEND_DATA,
++		FILE_WRITE_DATA,
++	};
++
++	all_acls(*pstate, 4, masks, ARRAY_SIZE(masks));
++}
++
++/*
++ * The first ACE that mentions an access right decides about it. For a POSIX
++ * permission it matters if one of its rights is granted and if one is denied,
++ * so two rights are sufficient to cover all cases. They are evaluated twice,
++ * with the allow ACEs of the trustee and with all allow ACEs. This gives up to
++ * four ACEs that make a difference. Another one is a deny ACE that only makes
++ * the second evaluation happen.
++ */
++static void test_all_5_aces(void **pstate)
++{
++	static const uint32_t masks[] = {
++		FILE_APPEND_DATA,
++		FILE_WRITE_DATA,
++	};
++
++	all_acls(*pstate, 5, masks, ARRAY_SIZE(masks));
++}
++
++/* Reproducible on all platforms, unlike random() */
++static uint32_t next_random(uint32_t *seed, uint32_t limit)
++{
++	*seed = *seed * 1664525 + 1013904223;
++	return (*seed >> 8) % limit;
++}
++
++static void random_acls(struct test_state *state, bool is_directory)
++{
++	static const uint32_t masks[] = {
++		0,
++		SEC_STD_WRITE_DAC,
++		SEC_STD_DELETE,
++		FILE_GENERIC_READ,
++		FILE_GENERIC_WRITE,
++		FILE_GENERIC_READ | FILE_GENERIC_EXECUTE,
++		FILE_GENERIC_ALL,
++		SEC_GENERIC_ALL,
++		SEC_GENERIC_READ | SEC_GENERIC_EXECUTE,
++		SEC_GENERIC_WRITE,
++		/* "Modify" */
++		0x1301bf,
++	};
++	static const uint8_t dir_flags[] = {
++		0,
++		SEC_ACE_FLAG_CONTAINER_INHERIT,
++		SEC_ACE_FLAG_CONTAINER_INHERIT | SEC_ACE_FLAG_INHERIT_ONLY,
++		SEC_ACE_FLAG_OBJECT_INHERIT | SEC_ACE_FLAG_CONTAINER_INHERIT,
++		SEC_ACE_FLAG_OBJECT_INHERIT | SEC_ACE_FLAG_CONTAINER_INHERIT |
++			SEC_ACE_FLAG_INHERITED_ACE,
++		SEC_ACE_FLAG_OBJECT_INHERIT | SEC_ACE_FLAG_CONTAINER_INHERIT |
++			SEC_ACE_FLAG_INHERIT_ONLY,
++	};
++	const int num_acls = 300000;
++	uint32_t seed = 1;
++	int n;
++
++	state->description = "random ACL";
++
++	for (n = 0; n < num_acls; n++) {
++		struct test_ace aces[MAX_ACES] = {};
++		/* Start with short ACLs, they are easier to analyze. */
++		size_t max_aces = 1 + (size_t)n * MAX_ACES / num_acls;
++		size_t num_aces = 1 + next_random(&seed, max_aces);
++		size_t i;
++		int pool[4];
++		uint32_t pool_size;
++		int g;
++
++		/* Few trustees, so that there are several ACEs for them */
++		pool_size = 1 + next_random(&seed, ARRAY_SIZE(pool));
++		for (i = 0; i < pool_size; i++) {
++			int num = is_directory ? NUM_TRUSTEES : CREATOR_OWNER;
++
++			pool[i] = next_random(&seed, num);
++		}
++
++		for (i = 0; i <= OWNER; i++) {
++			member_of[i] = 0;
++			for (g = GROUP1; g <= BOTH; g++) {
++				if (next_random(&seed, 3) == 0) {
++					member_of[i] |= (1 << g);
++				}
++			}
++		}
++
++		for (i = 0; i < num_aces; i++) {
++			uint32_t m = next_random(&seed, ARRAY_SIZE(masks) + 4);
++
++			aces[i].trustee = pool[next_random(&seed, pool_size)];
++			aces[i].type = next_random(&seed, 2)
++					       ? SEC_ACE_TYPE_ACCESS_DENIED
++					       : SEC_ACE_TYPE_ACCESS_ALLOWED;
++			if (m < ARRAY_SIZE(masks)) {
++				aces[i].mask = masks[m];
++			} else {
++				aces[i].mask = next_random(&seed, 0x200);
++			}
++			if (is_directory) {
++				const uint32_t n_flags = ARRAY_SIZE(dir_flags);
++				uint32_t f = next_random(&seed, n_flags);
++
++				aces[i].flags = dir_flags[f];
++			} else if (next_random(&seed, 2)) {
++				aces[i].flags = SEC_ACE_FLAG_INHERITED_ACE;
++			}
++		}
++		check_mapping(state, aces, num_aces, is_directory);
++	}
++}
++
++static void test_random_file_acls(void **pstate)
++{
++	random_acls(*pstate, false);
++}
++
++static void test_random_directory_acls(void **pstate)
++{
++	random_acls(*pstate, true);
++}
++
++#define R FILE_GENERIC_READ
++#define W FILE_GENERIC_WRITE
++#define X FILE_EXECUTE
++#define RW (R | W)
++#define ALL FILE_GENERIC_ALL
++#define DAC SEC_STD_WRITE_DAC
++
++#define ALLOW(t, m) {t, SEC_ACE_TYPE_ACCESS_ALLOWED, m, 0}
++#define DENY(t, m) {t, SEC_ACE_TYPE_ACCESS_DENIED, m, 0}
++#define ALLOW_FL(t, m, f) {t, SEC_ACE_TYPE_ACCESS_ALLOWED, m, f}
++#define DENY_FL(t, m, f) {t, SEC_ACE_TYPE_ACCESS_DENIED, m, f}
++
++/* There has to be no entry */
++#define NO_ENTRY -1
++
++/*
++ * ACLs with the expected result, to have examples that don't depend on the
++ * comparison with an NT access check.
++ */
++struct test_case {
++	const char *name;
++	struct test_ace aces[MAX_ACES];
++	struct {
++		int trustee;
++		int perms;
++	} expected[4];
++};
++
++/* If there are two entries for an id, get the one with a qualifier. */
++static canon_ace *find_entry(canon_ace *list, int t, enum ace_owner owner_type)
++{
++	canon_ace *ace = NULL;
++	canon_ace *obj = NULL;
++
++	for (ace = list; ace != NULL; ace = ace->next) {
++		if (ace->owner_type != owner_type) {
++			continue;
++		}
++		if (t == CREATOR_OWNER || t == CREATOR_GROUP) {
++			if (ace->type == SMB_ACL_USER_OBJ ||
++			    ace->type == SMB_ACL_GROUP_OBJ)
++			{
++				return ace;
++			}
++			continue;
++		}
++		if (t == EVERYONE) {
++			return ace;
++		}
++		if (ace->unix_ug.id != trustees[t].id.id) {
++			continue;
++		}
++		if (ace->type == SMB_ACL_USER || ace->type == SMB_ACL_GROUP) {
++			return ace;
++		}
++		obj = ace;
++	}
++	return obj;
++}
++
++/* USER1 is in GROUP1, USER2 is in GROUP1 and GROUP2, USER3 is in no group. */
++static void set_groups(void)
++{
++	ZERO_ARRAY(member_of);
++	member_of[USER1] = (1 << GROUP1);
++	member_of[USER2] = (1 << GROUP1) | (1 << GROUP2);
++}
++
++static size_t count_aces(const struct test_case *c)
++{
++	size_t num_aces = MAX_ACES;
++
++	while (num_aces > 0) {
++		const struct test_ace *ace = &c->aces[num_aces - 1];
++
++		if (ace->trustee != 0 || ace->type != 0 || ace->mask != 0) {
++			break;
++		}
++		num_aces--;
++	}
++	return num_aces;
++}
++
++/* The lists are allocated on talloc_tos(). */
++static void map_aces(struct test_state *state,
++		     const struct test_case *c,
++		     bool is_directory,
++		     canon_ace *lists[2])
++{
++	struct security_descriptor sd = {
++		.revision = SECURITY_DESCRIPTOR_REVISION_1,
++		.type = SEC_DESC_DACL_PRESENT | SEC_DESC_SELF_RELATIVE,
++	};
++	bool ok;
++
++	set_groups();
++	state->fsp.fsp_flags.is_directory = is_directory;
++	sd.dacl = make_dacl(talloc_tos(), c->aces, count_aces(c));
++	ok = unpack_canon_ace(&state->fsp,
++			      &state->fname.st,
++			      &trustees[OWNER].sid,
++			      &trustees[OWNER_GROUP].sid,
++			      &lists[0],
++			      &lists[1],
++			      SECINFO_DACL,
++			      &sd);
++	assert_true(ok);
++}
++
++static void map_case(struct test_state *state,
++		     const struct test_case *c,
++		     bool is_directory,
++		     canon_ace *lists[2])
++{
++	set_groups();
++	state->description = c->name;
++	check_mapping(state, c->aces, count_aces(c), is_directory);
++	map_aces(state, c, is_directory, lists);
++}
++
++static void check_perms(struct test_state *state,
++			const struct test_case *c,
++			canon_ace *list)
++{
++	size_t i;
++
++	for (i = 0; i < ARRAY_SIZE(c->expected); i++) {
++		static const enum ace_owner owner_types[] = {
++			UID_ACE,
++			GID_ACE,
++			WORLD_ACE,
++		};
++		int t = c->expected[i].trustee;
++		int expected = c->expected[i].perms;
++		bool found = false;
++		size_t j;
++
++		if (t == 0 && expected == 0 && i > 0) {
++			break;
++		}
++
++		for (j = 0; j < ARRAY_SIZE(owner_types); j++) {
++			enum ace_owner type = owner_types[j];
++			canon_ace *ace = NULL;
++			int perms;
++
++			if ((t == EVERYONE) != (type == WORLD_ACE)) {
++				continue;
++			}
++			if ((t <= ALIAS || t == CREATOR_OWNER) &&
++			    type != UID_ACE)
++			{
++				continue;
++			}
++			if (((t >= GROUP1 && t < BOTH) ||
++			     t == CREATOR_GROUP) &&
++			    type != GID_ACE)
++			{
++				continue;
++			}
++
++			ace = find_entry(list, t, type);
++			if (ace == NULL) {
++				continue;
++			}
++			found = true;
++			perms = ace->perms >> 6;
++			state->num_checks++;
++			if (perms != expected) {
++				print_error("%s: %s has %d, expected %d\n",
++					    c->name,
++					    trustees[t].name,
++					    perms,
++					    expected);
++				fail();
++			}
++		}
++		if (found != (expected != NO_ENTRY)) {
++			print_error("%s: %s has %s entry\n",
++				    c->name,
++				    trustees[t].name,
++				    found ? "an" : "no");
++			fail();
++		}
++	}
++}
++
++static void check_cases(struct test_state *state,
++			const struct test_case *cases,
++			size_t num_cases)
++{
++	size_t i;
++
++	for (i = 0; i < num_cases; i++) {
++		TALLOC_CTX *frame = talloc_stackframe();
++		canon_ace *lists[2] = {};
++
++		map_case(state, &cases[i], false, lists);
++		assert_null(lists[1]);
++		check_perms(state, &cases[i], lists[0]);
++		TALLOC_FREE(frame);
++	}
++}
++
++/*
++ * All combinations of an allow and a deny ACE with a single access right
++ */
++static void test_access_rights(void **pstate)
++{
++	struct test_state *state = *pstate;
++	static const struct {
++		uint32_t right;
++		int perms;
++	} rights[] = {
++		{FILE_READ_DATA, 4},
++		{FILE_READ_EA, 4},
++		{FILE_WRITE_DATA, 2},
++		{FILE_APPEND_DATA, 2},
++		{FILE_WRITE_EA, 2},
++		{FILE_EXECUTE, 1},
++		{FILE_DELETE_CHILD, 0},
++		{FILE_READ_ATTRIBUTES, 0},
++		{FILE_WRITE_ATTRIBUTES, 0},
++		{SEC_STD_DELETE, 0},
++		{SEC_STD_READ_CONTROL, 0},
++		{SEC_STD_WRITE_DAC, 0},
++		{SEC_STD_WRITE_OWNER, 0},
++		{SEC_STD_SYNCHRONIZE, 0},
++	};
++	size_t i;
++	size_t j;
++
++	for (i = 0; i < ARRAY_SIZE(rights); i++) {
++		for (j = 0; j < ARRAY_SIZE(rights); j++) {
++			uint32_t allow = rights[i].right;
++			uint32_t deny = rights[j].right;
++			int perms = rights[i].perms;
++			struct test_case allow_first = {
++				.name = "allow and deny one right",
++				.aces = {ALLOW(USER1, allow),
++					 DENY(USER1, deny)},
++			};
++			struct test_case deny_first = {
++				.name = "deny and allow one right",
++				.aces = {DENY(USER1, deny),
++					 ALLOW(USER1, allow)},
++			};
++
++			allow_first.expected[0].perms = perms;
++			deny_first.expected[0].perms = perms;
++			if (perms == rights[j].perms) {
++				deny_first.expected[0].perms = 0;
++				if (i != j) {
++					allow_first.expected[0].perms = 0;
++				}
++			}
++			check_cases(state, &allow_first, 1);
++			check_cases(state, &deny_first, 1);
++		}
++	}
++}
++
++static void test_user_aces(void **pstate)
++{
++	static const struct test_case cases[] = {
++		{"allow", {ALLOW(USER1, RW)}, {{USER1, 6}, {EVERYONE, 0}}},
++		{"two allows",
++		 {ALLOW(USER1, R), ALLOW(USER1, X)},
++		 {{USER1, 5}, {EVERYONE, 0}}},
++		{"deny, allow",
++		 {DENY(USER1, W), ALLOW(USER1, RW)},
++		 {{USER1, 4}, {EVERYONE, 0}}},
++		{"allow, deny",
++		 {ALLOW(USER1, RW), DENY(USER1, W)},
++		 {{USER1, 6}, {EVERYONE, 0}}},
++		{"allow, deny, allow",
++		 {ALLOW(USER1, R), DENY(USER1, W), ALLOW(USER1, W)},
++		 {{USER1, 4}}},
++		{"deny, allow, deny",
++		 {DENY(USER1, X), ALLOW(USER1, RW | X), DENY(USER1, R)},
++		 {{USER1, 6}}},
++		{"deny all, allow",
++		 {DENY(USER1, ALL), ALLOW(USER1, ALL)},
++		 {{USER1, 0}}},
++		{"allow, deny all",
++		 {ALLOW(USER1, R), DENY(USER1, ALL)},
++		 {{USER1, 4}}},
++		{"allow part of w, deny w",
++		 {ALLOW(USER1, FILE_WRITE_DATA), DENY(USER1, W)},
++		 {{USER1, 0}}},
++		{"deny, allow Everyone",
++		 {DENY(USER1, W), ALLOW(EVERYONE, RW)},
++		 {{USER1, 4}, {EVERYONE, 6}}},
++		{"allow Everyone, deny",
++		 {ALLOW(EVERYONE, R), DENY(USER1, RW)},
++		 {{USER1, 4}, {EVERYONE, 4}}},
++		{"allow, allow Everyone",
++		 {ALLOW(USER1, R), ALLOW(EVERYONE, RW)},
++		 {{USER1, 4}, {EVERYONE, 6}}},
++		{"deny and allow the same, allow Everyone",
++		 {DENY(USER1, W), ALLOW(USER1, W), ALLOW(EVERYONE, R)},
++		 {{USER1, 4}, {EVERYONE, 4}}},
++		{"other users are independent",
++		 {DENY(USER3, W), ALLOW(USER1, RW), ALLOW(USER3, R)},
++		 {{USER1, 6}, {USER3, 4}}},
++	};
++
++	check_cases(*pstate, cases, ARRAY_SIZE(cases));
++}
++
++static void test_group_aces(void **pstate)
++{
++	static const struct test_case cases[] = {
++		{"deny group, allow member",
++		 {DENY(GROUP1, W), ALLOW(USER1, RW)},
++		 {{USER1, 4}, {GROUP1, 0}}},
++		{"deny group, allow non-member",
++		 {DENY(GROUP1, W), ALLOW(USER3, RW)},
++		 {{USER3, 6}, {GROUP1, 0}}},
++		{"allow member, deny group",
++		 {ALLOW(USER1, RW), DENY(GROUP1, W)},
++		 {{USER1, 6}, {GROUP1, 0}}},
++		{"deny group, allow group, allow member",
++		 {DENY(GROUP1, W), ALLOW(GROUP1, R), ALLOW(USER1, RW)},
++		 {{USER1, 4}, {GROUP1, 4}}},
++		{"deny member, allow group",
++		 {DENY(USER1, W), ALLOW(GROUP1, RW)},
++		 {{USER1, 4}, {GROUP1, 6}}},
++		{"deny non-member, allow group",
++		 {DENY(USER3, W), ALLOW(GROUP1, RW)},
++		 {{USER3, 0}, {GROUP1, 6}}},
++		{"allow group, deny member",
++		 {ALLOW(GROUP1, RW), DENY(USER1, W)},
++		 {{USER1, 6}, {GROUP1, 6}}},
++		{"allow member, allow group",
++		 {ALLOW(USER1, R), ALLOW(GROUP1, RW)},
++		 {{USER1, 4}, {GROUP1, 6}}},
++		{"deny group, allow Everyone",
++		 {DENY(GROUP1, W), ALLOW(EVERYONE, RW)},
++		 {{USER1, NO_ENTRY}, {GROUP1, 4}, {EVERYONE, 6}}},
++		{"deny group and member, allow Everyone",
++		 {DENY(GROUP1, W), DENY(USER1, X), ALLOW(EVERYONE, RW | X)},
++		 {{USER1, 4}, {GROUP1, 5}, {EVERYONE, 7}}},
++	};
++
++	check_cases(*pstate, cases, ARRAY_SIZE(cases));
++}
++
++static void test_everyone_aces(void **pstate)
++{
++	static const struct test_case cases[] = {
++		{"allow",
++		 {ALLOW(EVERYONE, RW)},
++		 {{EVERYONE, 6}, {OWNER_GROUP, 6}}},
++		{"deny",
++		 {DENY(EVERYONE, RW)},
++		 {{EVERYONE, 0}, {OWNER_GROUP, 0}}},
++		{"allow, deny",
++		 {ALLOW(EVERYONE, R), DENY(EVERYONE, RW)},
++		 {{EVERYONE, 4}}},
++		{"deny, allow",
++		 {DENY(EVERYONE, RW), ALLOW(EVERYONE, R | X)},
++		 {{EVERYONE, 1}}},
++		{"deny, allow, allow user",
++		 {DENY(EVERYONE, W), ALLOW(EVERYONE, R), ALLOW(USER1, RW)},
++		 {{USER1, 4}, {EVERYONE, 4}}},
++		{"deny, allow group and user",
++		 {DENY(EVERYONE, W), ALLOW(GROUP1, RW), ALLOW(USER3, RW)},
++		 {{USER3, 4}, {GROUP1, 4}, {EVERYONE, 0}}},
++		{"allow user, deny",
++		 {ALLOW(USER1, RW), DENY(EVERYONE, W), ALLOW(EVERYONE, RW)},
++		 {{USER1, 6}, {EVERYONE, 4}}},
++		{"deny all, allow user",
++		 {DENY(EVERYONE, ALL), ALLOW(USER1, ALL)},
++		 {{USER1, NO_ENTRY}, {EVERYONE, 0}}},
++		{"allow group, deny all, allow user",
++		 {ALLOW(GROUP1, R), DENY(EVERYONE, ALL), ALLOW(USER1, RW)},
++		 {{USER1, NO_ENTRY}, {GROUP1, 4}, {EVERYONE, 0}}},
++		{"deny all, allow owner and owner group",
++		 {DENY(EVERYONE, ALL),
++		  ALLOW(OWNER, RW),
++		  ALLOW(OWNER_GROUP, R)},
++		 {{OWNER, 4}, {OWNER_GROUP, 0}, {EVERYONE, 0}}},
++		{"allow user, deny all",
++		 {ALLOW(USER1, R), DENY(EVERYONE, ALL)},
++		 {{USER1, 4}, {EVERYONE, 0}}},
++		{"deny user, deny all",
++		 {DENY(USER1, W), DENY(EVERYONE, ALL)},
++		 {{USER1, 0}, {EVERYONE, 0}}},
++		{"deny user, deny all, allow user",
++		 {DENY(USER1, W), DENY(EVERYONE, ALL), ALLOW(USER1, ALL)},
++		 {{USER1, 0}, {EVERYONE, 0}}},
++	};
++
++	check_cases(*pstate, cases, ARRAY_SIZE(cases));
++}
++
++/* USER2 is in both groups, USER1 only in GROUP1. */
++static void test_several_groups(void **pstate)
++{
++	static const struct test_case cases[] = {
++		{"deny one group, allow the other one",
++		 {DENY(GROUP1, W), ALLOW(GROUP2, RW)},
++		 {{GROUP1, 0}, {GROUP2, 6}, {USER2, NO_ENTRY}}},
++		{"deny one group, allow the other one and a user",
++		 {DENY(GROUP1, W), ALLOW(GROUP2, RW), ALLOW(USER2, RW)},
++		 {{USER2, 4}, {GROUP1, 0}, {GROUP2, 6}}},
++		{"deny user, allow both groups",
++		 {DENY(USER2, X), ALLOW(GROUP1, R | X), ALLOW(GROUP2, W)},
++		 {{USER2, 6}, {GROUP1, 5}, {GROUP2, 2}}},
++		{"deny user and one group, allow the other one",
++		 {DENY(USER2, X), DENY(GROUP1, W), ALLOW(GROUP2, RW | X)},
++		 {{USER2, 4}, {GROUP1, 0}, {GROUP2, 7}}},
++		{"deny both groups, allow users",
++		 {DENY(GROUP1, W),
++		  DENY(GROUP2, X),
++		  ALLOW(USER1, RW | X),
++		  ALLOW(USER2, RW | X)},
++		 {{USER1, 5}, {USER2, 4}, {GROUP1, 0}, {GROUP2, 0}}},
++	};
++
++	check_cases(*pstate, cases, ARRAY_SIZE(cases));
++}
++
++/* ACEs that only contain access rights without a POSIX equivalent */
++static void test_no_posix_permissions(void **pstate)
++{
++	static const struct test_case cases[] = {
++		{"deny",
++		 {DENY(USER1, DAC), ALLOW(EVERYONE, R)},
++		 {{USER1, NO_ENTRY}, {EVERYONE, 4}}},
++		{"allow, deny",
++		 {ALLOW(USER1, RW), DENY(USER1, DAC)},
++		 {{USER1, 6}}},
++		{"deny group",
++		 {ALLOW(USER1, RW), DENY(GROUP1, DAC)},
++		 {{USER1, 6}, {GROUP1, NO_ENTRY}}},
++		{"deny Everyone",
++		 {ALLOW(USER1, RW), DENY(EVERYONE, DAC)},
++		 {{USER1, 6}, {EVERYONE, 0}}},
++		/* This is how smbd returns an entry without permissions. */
++		{"empty allow",
++		 {ALLOW(USER1, 0), ALLOW(EVERYONE, R)},
++		 {{USER1, 0}, {EVERYONE, 4}}},
++		{"empty allow, allow group",
++		 {ALLOW(USER1, 0), ALLOW(GROUP1, R)},
++		 {{USER1, 0}, {GROUP1, 4}}},
++		{"allow",
++		 {ALLOW(USER1, DAC), ALLOW(EVERYONE, R)},
++		 {{USER1, 0}, {EVERYONE, 4}}},
++		{"deny and allow, allow Everyone",
++		 {DENY(USER1, DAC), ALLOW(USER1, DAC), ALLOW(EVERYONE, R)},
++		 {{USER1, 4}, {EVERYONE, 4}}},
++		{"allow and deny, allow group",
++		 {ALLOW(USER1, DAC), DENY(USER1, DAC), ALLOW(GROUP1, RW)},
++		 {{USER1, 6}, {GROUP1, 6}}},
++		{"deny and allow, deny and allow group",
++		 {DENY(USER1, DAC),
++		  ALLOW(USER1, DAC),
++		  DENY(GROUP1, W),
++		  ALLOW(EVERYONE, RW)},
++		 {{USER1, 4}, {GROUP1, 4}, {EVERYONE, 6}}},
++	};
++
++	check_cases(*pstate, cases, ARRAY_SIZE(cases));
++}
++
++static void test_generic_rights(void **pstate)
++{
++	static const struct test_case cases[] = {
++		{"allow read", {ALLOW(USER1, SEC_GENERIC_READ)}, {{USER1, 4}}},
++		{"allow write",
++		 {ALLOW(USER1, SEC_GENERIC_WRITE)},
++		 {{USER1, 2}}},
++		{"allow execute",
++		 {ALLOW(USER1, SEC_GENERIC_EXECUTE)},
++		 {{USER1, 1}}},
++		{"allow generic all, deny write",
++		 {ALLOW(USER1, SEC_GENERIC_ALL), DENY(USER1, W)},
++		 {{USER1, 7}}},
++		{"allow generic all, deny Everyone write",
++		 {ALLOW(USER1, SEC_GENERIC_ALL),
++		  DENY(EVERYONE, W),
++		  ALLOW(EVERYONE, R)},
++		 {{USER1, 7}, {EVERYONE, 4}}},
++		{"allow read, deny generic all",
++		 {ALLOW(USER1, R), DENY(USER1, SEC_GENERIC_ALL)},
++		 {{USER1, 4}}},
++		{"allow write, deny generic write",
++		 {ALLOW(USER1, W), DENY(USER1, SEC_GENERIC_WRITE)},
++		 {{USER1, 2}}},
++		{"deny generic write, allow all",
++		 {DENY(USER1, SEC_GENERIC_WRITE), ALLOW(USER1, ALL)},
++		 {{USER1, 5}}},
++		{"deny write, allow generic all",
++		 {DENY(USER1, W), ALLOW(USER1, SEC_GENERIC_ALL)},
++		 {{USER1, 5}}},
++	};
++
++	check_cases(*pstate, cases, ARRAY_SIZE(cases));
++}
++
++/*
++ * Without support for POSIX ACLs an ACL can only be set if it can be converted
++ * to a mode, which requires that there are no entries for other users and
++ * groups.
++ */
++static void test_file_mode(void **pstate)
++{
++	struct test_state *state = *pstate;
++	static const struct {
++		const char *name;
++		mode_t mode;
++		struct test_ace aces[MAX_ACES];
++	} cases[] = {
++		{"allow owner, group and Everyone",
++		 0654,
++		 {ALLOW(OWNER, RW),
++		  ALLOW(OWNER_GROUP, R | X),
++		  ALLOW(EVERYONE, R)}},
++		{"allow owner, deny all, allow user",
++		 0600,
++		 {ALLOW(OWNER, RW), DENY(EVERYONE, ALL), ALLOW(USER1, R)}},
++		{"allow owner and group, deny all, allow and deny others",
++		 0640,
++		 {ALLOW(OWNER, RW),
++		  ALLOW(OWNER_GROUP, R),
++		  DENY(EVERYONE, ALL),
++		  ALLOW(GROUP1, RW),
++		  DENY(USER1, W),
++		  ALLOW(USER3, R)}},
++		{"deny all, allow owner and user",
++		 0400,
++		 {DENY(EVERYONE, ALL), ALLOW(OWNER, RW), ALLOW(USER1, R)}},
++	};
++	size_t i;
++
++	/* The ACEs of the owner have to replace these permissions. */
++	state->fname.st.st_ex_mode = S_IFREG | 0700;
++
++	for (i = 0; i < ARRAY_SIZE(cases); i++) {
++		TALLOC_CTX *frame = talloc_stackframe();
++		canon_ace *lists[2] = {};
++		struct test_case c = {
++			.name = cases[i].name,
++		};
++		mode_t mode = 0;
++		bool ok;
++
++		memcpy(c.aces, cases[i].aces, sizeof(c.aces));
++		map_case(state, &c, false, lists);
++		ok = convert_canon_ace_to_posix_perms(&state->fsp,
++						      lists[0],
++						      &mode);
++		if (!ok || mode != cases[i].mode) {
++			print_error("%s: %s, mode is %o, expected %o\n",
++				    c.name,
++				    ok ? "converted" : "not converted",
++				    (unsigned)mode,
++				    (unsigned)cases[i].mode);
++			fail();
++		}
++		TALLOC_FREE(frame);
++	}
++
++	state->fname.st.st_ex_mode = 0;
++}
++
++static void test_special_sids(void **pstate)
++{
++	static const struct test_case cases[] = {
++		/* Both SIDs are mapped to the same uid. */
++		{"deny SID, allow other SID of a user",
++		 {DENY(ALIAS, W), ALLOW(USER1, RW)},
++		 {{USER1, 4}}},
++		{"allow both SIDs of a user",
++		 {ALLOW(ALIAS, W), ALLOW(USER1, R)},
++		 {{USER1, 6}}},
++		{"SID that is a user and a group",
++		 {DENY(BOTH, W), ALLOW(BOTH, RW)},
++		 {{BOTH, 4}}},
++		{"allow, deny SID that is a user and a group",
++		 {ALLOW(BOTH, RW), DENY(BOTH, W)},
++		 {{BOTH, 6}}},
++		{"deny SID that is a user and a group, allow Everyone",
++		 {DENY(BOTH, W), ALLOW(EVERYONE, RW)},
++		 {{BOTH, 4}, {EVERYONE, 6}}},
++	};
++
++	check_cases(*pstate, cases, ARRAY_SIZE(cases));
++}
++
++/* The owner of a file can always read it. */
++static void test_owner(void **pstate)
++{
++	static const struct test_case cases[] = {
++		{"allow owner",
++		 {ALLOW(OWNER, RW), ALLOW(OWNER_GROUP, R)},
++		 {{OWNER, 6}, {OWNER_GROUP, 4}, {EVERYONE, 0}}},
++		{"deny, allow owner",
++		 {DENY(OWNER, W), ALLOW(OWNER, RW | X)},
++		 {{OWNER, 5}}},
++		{"deny, allow owner group",
++		 {DENY(OWNER_GROUP, W), ALLOW(OWNER_GROUP, RW)},
++		 {{OWNER_GROUP, 4}}},
++		{"no ACE for the owner",
++		 {ALLOW(EVERYONE, RW)},
++		 {{OWNER, 6}, {OWNER_GROUP, 6}, {EVERYONE, 6}}},
++	};
++
++	check_cases(*pstate, cases, ARRAY_SIZE(cases));
++}
++
++#define OI_CI (SEC_ACE_FLAG_OBJECT_INHERIT | SEC_ACE_FLAG_CONTAINER_INHERIT)
++#define IO (OI_CI | SEC_ACE_FLAG_INHERIT_ONLY)
++
++static void test_default_acls(void **pstate)
++{
++	static const struct {
++		struct test_case access;
++		struct test_case def;
++	} cases[] = {
++		{{"inheritable ACEs",
++		  {DENY_FL(USER1, W, OI_CI), ALLOW_FL(USER1, RW, OI_CI)},
++		  {{USER1, 4}}},
++		 {.expected = {{USER1, 4}}}},
++		{{"inheritable allow, deny",
++		  {ALLOW_FL(USER1, RW, OI_CI), DENY_FL(USER1, W, OI_CI)},
++		  {{USER1, 6}}},
++		 {.expected = {{USER1, 6}}}},
++		{{"deny for this folder only",
++		  {DENY(USER1, W), ALLOW_FL(USER1, RW, OI_CI)},
++		  {{USER1, 4}}},
++		 {.expected = {{USER1, 6}}}},
++		{{"inherit only deny",
++		  {DENY_FL(USER1, W, IO), ALLOW_FL(USER1, RW, OI_CI)},
++		  {{USER1, 6}}},
++		 {.expected = {{USER1, 4}}}},
++		{{"inherit only deny Everyone",
++		  {DENY_FL(EVERYONE, W, IO),
++		   ALLOW_FL(USER1, RW, OI_CI),
++		   ALLOW_FL(EVERYONE, R, OI_CI)},
++		  {{USER1, 6}, {EVERYONE, 4}}},
++		 {.expected = {{USER1, 4}, {EVERYONE, 4}}}},
++		{{"creator group",
++		  {DENY_FL(CREATOR_GROUP, W, OI_CI),
++		   ALLOW_FL(CREATOR_GROUP, RW, OI_CI),
++		   ALLOW_FL(EVERYONE, R | X, OI_CI)},
++		  {{EVERYONE, 5}}},
++		 {.expected = {{CREATOR_GROUP, 4}, {EVERYONE, 5}}}},
++		{{"deny owner group, allow creator group",
++		  {DENY_FL(OWNER_GROUP, W, OI_CI),
++		   ALLOW_FL(CREATOR_GROUP, RW, IO),
++		   ALLOW_FL(EVERYONE, R, OI_CI)},
++		  {{OWNER_GROUP, 4}, {EVERYONE, 4}}},
++		 {.expected = {{CREATOR_GROUP, 4},
++			       {OWNER_GROUP, 4},
++			       {EVERYONE, 4}}}},
++		{{"deny creator group, allow owner group",
++		  {DENY_FL(CREATOR_GROUP, W, IO),
++		   ALLOW_FL(OWNER_GROUP, RW, OI_CI)},
++		  {{OWNER_GROUP, 6}}},
++		 {.expected = {{CREATOR_GROUP, 0}, {OWNER_GROUP, 4}}}},
++		{{"allow creator group, deny owner group",
++		  {ALLOW_FL(CREATOR_GROUP, RW, IO),
++		   DENY_FL(OWNER_GROUP, W, OI_CI),
++		   ALLOW_FL(EVERYONE, R, OI_CI)},
++		  {{OWNER_GROUP, 4}, {EVERYONE, 4}}},
++		 {.expected = {{CREATOR_GROUP, 6}, {OWNER_GROUP, 4}}}},
++		{{"deny, inherit only allow with the same mask",
++		  {DENY_FL(USER1, W, OI_CI),
++		   ALLOW_FL(USER1, W, IO),
++		   ALLOW_FL(USER1, R, OI_CI)},
++		  {{USER1, 4}}},
++		 {.expected = {{USER1, 4}}}},
++		{{"allow, inherit only deny with the same mask",
++		  {ALLOW_FL(USER1, RW, OI_CI), DENY_FL(USER1, RW, IO)},
++		  {{USER1, 6}}},
++		 {.expected = {{USER1, 6}}}},
++		{{"deny, allow, the same deny as inherit only",
++		  {DENY_FL(USER1, W, OI_CI),
++		   ALLOW_FL(USER1, RW, OI_CI),
++		   DENY_FL(USER1, W, IO)},
++		  {{USER1, 4}}},
++		 {.expected = {{USER1, 4}}}},
++		{{"creator owner",
++		  {ALLOW_FL(CREATOR_OWNER, ALL, OI_CI),
++		   ALLOW_FL(EVERYONE, R, OI_CI)},
++		  {{EVERYONE, 4}}},
++		 {.expected = {{CREATOR_OWNER, 7}, {EVERYONE, 4}}}},
++		{{"explicit allow, inherited deny",
++		  {ALLOW_FL(USER1, ALL, OI_CI),
++		   DENY_FL(USER1, DAC, OI_CI | SEC_ACE_FLAG_INHERITED_ACE),
++		   DENY_FL(GROUP1, W, OI_CI | SEC_ACE_FLAG_INHERITED_ACE)},
++		  {{USER1, 7}, {GROUP1, 0}, {EVERYONE, 0}}},
++		 {.expected = {{USER1, 7}, {GROUP1, 0}, {EVERYONE, 0}}}},
++	};
++	size_t i;
++
++	for (i = 0; i < ARRAY_SIZE(cases); i++) {
++		TALLOC_CTX *frame = talloc_stackframe();
++		struct test_case def = cases[i].def;
++		canon_ace *lists[2] = {};
++
++		def.name = cases[i].access.name;
++		map_case(*pstate, &cases[i].access, true, lists);
++		check_perms(*pstate, &cases[i].access, lists[0]);
++		check_perms(*pstate, &def, lists[1]);
++		TALLOC_FREE(frame);
++	}
++}
++
++/*
++ * NT4 splits an inheritable ACE into two ACEs. Both have to be used for the
++ * default ACL.
++ */
++static void test_nt4_flags(void **pstate)
++{
++	const uint8_t oi_io = SEC_ACE_FLAG_OBJECT_INHERIT |
++			      SEC_ACE_FLAG_INHERIT_ONLY;
++	const uint8_t ci = SEC_ACE_FLAG_CONTAINER_INHERIT;
++	const struct test_case cases[] = {
++		{"split allow",
++		 {ALLOW_FL(USER1, RW, oi_io), ALLOW_FL(USER1, RW, ci)},
++		 {{USER1, 6}}},
++		{"split allow, other order",
++		 {ALLOW_FL(USER1, RW, ci), ALLOW_FL(USER1, RW, oi_io)},
++		 {{USER1, 6}}},
++		{"split deny",
++		 {DENY_FL(USER1, W, oi_io),
++		  DENY_FL(USER1, W, ci),
++		  ALLOW_FL(USER1, RW, OI_CI)},
++		 {{USER1, 4}}},
++		{"allow and deny are not a split ACE",
++		 {ALLOW_FL(USER1, W, oi_io),
++		  DENY_FL(USER1, W, ci),
++		  ALLOW_FL(USER1, R, OI_CI)},
++		 {{USER1, 4}}},
++	};
++	size_t i;
++
++	for (i = 0; i < ARRAY_SIZE(cases); i++) {
++		TALLOC_CTX *frame = talloc_stackframe();
++		canon_ace *lists[2] = {};
++
++		map_aces(*pstate, &cases[i], true, lists);
++		check_perms(*pstate, &cases[i], lists[0]);
++		check_perms(*pstate, &cases[i], lists[1]);
++		TALLOC_FREE(frame);
++	}
++}
++
++/* The entry has the flag of the ACEs that determine its permissions. */
++static void test_inherited_flag(void **pstate)
++{
++	const uint8_t inherited = SEC_ACE_FLAG_INHERITED_ACE;
++	const struct {
++		const char *name;
++		uint8_t flags;
++		struct test_ace aces[MAX_ACES];
++	} cases[] = {
++		{"explicit allow", 0, {ALLOW(USER1, R)}},
++		{"inherited allow",
++		 inherited,
++		 {ALLOW_FL(USER1, R, inherited)}},
++		{"explicit allow, inherited deny",
++		 0,
++		 {ALLOW(USER1, RW), DENY_FL(USER1, W, inherited)}},
++		{"inherited deny, explicit allow",
++		 0,
++		 {DENY_FL(USER1, W, inherited), ALLOW(USER1, RW)}},
++		{"explicit deny, inherited allow",
++		 inherited,
++		 {DENY(USER1, W), ALLOW_FL(USER1, RW, inherited)}},
++		{"explicit deny all, inherited allow",
++		 0,
++		 {DENY(USER1, ALL), ALLOW_FL(USER1, R, inherited)}},
++		{"inherited deny, allow Everyone",
++		 inherited,
++		 {DENY_FL(USER1, W, inherited), ALLOW(EVERYONE, RW)}},
++		{"explicit deny, inherited allow Everyone",
++		 0,
++		 {DENY(USER1, W), ALLOW_FL(EVERYONE, RW, inherited)}},
++	};
++	size_t i;
++
++	for (i = 0; i < ARRAY_SIZE(cases); i++) {
++		TALLOC_CTX *frame = talloc_stackframe();
++		canon_ace *lists[2] = {};
++		canon_ace *ace = NULL;
++		struct test_case c = {
++			.name = cases[i].name,
++		};
++
++		memcpy(c.aces, cases[i].aces, sizeof(c.aces));
++		map_case(*pstate, &c, false, lists);
++		ace = find_entry(lists[0], USER1, UID_ACE);
++		assert_non_null(ace);
++		if (ace->ace_flags != cases[i].flags) {
++			print_error("%s: flags are 0x%x, expected 0x%x\n",
++				    cases[i].name,
++				    ace->ace_flags,
++				    cases[i].flags);
++			fail();
++		}
++		TALLOC_FREE(frame);
++	}
++}
++
++static int setup(void **pstate)
++{
++	struct test_state *state = NULL;
++	bool ok;
++	int i;
++
++	for (i = 0; i < NUM_TRUSTEES; i++) {
++		ok = string_to_sid(&trustees[i].sid, trustees[i].sidstr);
++		if (!ok) {
++			return -1;
++		}
++	}
++	ok = string_to_sid(&unrelated_sid, "S-1-5-21-1-2-3-9999");
++	if (!ok) {
++		return -1;
++	}
++
++	state = talloc_zero(NULL, struct test_state);
++	if (state == NULL) {
++		return -1;
++	}
++	state->token.sids = &unrelated_sid;
++	state->token.num_sids = 1;
++	state->session_info.security_token = &state->token;
++	state->conn.session_info = &state->session_info;
++	state->fname.st.st_ex_uid = trustees[OWNER].id.id;
++	state->fname.st.st_ex_gid = trustees[OWNER_GROUP].id.id;
++	state->fsp.conn = &state->conn;
++	state->fsp.fsp_name = &state->fname;
++	*pstate = state;
++	return 0;
++}
++
++static int teardown(void **pstate)
++{
++	struct test_state *state = *pstate;
++
++	print_message("%lu checks\n", state->num_checks);
++	TALLOC_FREE(state);
++	return 0;
++}
++
++int main(int argc, char *argv[])
++{
++	const struct CMUnitTest tests[] = {
++		cmocka_unit_test(test_access_rights),
++		cmocka_unit_test(test_user_aces),
++		cmocka_unit_test(test_group_aces),
++		cmocka_unit_test(test_everyone_aces),
++		cmocka_unit_test(test_several_groups),
++		cmocka_unit_test(test_no_posix_permissions),
++		cmocka_unit_test(test_generic_rights),
++		cmocka_unit_test(test_special_sids),
++		cmocka_unit_test(test_owner),
++		cmocka_unit_test(test_file_mode),
++		cmocka_unit_test(test_default_acls),
++		cmocka_unit_test(test_nt4_flags),
++		cmocka_unit_test(test_inherited_flag),
++		cmocka_unit_test(test_all_3_aces),
++		cmocka_unit_test(test_all_4_aces),
++		cmocka_unit_test(test_all_5_aces),
++		cmocka_unit_test(test_random_file_acls),
++		cmocka_unit_test(test_random_directory_acls),
++	};
++
++	if (argc != 2) {
++		print_error("Usage: %s smb.conf\n", argv[0]);
++		exit(1);
++	}
++
++	smb_init_locale();
++	lp_load_global(argv[1]);
++
++	cmocka_set_message_output(CM_OUTPUT_SUBUNIT);
++	return cmocka_run_group_tests(tests, setup, teardown);
++}
+diff --git a/source3/wscript_build b/source3/wscript_build
+index ca0dbaeed3d..8d2718fd1be 100644
+--- a/source3/wscript_build
++++ b/source3/wscript_build
+@@ -1144,6 +1144,11 @@ bld.SAMBA3_BINARY('test_ndr_wire_layouts',
+                       ''',
+                  for_selftest=True)
+ 
++bld.SAMBA3_BINARY('test_posix_acls',
++                 source='smbd/test_posix_acls.c',
++                 deps='smbd_base cmocka',
++                 for_selftest=True)
++
+ bld.SAMBA3_BINARY('test_adouble',
+                  source='lib/test_adouble.c',
+                  deps='smbd_base STRING_REPLACE AFPINFO cmocka',
+-- 
+GitLab
+

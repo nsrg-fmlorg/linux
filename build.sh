@@ -1,7 +1,7 @@
 #!/bin/sh
 # build.sh stock|new: a small Samba in /opt/<name>
 set -eu
-B=093aa9f0a030d143e7041efb17dd7951a97e9b62; T=$PWD; mkdir -p $RUNNER_TEMP/$1; cd $RUNNER_TEMP/$1
+B=90457660b180e435e95dd0a1f46c6aa63b50af50; T=$PWD; mkdir -p $RUNNER_TEMP/$1; cd $RUNNER_TEMP/$1
 git init -q .; git fetch -q --depth 1 https://github.com/samba-team/samba.git $B; git checkout -q FETCH_HEAD
 git config user.name ci; git config user.email ci@localhost
 [ $1 = stock ] || git am -q $T/smb/*.patch
