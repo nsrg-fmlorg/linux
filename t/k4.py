@@ -644,7 +644,7 @@ def s_collapse():
 	"""Collapse and insert ranges at the borders of the segments of a file, then grow and shrink it."""
 	c = 4096; F = {'normal': ('', 'f'), 'sparse': ('sparse', 'f'), 'stream': ('ads', 'f:s'), 'sparse stream': ('ads,sparse', 'f:s')}; save = ('all of the first', 'the first two and 10 more', 'all but 5 of the first and the second')
 	for kind, (opt, nm) in F.items():
-		if 'stream' in kind and kname not in ('slm', 'a4m', 'a6m', 'b6m'):		# needs the stream patches
+		if 'stream' in kind and kname not in ('slm', 'a4m', 'a6m', 'b6m', 's6m'):		# needs the stream patches
 			continue
 		for what in ('all of the first', 'the first and 10 more', 'all but one of the first', '10 around the border', 'the first two', 'the first two and 10 more', 'all but 5 of the first and the second', 'all but 5 of the first, the second and 5', 'the second', 'all but the last cluster', 'insert at 0', 'insert at the border'):
 			fresh('128M'); want = b''; kind == 'sparse stream' and sparse_stream(); mnt(opt); p = M + '/' + nm; err(lambda: open(M + '/f', 'x').close())
@@ -899,6 +899,94 @@ def s_leakmt():
 					stop.append(1); t.join()
 				um(); (f, l, tw), m = d.state(IMG); got.append((l, f, tw))
 			note('  six processes, %s, %s: (marked but unused, in use but free, owned twice) %s; exit %s' % (kind, 'sync and drop_caches beside' if flush else 'no sync', got, errs)); dmesg('KASAN|BUG|WARNING|possible', 4)
+
+def f_attr(name):
+	v = Vol(IMG); n, b = v.find(name); out = []
+	for r in range(24, 4000):
+		try:
+			q = v.rec(r)
+		except SystemExit:
+			break
+		if q[:4] == b'FILE' and q[0x16] & 1 and (r == n or struct.unpack_from('<Q', q, 0x20)[0] & 0xffffffffffff == n):
+			out += [(struct.unpack_from('<QQ', t['raw'], 0x10) + (r, t['raw'][0x22], struct.unpack_from('<H', t['raw'], 0x0c)[0])) for t in attrs(q) if t['type'] == 0x80 and t['nonres']]
+	return sorted(out)
+
+def f_borders(what, p, want):
+	"""Write one cluster into holes of frames (16 clusters) that two segments share, and of frames inside a segment."""
+	c = 4096; s0 = f_attr(os.path.basename(p)); un = [q[0] for q in s0[1:] if q[0] % 16]; want = bytes(want); hole = lambda v: not any(want[v * c:v * c + c])
+	note('  %s: %d segments, %d of them start inside a frame; compression unit %s, flags %s' % (what, len(s0), len(un), sorted({q[3] for q in s0}), sorted({hex(q[4]) for q in s0})))
+	def rd(w):
+		try:
+			q = open(p, 'rb').read()
+		except OSError as e:
+			return str(e.strerror)
+		n = sum(q[i * c:][:c] != w[i * c:][:c] for i in range(len(w) // c)); return '%d clusters wrong' % n if n else 'right'
+	sh('cp --sparse=always %s %s.0' % (IMG, IMG)); mnt('force'); a = rd(want)
+	if a != 'right':
+		note('    ntfs3 reads it: %s' % a); um(); dmesg(BADMSG, 6); return
+	um(); T = []
+	for b in un[:12]:
+		f = b - b % 16
+		T += [('before the border', v) for v in [v for v in range(f, b) if hole(v)][-1:]] + [('after the border', v) for v in [v for v in range(b, f + 16) if hole(v)][:1]]
+	mid = [f for f in range(0, len(want) // c, 16) if any(hole(v) for v in range(f, f + 16)) and not all(hole(v) for v in range(f, f + 16)) and not any(f < b < f + 16 for b in un)]
+	T += [('in a frame of one segment', next(v for v in range(f, f + 16) if hole(v))) for f in mid[:: max(1, len(mid) // 6)][:6]]
+	for lab in ('before the border', 'after the border', 'in a frame of one segment'):
+		for pre in (True, False):
+			res = {}
+			for v in [q[1] for q in T if q[0] == lab]:
+				sh('cp --sparse=always %s.0 %s' % (IMG, IMG)); mnt('force'); pre and rd(want); fd = os.open(p, os.O_RDWR); w = B[v * c % (1 << 18):][:c]; e = err(lambda: os.pwrite(fd, w, v * c)); os.close(fd); os.sync()
+				n = want[:v * c] + w + want[v * c + c:] if e == c else want; x = rd(n); um(); mnt('force'); y = rd(n); um(); q = d.st().split(',')
+				k = 'write %s, read %s, after a new mount %s;%s' % ('ok' if e == c else e, x, y, ','.join(q[:3])); res[k] = res.get(k, 0) + 1
+			note('    %s, %s: %s' % (lab, 'whole file read before' if pre else 'nothing read before', '; '.join('%dx (%s)' % (res[k], k) for k in sorted(res)) or 'no such hole')); dmesg(BADMSG, 3)
+	sh('cp --sparse=always %s %s/img-frame%d-%s.raw; rm -f %s.0' % (IMG, OUT, f_borders.n, kname, IMG)); f_borders.n += 1
+f_borders.n = 0
+
+def f_split_free():
+	"""Leave only single free clusters."""
+	with open(M + '/keep', 'wb', 0) as f, open(M + '/gone', 'wb', 0) as g:
+		try:
+			while True:
+				for h in (f, g):
+					h.write(A[:4096]); os.fsync(h.fileno())
+		except OSError:
+			pass
+	os.unlink(M + '/gone'); os.sync()
+
+def f_ntfs3_writes(p, size):
+	c = 4096; want = bytearray(size); fd = os.open(p, os.O_RDWR); os.ftruncate(fd, size)
+	for i in range(0, 90):
+		v = i * 32 + 5; b = A[v * c % (1 << 20):][:c]; os.pwrite(fd, b, v * c); os.fsync(fd); want[v * c:v * c + c] = b
+	os.close(fd); os.sync(); return want
+
+def s_frame():
+	"""Do segments that end inside a frame come up in normal use, and what does a write into a hole at the border do?"""
+	c = 4096; size = 16 << 20
+	for step in (3, 5, 7):
+		fresh('64M'); g3(); want = bytearray(size)
+		with open(M + '/f', 'wb', 0) as f, open(M + '/g', 'wb', 0) as g:
+			f.truncate(size)
+			for v in range(1, size // c, step):
+				b = A[v * c % (1 << 20):][:c]; f.seek(v * c); f.write(b); g.write(b); want[v * c:v * c + c] = b
+		g3um(); f_borders('ntfs-3g made it, a cluster in every %d' % step, M + '/f', want)
+	fresh('64M'); g3()
+	with open(M + '/f', 'wb', 0) as f:
+		f.truncate(size)
+	g3um(); mnt(); f_split_free(); want = f_ntfs3_writes(M + '/f', size); um(); f_borders('ntfs-3g made it empty, ntfs3 wrote it', M + '/f', want)
+	for n in sorted(glob.glob(OUT + '/win-files.raw')):
+		sh('cp --sparse=always %s %s; truncate -s +4096 %s' % (n, IMG, IMG)); mnt('force'); f_split_free(); want = f_ntfs3_writes(M + '/f', size); um(); f_borders('Windows made it empty, ntfs3 wrote it', M + '/f', want)
+
+def s_ctl():
+	"""Controls for chkdsk: nothing written, written by ntfs-3g only, by ntfs3 only."""
+	for n in range(4):
+		fresh('128M')
+		if n == 1:
+			g3(); put(M + '/f', A[:100000]); g3um()
+		if n > 1:
+			mnt(); put(M + '/f', A[:100000]); os.sync()
+			if n == 3:
+				os.truncate(M + '/f', 0)
+			um()
+		sh('cp --sparse=always %s %s/img-ctl%d-%s.raw' % (IMG, OUT, n, kname))
 
 if __name__ == '__main__':
 	for k, v in list(vars(d).items()) + list(vars(rework).items()) + list(globals().items()):

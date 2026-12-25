@@ -1,0 +1,99 @@
+Subject: [PATCH v3 2/3] fs/ntfs3: reject a first attribute segment that does not start at vcn 0
+Message-Id: <20261222-b4-ntfs3-extent-checks-v3-2-8e0b50817fc2@proton.me>
+Date: Tue, 22 Dec 2026 13:30:03 +0100
+
+From: Ernest Borowski <ernest.borowski.git@proton.me>
+
+ntfs_read_mft() takes the segment that the attribute list names at vcn 0
+for the first segment of an attribute, and the attribute of the base
+record when there is no attribute list. ni_find_attr() does the same
+when there is no attribute list. None of them checks that the segment
+itself starts at vcn 0. A crafted record whose first $DATA segment
+starts at a later vcn is therefore used as the start of the attribute:
+its runlist is unpacked from that vcn on, and fields that only a first
+segment has, such as the compressed size of a compressed attribute
+(attr_ondisk_size()), are read from a header that may not have room for
+them.
+
+On a valid volume the first segment starts at vcn 0. Reject one that
+does not when the inode is read, as ntfs_read_mft() does for other
+malformed attributes.
+
+Such a segment can also become the first one later. An attribute list
+whose entries all name the base record is removed when the inode
+is written, also when one of them is a later segment. Keep the list
+then, and check the segment in ni_find_attr() as well.
+
+The next patch accepts a nonzero compression unit in later segments,
+which so far kept such a crafted segment off the compressed read and
+write paths when there is no attribute list.
+
+Fixes: 82cae269cfa9 ("fs/ntfs3: Add initialization of super block")
+Cc: stable@vger.kernel.org
+Signed-off-by: Ernest Borowski <ernest.borowski.git@proton.me>
+---
+ fs/ntfs3/frecord.c | 13 +++++++++----
+ fs/ntfs3/inode.c   | 10 ++++++++++
+ 2 files changed, 19 insertions(+), 4 deletions(-)
+
+diff --git a/fs/ntfs3/frecord.c b/fs/ntfs3/frecord.c
+index 5e744b994e7..7a5c6a7e91c 100644
+--- a/fs/ntfs3/frecord.c
++++ b/fs/ntfs3/frecord.c
+@@ -216,8 +216,12 @@ struct ATTRIB *ni_find_attr(struct ntfs_inode *ni, struct ATTRIB *attr,
+ 			*mi = &ni->mi;
+ 
+ 		/* Look for required attribute in primary record. */
+-		return mi_find_attr(ni, &ni->mi, attr, type, name, name_len,
++		attr = mi_find_attr(ni, &ni->mi, attr, type, name, name_len,
+ 				    NULL);
++		/* A later segment needs an attribute list. */
++		if (attr && attr->non_res && attr->nres.svcn)
++			goto out;
++		return attr;
+ 	}
+ 
+ 	/* First look for list entry of required type. */
+@@ -654,12 +658,13 @@ static int ni_try_remove_attr_list(struct ntfs_inode *ni)
+ 
+ 	le = NULL;
+ 	while ((le = al_enumerate(ni, le))) {
+-		if (!memcmp(&le->ref, &ref, sizeof(ref)))
+-			continue;
+-
++		/* Without the list, a later segment would look like the first. */
+ 		if (le->vcn)
+ 			return 0;
+ 
++		if (!memcmp(&le->ref, &ref, sizeof(ref)))
++			continue;
++
+ 		mi = ni_find_mi(ni, ino_get(&le->ref));
+ 		if (!mi)
+ 			return 0;
+diff --git a/fs/ntfs3/inode.c b/fs/ntfs3/inode.c
+index c31423c4e0c..ba96a32b29b 100644
+--- a/fs/ntfs3/inode.c
++++ b/fs/ntfs3/inode.c
+@@ -147,6 +147,16 @@ static int ntfs_read_mft(struct inode *inode, const struct cpu_str *name,
+ 		goto attr_unpack_run;
+ 	}
+ 
++	/*
++	 * This is the first segment of the attribute: its attribute list
++	 * entry says vcn 0, or there is no attribute list and it is the only
++	 * one. Its header must start at vcn 0 too, or fields that only a
++	 * first segment has, such as the compressed size, are read from a
++	 * later segment that may not have room for them.
++	 */
++	if (attr->non_res && attr->nres.svcn)
++		goto out;
++
+ 	roff = attr->non_res ? 0 : le16_to_cpu(attr->res.data_off);
+ 	rsize = attr->non_res ? 0 : le32_to_cpu(attr->res.data_size);
+ 	asize = le32_to_cpu(attr->size);
+
+-- 
+2.56.1
+
+

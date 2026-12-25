@@ -12,6 +12,7 @@ function Run($a) {
 	$ix = ([regex]::Matches($t, 'An index entry from index (\S+) of file')).Count
 	$np = $t -match 'found no problems'
 	"  $($a -join ' '): exit $rc, no problems: $np, bad attributes $at (reparse $c0), bad EA $ea, bad index entries $ix"
+	if ($a -contains '/f' -and $f.BaseName -match 'ctl|empty|frame') { $o | Where-Object { $_ -and $_ -notmatch 'percent|Total:|Progress' } | ForEach-Object { "    | $_" } }
 	$o | Where-Object { $_ -match 'orphan\.|incorrect|made corrections|Correcting|Deleting|Inserting|cannot|Bitmap|\(80, ' } | Select-Object -Unique -First 8 | ForEach-Object { "    $_" }
 }
 foreach ($f in Get-ChildItem -LiteralPath (Resolve-Path $In).Path -Filter *.vhd -Recurse) {

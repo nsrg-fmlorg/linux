@@ -20,10 +20,17 @@ public static class St {
 '@
 $COMPRESS = [uint32]0x9C040; $SPARSE = [uint32]0x900C4	# FSCTL_SET_COMPRESSION, FSCTL_SET_SPARSE (winioctl.h)
 $Out = (New-Item -ItemType Directory -Force $Out).FullName
-foreach ($n in 'compressed', 'sparse', 'spread-compressed') {
+foreach ($n in 'compressed', 'sparse', 'spread-compressed', 'files') {
 	$v = "$Out\win-$n.vhd"
 	"create vdisk file=""$v"" maximum=96 type=fixed`nselect vdisk file=""$v""`nattach vdisk`ncreate partition primary`nformat fs=ntfs quick label=T`nassign letter=T" | Set-Content dp.txt
 	diskpart /s dp.txt | Select-Object -Last 3
+	if ($n -eq 'files') {
+		$s = [St]::Open('T:\f'); [St]::Ctl($s, $SPARSE, [byte[]]@(1)); $s.SetLength(16MB); $s.Close()
+		fsutil file queryextents T:\f | Select-Object -First 6
+		"select vdisk file=""$v""`ndetach vdisk" | Set-Content dp.txt
+		diskpart /s dp.txt | Select-Object -Last 2
+		continue
+	}
 	[IO.File]::WriteAllText('T:\f', 'base')
 	$s = [St]::Open('T:\f:s')
 	if ($n -eq 'sparse') { [St]::Ctl($s, $SPARSE, [byte[]]@(1)) } else { [St]::Ctl($s, $COMPRESS, [byte[]]@(1, 0)) }
