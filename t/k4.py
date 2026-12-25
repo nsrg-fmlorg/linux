@@ -634,14 +634,20 @@ def segs(name):
 			out += [struct.unpack_from('<QQ', t['raw'], 0x10) + (r,) for t in attrs(q) if t['type'] == 0x80 and t['nonres']]
 	return sorted(out)
 
+def sparse_stream():
+	"""Make f and an empty f:s, and set the sparse flag of f:s, as Windows does."""
+	mnt('ads'); open(M + '/f', 'x').close(); open(M + '/f:s', 'x').close(); os.sync(); um()
+	v = Vol(IMG); n, b = v.find('f'); a = [t for t in attrs(b) if t['type'] == 0x80 and t['raw'][9]]; b = bytearray(b)
+	struct.pack_into('<H', b, a[0]['off'] + 0x0c, 0x8000); v.put(n, b); v.f.flush(); os.fsync(v.f.fileno()); v.f.close()
+
 def s_collapse():
 	"""Collapse and insert ranges at the borders of the segments of a file, then grow and shrink it."""
 	c = 4096; F = {'normal': ('', 'f'), 'sparse': ('sparse', 'f'), 'stream': ('ads', 'f:s'), 'sparse stream': ('ads,sparse', 'f:s')}; save = ('all of the first', 'the first two and 10 more', 'all but 5 of the first and the second')
 	for kind, (opt, nm) in F.items():
-		if 'stream' in kind and kname not in ('slm', 'a4m', 'a6m', 'c6m'):		# needs the stream patches
+		if 'stream' in kind and kname not in ('slm', 'a4m', 'a6m', 'b6m'):		# needs the stream patches
 			continue
 		for what in ('all of the first', 'the first and 10 more', 'all but one of the first', '10 around the border', 'the first two', 'the first two and 10 more', 'all but 5 of the first and the second', 'all but 5 of the first, the second and 5', 'the second', 'all but the last cluster', 'insert at 0', 'insert at the border'):
-			fresh('128M'); want = b''; mnt(opt); p = M + '/' + nm; err(lambda: open(M + '/f', 'x').close())
+			fresh('128M'); want = b''; kind == 'sparse stream' and sparse_stream(); mnt(opt); p = M + '/' + nm; err(lambda: open(M + '/f', 'x').close())
 			with open(p, 'wb', 0) as f, open(M + '/g', 'wb', 0) as g:
 				for i in range(900):
 					b = A[(i * c + 7) % (1 << 19):][:c]
@@ -666,15 +672,15 @@ def s_collapse():
 			e = err(more); want += B[:40 * c]; g1 = rd(); cut = len(want) // 2 + 100; e2 = err(lambda: os.truncate(p, cut)); want = want[:cut]; g2 = rd(); um(); mnt(opt2); g4 = rd(); um()
 			note('  %s, %s (%d clusters at %d): %s; read %s, after a new mount %s, %s blocks; segments %s -> %s; append %s %s, cut %s %s, after a new mount %s; %s' % (kind, what, l, o, r, a, b, z and z.st_blocks, [q[:2] for q in s0], [q[:2] for q in s1], e, g1, e2, g2, g4, d.st())); dmesg(BADMSG, 6)
 			if what in save:
-				sh('cp --sparse=always %s %s/img-coll%s%d-%s.raw' % (IMG, OUT, kind, save.index(what), kname))
+				sh('cp --sparse=always %s %s/img-coll%s%d-%s.raw' % (IMG, OUT, kind.replace(' ', ''), save.index(what), kname))
 
 def s_shole():
 	"""Punch holes into a stream or file with many segments and write into them, each time followed by a new mount."""
 	c = 4096
 	for kind, nm in (('file', 'f'), ('stream', 'f:s')):
 		for off, l in ((-40, 20), (-20, 40), (20, 20), (-3, 1), (0, 1), (100, 10)):
-			fresh('128M'); mnt('ads,sparse'); p = M + '/' + nm; want = bytearray(); err(lambda: open(M + '/f', 'x').close())
-			with open(p, 'wb', 0) as f, open(M + '/g', 'wb', 0) as g:
+			fresh('128M'); kind == 'stream' and sparse_stream(); mnt('ads,sparse'); p = M + '/' + nm; want = bytearray(); err(lambda: open(M + '/f', 'x').close())
+			with open(p, 'r+b' if kind == 'stream' else 'wb', 0) as f, open(M + '/g', 'wb', 0) as g:
 				for i in range(900):
 					b = A[(i * c + 7) % (1 << 19):][:c]
 					for h in (f, g):

@@ -1,1 +1,1 @@
-{"k": ["a6m", "c6m"], "x": [{"k": "a6m", "s": "collapse shole colstale empty"}, {"k": "c6m", "s": "collapse shole"}, {"k": "a6m", "s": "stress"}, {"k": "a6m", "s": "alt sonly"}, {"k": "a6m", "s": "matrix del log more newfile nomem plain unlink"}, {"k": "a6m", "s": "names names2 perm acl craft time dirx lose neg colon metaw"}, {"k": "a6m", "s": "iundo iroot create dup rename"}, {"k": "a6m", "s": "reopen order race deadfd links ln stale"}], "w": false}
+{"k": ["a6m", "b6m"], "x": [{"k": "a6m", "s": "collapse shole"}, {"k": "b6m", "s": "collapse shole"}], "w": true}
