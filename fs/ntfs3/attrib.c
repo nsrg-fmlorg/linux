@@ -2236,6 +2236,131 @@ static int attr_check_segments(struct ntfs_inode *ni, CLST vcn, CLST alen,
 }
 
 /*
+ * attr_pack_runs - Put as many clusters of @run into @attr as there is room for.
+ *
+ * mi_pack_runs() does not split a run, so it fails if the first one does not
+ * fit.  Then take only its first 64 clusters.  They do not end inside a frame,
+ * and attr_has_room() tells if there is always room for them.
+ */
+static int attr_pack_runs(struct mft_inode *mi, struct ATTRIB *attr,
+			  const struct runs_tree *run, CLST len)
+{
+	int err = mi_pack_runs(mi, attr, run, len);
+
+	if (err == -ENOSPC && len > 64)
+		err = mi_pack_runs(mi, attr, run, 64);
+
+	return err;
+}
+
+/*
+ * attr_has_room - Is there room in @attr for any 64 clusters?
+ *
+ * @grow: @attr can also have the free space of the record.
+ */
+static bool attr_has_room(const struct mft_inode *mi, const struct ATTRIB *attr,
+			  bool grow)
+{
+	const struct ntfs_sb_info *sbi = mi->sbi;
+	/* The header, the length, the LCN, which has a sign, and the last 0. */
+	u32 need = 4 + (u32)fls64(sbi->used.bitmap.nbits - 1) / 8;
+	u32 room = le32_to_cpu(attr->size) - le16_to_cpu(attr->nres.run_off);
+
+	if (grow)
+		room += sbi->record_size - le32_to_cpu(mi->mrec->used);
+
+	return ALIGN_DOWN(room, 8) >= need;
+}
+
+/*
+ * attr_check_room - Check that a collapse of [vcn, end) finds room for the runs
+ * that are left.
+ *
+ * They go into the segment that contains @end, and also into the first one
+ * (@attr_b, @le and @mi_b) if the range takes all of that.
+ */
+static int attr_check_room(struct ntfs_inode *ni, CLST vcn, CLST end, CLST alen,
+			   struct ATTRIB *attr_b, struct ATTR_LIST_ENTRY *le,
+			   struct mft_inode *mi_b)
+{
+	struct ATTRIB *attr = attr_b;
+	struct mft_inode *mi = mi_b;
+	bool grow;
+	int err;
+
+	err = attr_check_segments(ni, end, alen, &attr, &le, &mi);
+	if (err)
+		return err;
+
+	if (!vcn && !attr_has_room(mi_b, attr_b, true))
+		return -ENOSPC;
+
+	/* The first one may take the free space, if both are in one record. */
+	grow = attr == attr_b || mi != mi_b;
+	return attr_has_room(mi, attr, grow) ? 0 : -ENOSPC;
+}
+
+/*
+ * attr_fill_first - Move runs from a later segment into the empty first one.
+ *
+ * @len: number of clusters in @run, which begins at 0.
+ * @attr, @le and @mi: the later segment on entry, and on return the segment
+ *	that has the last of the runs.
+ *
+ * The runs go into the first segment before they are taken out of the later
+ * one, so that they are not lost if there is an error.
+ */
+static int attr_fill_first(struct ntfs_inode *ni, const struct runs_tree *run,
+			   CLST len, struct ATTRIB **attr,
+			   struct ATTR_LIST_ENTRY **le, struct mft_inode **mi)
+{
+	const __le16 *name = ni->file.ads.name;
+	u8 name_len = ni->file.ads.len;
+	struct ATTR_LIST_ENTRY *le_b = NULL;
+	struct mft_inode *mi_b;
+	struct ATTRIB *a;
+	CLST next_svcn;
+	int err;
+
+	a = ni_find_attr(ni, NULL, &le_b, ATTR_DATA, name, name_len, NULL,
+			 &mi_b);
+	if (!a)
+		return -ENOENT;
+
+	err = attr_pack_runs(mi_b, a, run, len);
+	if (err)
+		return err;
+
+	next_svcn = le64_to_cpu(a->nres.evcn) + 1;
+
+	/* It may be in the same record and have moved. */
+	a = mi_find_attr(ni, *mi, NULL, ATTR_DATA, name, name_len, &(*le)->id);
+	if (!a)
+		return -EINVAL;
+
+	if (next_svcn < len) {
+		/* The others stay in the later segment. */
+		a->nres.svcn = cpu_to_le64(next_svcn);
+		err = attr_pack_runs(*mi, a, run, len - next_svcn);
+		if (err)
+			return err;
+
+		(*le)->vcn = a->nres.svcn;
+		ni->base->attr_list.dirty = true;
+		*attr = a;
+		return 0;
+	}
+
+	mi_remove_attr(NULL, *mi, a);
+	if (!al_remove_le(ni, *le))
+		return -EINVAL;
+
+	*le = NULL;
+	*attr = ni_find_attr(ni, NULL, le, ATTR_DATA, name, name_len, NULL, mi);
+	return *attr ? 0 : -ENOENT;
+}
+
+/*
  * attr_collapse_range - Collapse range in file.
  */
 int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
@@ -2253,6 +2378,7 @@ int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
 	u32 mask;
 	u64 i_size;
 	__le16 a_flags;
+	bool base_empty = false;
 
 	if (!bytes)
 		return 0;
@@ -2344,16 +2470,6 @@ int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
 	alen = alloc_size >> sbi->cluster_bits;
 	a_flags = attr_b->flags;
 
-	if (!vcn && end > le64_to_cpu(attr_b->nres.evcn)) {
-		/*
-		 * The range takes all clusters of the base segment, which has
-		 * the sizes and cannot be removed. No record and no cluster
-		 * has changed yet.
-		 */
-		up_write(&ni->file.run_lock);
-		return -EOPNOTSUPP;
-	}
-
 	/* Below the segments change one by one, so check all of them first. */
 	attr = attr_b;
 	le = le_b;
@@ -2361,6 +2477,11 @@ int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
 	err = attr_check_segments(ni, vcn, alen, &attr, &le, &mi);
 	if (err)
 		goto out;
+
+	/* Nothing has changed yet, and the file is not damaged. */
+	err = attr_check_room(ni, vcn, end, alen, attr_b, le_b, mi_b);
+	if (err)
+		goto unlock;
 
 	/*
 	 * Enumerate all attribute segments and collapse.
@@ -2371,7 +2492,7 @@ int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
 		svcn = le64_to_cpu(attr->nres.svcn);
 		evcn1 = le64_to_cpu(attr->nres.evcn) + 1;
 
-		if (svcn >= end) {
+		if (svcn >= end && !base_empty) {
 			/* Shift VCN- */
 			attr->nres.svcn = cpu_to_le64(svcn - len);
 			attr->nres.evcn = cpu_to_le64(evcn1 - 1 - len);
@@ -2404,6 +2525,18 @@ int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
 				goto out;
 			}
 
+			if (base_empty) {
+				/* Only the first segment can have the sizes. */
+				err = attr_fill_first(ni, run,
+						      evcn1 - svcn - eat, &attr,
+						      &le, &mi);
+				if (err)
+					goto out;
+
+				base_empty = false;
+				goto packed;
+			}
+
 			if (svcn >= vcn) {
 				/* Shift VCN */
 				attr->nres.svcn = cpu_to_le64(vcn);
@@ -2419,6 +2552,7 @@ int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
 			if (err)
 				goto out;
 
+packed:
 			next_svcn = le64_to_cpu(attr->nres.evcn) + 1;
 			if (next_svcn + eat + done < evcn1) {
 				err = ni_insert_nonresident(
@@ -2435,6 +2569,20 @@ int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
 
 			/* Free all allocated memory. */
 			run_truncate(run, 0);
+			done += eat;
+		} else if (!svcn) {
+			/*
+			 * The first segment has the sizes. Keep it, but
+			 * without runs, for those of a later segment.
+			 */
+			attr->nres.evcn = cpu_to_le64((u64)svcn - 1);
+			*(u8 *)Add2Ptr(attr, le16_to_cpu(attr->nres.run_off)) =
+				0;
+			mi->dirty = true;
+			run_truncate(run, 0);
+			/* The runs that go into it can move it. */
+			attr_b = NULL;
+			base_empty = true;
 			done += eat;
 		} else {
 			u16 le_sz;
@@ -2459,24 +2607,6 @@ int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
 			done += evcn1 - svcn;
 			if (evcn1 >= alen)
 				break;
-
-			if (!svcn) {
-				/* Load next record that contains this attribute. */
-				if (ni_load_mi(ni, le, &mi)) {
-					err = -EINVAL;
-					goto out;
-				}
-
-				/* Look for required attribute. */
-				attr = mi_find_attr(ni, mi, NULL, ATTR_DATA,
-						    ni->file.ads.name,
-						    ni->file.ads.len, &le->id);
-				if (!attr) {
-					err = -EINVAL;
-					goto out;
-				}
-				continue;
-			}
 
 			if (le_sz > PtrOffset(ni->attr_list.le, le)) {
 				err = -EINVAL;
@@ -2531,9 +2661,10 @@ next_attr:
 	mark_inode_dirty(&ni->vfs_inode);
 
 out:
-	up_write(&ni->file.run_lock);
 	if (err)
 		_ntfs_bad_inode(&ni->vfs_inode);
+unlock:
+	up_write(&ni->file.run_lock);
 
 	return err;
 }
