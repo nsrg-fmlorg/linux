@@ -622,9 +622,14 @@ def s_alt():
 	for sync in (True, False):
 		one('f:s and f:t', 'f:s', 'f:t', sync); one('f and f:t', 'f', 'f:t', sync); one('two files g and h', 'g', 'h', sync)
 
+def base_of(v, name):
+	"""The number of the base record of a file: ntfs-3g may move the name into another record."""
+	n, b = v.find(name); q = struct.unpack_from('<Q', b, 0x20)[0] & 0xffffffffffff
+	return (q, v.rec(q)) if q else (n, b)
+
 def segs(name):
 	"""(svcn, evcn, record) of the segments of $DATA, read without the kernel."""
-	v = Vol(IMG); n, _ = v.find(name); out = []
+	v = Vol(IMG); n, _ = base_of(v, name); out = []
 	for r in range(24, 4000):
 		try:
 			q = v.rec(r)
@@ -644,7 +649,7 @@ def s_collapse():
 	"""Collapse and insert ranges at the borders of the segments of a file, then grow and shrink it."""
 	c = 4096; F = {'normal': ('', 'f'), 'sparse': ('sparse', 'f'), 'stream': ('ads', 'f:s'), 'sparse stream': ('ads,sparse', 'f:s')}; save = ('all of the first', 'the first two and 10 more', 'all but 5 of the first and the second')
 	for kind, (opt, nm) in F.items():
-		if 'stream' in kind and kname not in ('slm', 'a4m', 'a6m', 'b6m', 's6m'):		# needs the stream patches
+		if 'stream' in kind and kname not in ('slm', 'a4m', 'a6m', 'b6m', 's6m', 'z7m'):		# needs the stream patches
 			continue
 		for what in ('all of the first', 'the first and 10 more', 'all but one of the first', '10 around the border', 'the first two', 'the first two and 10 more', 'all but 5 of the first and the second', 'all but 5 of the first, the second and 5', 'the second', 'all but the last cluster', 'insert at 0', 'insert at the border'):
 			fresh('128M'); want = b''; kind == 'sparse stream' and sparse_stream(); mnt(opt); p = M + '/' + nm; err(lambda: open(M + '/f', 'x').close())
@@ -901,7 +906,7 @@ def s_leakmt():
 			note('  six processes, %s, %s: (marked but unused, in use but free, owned twice) %s; exit %s' % (kind, 'sync and drop_caches beside' if flush else 'no sync', got, errs)); dmesg('KASAN|BUG|WARNING|possible', 4)
 
 def f_attr(name):
-	v = Vol(IMG); n, b = v.find(name); out = []
+	v = Vol(IMG); n, b = base_of(v, name); out = []
 	for r in range(24, 4000):
 		try:
 			q = v.rec(r)
@@ -939,7 +944,7 @@ def f_borders(what, p, want):
 				sh('cp --sparse=always %s.0 %s' % (IMG, IMG)); mnt('force'); pre and rd(want); fd = os.open(p, os.O_RDWR); w = B[v * c % (1 << 18):][:c]; e = err(lambda: os.pwrite(fd, w, v * c)); os.close(fd); os.sync()
 				n = want[:v * c] + w + want[v * c + c:] if e == c else want; x = rd(n); um(); mnt('force'); y = rd(n); um(); q = d.st().split(',')
 				k = 'write %s, read %s, after a new mount %s;%s' % ('ok' if e == c else e, x, y, ','.join(q[:3])); res[k] = res.get(k, 0) + 1
-			note('    %s, %s: %s' % (lab, 'whole file read before' if pre else 'nothing read before', '; '.join('%dx (%s)' % (res[k], k) for k in sorted(res)) or 'no such hole')); dmesg(BADMSG, 3)
+			note('    %s, %s: %s' % (lab, 'whole file read before' if pre else 'nothing read before', '; '.join('%dx (%s)' % (res[k], k) for k in sorted(res)) or 'no such hole')); dmesg(BADMSG, 3); dmesg('MARK', 40)
 	sh('cp --sparse=always %s %s/img-frame%d-%s.raw; rm -f %s.0' % (IMG, OUT, f_borders.n, kname, IMG)); f_borders.n += 1
 f_borders.n = 0
 
@@ -967,22 +972,32 @@ def f_punch(p, want):
 		e = err(lambda: d.falloc(fd, d.KEEP | d.PUNCH, f * 16 * c, 16 * c)); res[str(e)] = res.get(str(e), 0) + 1; want[f * 16 * c:(f + 1) * 16 * c] = bytes(16 * c)
 	os.close(fd); os.sync(); um(); note('  the frames at the borders are punched out: %s' % res)
 
-def s_frame():
-	"""Do segments that end inside a frame come up in normal use, and what does a write into a hole at the border do?"""
+def s_frame3g():
+	"""The same for files that only ntfs-3g has written."""
 	c = 4096; size = 16 << 20
-	for step in (3, 5, 7):
+	for step, punch in ((3, False), (5, False), (7, False), (3, True)):
 		fresh('64M'); g3(); want = bytearray(size)
 		with open(M + '/f', 'wb', 0) as f, open(M + '/g', 'wb', 0) as g:
 			f.truncate(size)
 			for v in range(1, size // c, step):
 				b = A[v * c % (1 << 20):][:c]; f.seek(v * c); f.write(b); g.write(b); want[v * c:v * c + c] = b
-		g3um(); f_borders('ntfs-3g made it, a cluster in every %d' % step, M + '/f', want)
+		g3um(); punch and f_punch(M + '/f', want); f_borders('ntfs-3g made it, a cluster in every %d%s' % (step, ', the frames at the borders punched out' if punch else ''), M + '/f', want)
+
+def s_frame():
+	"""Do segments that end inside a frame come up in normal use, and what does a write into a hole at the border do?"""
+	c = 4096; size = 16 << 20
 	fresh('64M'); g3()
 	with open(M + '/f', 'wb', 0) as f:
 		f.truncate(2 * size)
 	g3um(); mnt(); f_split_free(); want = f_ntfs3_writes(M + '/f', 2 * size); um(); f_punch(M + '/f', want); f_borders('ntfs-3g made it empty, ntfs3 wrote it', M + '/f', want)
 	for n in sorted(glob.glob(OUT + '/win-files.raw')):
 		sh('cp --sparse=always %s %s; truncate -s +4096 %s' % (n, IMG, IMG)); mnt('force'); f_split_free(); want = f_ntfs3_writes(M + '/f', 2 * size); um(); f_punch(M + '/f', want); f_borders('Windows made it empty, ntfs3 wrote it', M + '/f', want)
+
+def s_leak1():
+	"""One stream or file is written and removed. The kernel with marks shows what is allocated and freed."""
+	for n in ('f6:s', 'g6'):
+		for wait in (False, True):
+			leak_vol(); sh('dmesg -C'); os.pwrite(fd := os.open(M + '/' + n, os.O_RDWR | os.O_CREAT), B[:110060], 0); os.close(fd); wait and os.sync(); os.unlink(M + '/' + n); um(); note('  %s%s: %s' % (n, ', sync before the unlink' if wait else '', d.st())); dmesg('MARK', 20)
 
 def s_ctl():
 	"""Controls for chkdsk: nothing written, written by ntfs-3g only, by ntfs3 only."""
