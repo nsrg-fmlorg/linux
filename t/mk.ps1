@@ -25,7 +25,7 @@ foreach ($n in 'compressed', 'sparse', 'spread-compressed', 'files') {
 	"create vdisk file=""$v"" maximum=96 type=fixed`nselect vdisk file=""$v""`nattach vdisk`ncreate partition primary`nformat fs=ntfs quick label=T`nassign letter=T" | Set-Content dp.txt
 	diskpart /s dp.txt | Select-Object -Last 3
 	if ($n -eq 'files') {
-		$s = [St]::Open('T:\f'); [St]::Ctl($s, $SPARSE, [byte[]]@(1)); $s.SetLength(16MB); $s.Close()
+		$s = [St]::Open('T:\f'); [St]::Ctl($s, $SPARSE, [byte[]]@(1)); $s.SetLength(32MB); $s.Close()
 		fsutil file queryextents T:\f | Select-Object -First 6
 		"select vdisk file=""$v""`ndetach vdisk" | Set-Content dp.txt
 		diskpart /s dp.txt | Select-Object -Last 2

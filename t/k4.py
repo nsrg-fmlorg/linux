@@ -905,10 +905,12 @@ def f_attr(name):
 	for r in range(24, 4000):
 		try:
 			q = v.rec(r)
-		except SystemExit:
-			break
+		except (SystemExit, Exception):
+			continue
 		if q[:4] == b'FILE' and q[0x16] & 1 and (r == n or struct.unpack_from('<Q', q, 0x20)[0] & 0xffffffffffff == n):
 			out += [(struct.unpack_from('<QQ', t['raw'], 0x10) + (r, t['raw'][0x22], struct.unpack_from('<H', t['raw'], 0x0c)[0])) for t in attrs(q) if t['type'] == 0x80 and t['nonres']]
+	if not out:
+		note('  no segments: record %d, $MFT %s, its attributes %s, records with a base %s' % (n, v.runs, [(hex(t['type']), t['nonres'], t['size']) for t in attrs(b)], [(r, hex(struct.unpack_from('<Q', q, 0x20)[0]), q[0x16], [hex(t['type']) for t in attrs(q)]) for r in range(16, 4000) for q in [err(lambda: v.rec(r)) if r * v.rs < sum(l for _, _, l in v.runs) * v.cs else b''] if not isinstance(q, str) and q[:4] == b'FILE' and any(q[0x20:0x28])][:12]))
 	return sorted(out)
 
 def f_borders(what, p, want):
@@ -954,9 +956,16 @@ def f_split_free():
 
 def f_ntfs3_writes(p, size):
 	c = 4096; want = bytearray(size); fd = os.open(p, os.O_RDWR); os.ftruncate(fd, size)
-	for i in range(0, 90):
+	for i in range(size // c // 32):
 		v = i * 32 + 5; b = A[v * c % (1 << 20):][:c]; os.pwrite(fd, b, v * c); os.fsync(fd); want[v * c:v * c + c] = b
 	os.close(fd); os.sync(); return want
+
+def f_punch(p, want):
+	"""Punch out the frames in which a segment begins."""
+	c = 4096; s0 = f_attr('f'); fr = [q[0] // 16 for q in s0[1:]]; note('  %d segments that begin at %s' % (len(s0), [q[0] for q in s0])); mnt('force'); fd = os.open(p, os.O_RDWR); res = {}
+	for f in fr:
+		e = err(lambda: d.falloc(fd, d.KEEP | d.PUNCH, f * 16 * c, 16 * c)); res[str(e)] = res.get(str(e), 0) + 1; want[f * 16 * c:(f + 1) * 16 * c] = bytes(16 * c)
+	os.close(fd); os.sync(); um(); note('  the frames at the borders are punched out: %s' % res)
 
 def s_frame():
 	"""Do segments that end inside a frame come up in normal use, and what does a write into a hole at the border do?"""
@@ -970,10 +979,10 @@ def s_frame():
 		g3um(); f_borders('ntfs-3g made it, a cluster in every %d' % step, M + '/f', want)
 	fresh('64M'); g3()
 	with open(M + '/f', 'wb', 0) as f:
-		f.truncate(size)
-	g3um(); mnt(); f_split_free(); want = f_ntfs3_writes(M + '/f', size); um(); f_borders('ntfs-3g made it empty, ntfs3 wrote it', M + '/f', want)
+		f.truncate(2 * size)
+	g3um(); mnt(); f_split_free(); want = f_ntfs3_writes(M + '/f', 2 * size); um(); f_punch(M + '/f', want); f_borders('ntfs-3g made it empty, ntfs3 wrote it', M + '/f', want)
 	for n in sorted(glob.glob(OUT + '/win-files.raw')):
-		sh('cp --sparse=always %s %s; truncate -s +4096 %s' % (n, IMG, IMG)); mnt('force'); f_split_free(); want = f_ntfs3_writes(M + '/f', size); um(); f_borders('Windows made it empty, ntfs3 wrote it', M + '/f', want)
+		sh('cp --sparse=always %s %s; truncate -s +4096 %s' % (n, IMG, IMG)); mnt('force'); f_split_free(); want = f_ntfs3_writes(M + '/f', 2 * size); um(); f_punch(M + '/f', want); f_borders('Windows made it empty, ntfs3 wrote it', M + '/f', want)
 
 def s_ctl():
 	"""Controls for chkdsk: nothing written, written by ntfs-3g only, by ntfs3 only."""
