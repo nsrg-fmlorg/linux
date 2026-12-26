@@ -1,4 +1,4 @@
-From dab6cace5b60d5effe92234eaf68c9f3a4faa255 Mon Sep 17 00:00:00 2001
+From 184900e43c7e97ad3e523a71a35524bf1a172fba Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Thu, 24 Dec 2026 00:23:41 +0900
 Subject: [PATCH 4/4] ksmbd: refuse a DENY ACE for someone who cannot be mapped
@@ -10,15 +10,35 @@ descriptor cannot be stored, the client was told that the ACE is set and
 nothing enforced it.
 
 Return an error to the client in these cases. Find out whether the file
-system has the xattr before the mode or the ACL is changed.
+system has the xattr before the mode or the ACL is changed. If the
+security descriptor came with a CREATE request, remove the new file
+again.
 
 Fixes: e2f34481b24d ("cifsd: add server-side procedures for SMB3")
 Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
 ---
- fs/smb/server/smbacl.c | 27 ++++++++++++++++++++++++---
- fs/smb/server/smbacl.h |  2 ++
- 2 files changed, 26 insertions(+), 3 deletions(-)
+ fs/smb/server/smb2pdu.c |  5 ++++-
+ fs/smb/server/smbacl.c  | 27 ++++++++++++++++++++++++---
+ fs/smb/server/smbacl.h  |  2 ++
+ 3 files changed, 30 insertions(+), 4 deletions(-)
 
+diff --git a/fs/smb/server/smb2pdu.c b/fs/smb/server/smb2pdu.c
+index da42fab..0a5e4e8 100644
+--- a/fs/smb/server/smb2pdu.c
++++ b/fs/smb/server/smb2pdu.c
+@@ -5481,8 +5481,11 @@ resolve_path:
+ 			ksmbd_debug(SMB, "inherit posix acl failed : %d\n", posix_acl_rc);
+ 
+ 		rc = smb2_create_sd_buffer(work, req, &path);
+-		if (rc && rc != -ENOENT)
++		if (rc && rc != -ENOENT) {
++			/* The client is told that there is no new file */
++			ksmbd_fd_set_delete_on_close(fp, file_info);
+ 			goto err_out;
++		}
+ 
+ 		if (rc == -ENOENT) {
+ 			if (test_share_config_flag(work->tcon->share_conf,
 diff --git a/fs/smb/server/smbacl.c b/fs/smb/server/smbacl.c
 index 8514e3d..835d0a2 100644
 --- a/fs/smb/server/smbacl.c

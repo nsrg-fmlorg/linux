@@ -1,4 +1,4 @@
-From ec96c497cf17ce991f72a73cacb31f129e80504f Mon Sep 17 00:00:00 2001
+From df2aef642210e8dfa2e9a55afe1015fe89233d1e Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Thu, 24 Dec 2026 00:23:41 +0900
 Subject: [PATCH 2/4] ksmbd: show the owner, the group and the mask of a POSIX
