@@ -8997,7 +8997,11 @@ static void raid5_finish_reshape(struct mddev *mddev)
 	bool llbitmap = mddev->bitmap_id == ID_LLBITMAP &&
 		md_bitmap_enabled(mddev, false);
 
-	if (!test_bit(MD_RECOVERY_INTR, &mddev->recovery)) {
+	/*
+	 * MD_RECOVERY_INTR may be set after end_reshape(), and then the
+	 * rest still has to be done.
+	 */
+	if (conf->reshape_progress == MaxSector) {
 		if (llbitmap && mddev->bitmap_ops->reshape_finish)
 			mddev->bitmap_ops->reshape_finish(mddev);
 		if (llbitmap) {
