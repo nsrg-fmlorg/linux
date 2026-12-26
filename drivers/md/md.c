@@ -9879,6 +9879,7 @@ static bool sync_io_within_limit(struct mddev *mddev)
 static void md_finish_sync(struct mddev *mddev, enum sync_action action)
 {
 	struct md_rdev *rdev;
+	bool grown;
 
 	switch (action) {
 	case ACTION_RESYNC:
@@ -9898,20 +9899,23 @@ static void md_finish_sync(struct mddev *mddev, enum sync_action action)
 		rcu_read_unlock();
 		break;
 	case ACTION_RESHAPE:
-		if (!test_bit(MD_RECOVERY_INTR, &mddev->recovery) &&
-		    mddev->delta_disks > 0 &&
-		    mddev->pers->finish_reshape &&
-		    mddev->pers->size &&
-		    !mddev_is_dm(mddev)) {
+		/* It can be interrupted after pers->sync_request() ended it */
+		grown = mddev->reshape_position == MaxSector &&
+			mddev->delta_disks > 0 &&
+			mddev->pers->finish_reshape &&
+			mddev->pers->size &&
+			!mddev_is_dm(mddev);
+		if (grown) {
 			mddev_lock_nointr(mddev);
 			md_set_array_sectors(mddev, mddev->pers->size(mddev, 0, 0));
 			mddev_unlock(mddev);
-			if (!mddev_is_clustered(mddev))
-				set_capacity_and_notify(mddev->gendisk,
-							mddev->array_sectors);
 		}
 		if (mddev->pers->finish_reshape)
 			mddev->pers->finish_reshape(mddev);
+		/* The bitmap does not cover the new space before this */
+		if (grown && !mddev_is_clustered(mddev))
+			set_capacity_and_notify(mddev->gendisk,
+						mddev->array_sectors);
 		break;
 	/* */
 	case ACTION_CHECK:
