@@ -2076,6 +2076,29 @@ static int super_1_load(struct md_rdev *rdev, struct md_rdev *refdev, int minor_
 	return ret;
 }
 
+/* The data of a reshape is all in place, only the new offset counts now. */
+static void rdev_finish_reshape(struct md_rdev *rdev)
+{
+	if (rdev->data_offset > rdev->new_data_offset)
+		rdev->sectors += rdev->data_offset - rdev->new_data_offset;
+	else
+		rdev->sectors -= rdev->new_data_offset - rdev->data_offset;
+	rdev->data_offset = rdev->new_data_offset;
+}
+
+/*
+ * Whether the reshape that this superblock was in the middle of has been
+ * completed.  If it was given up instead, the array has the old geometry.
+ */
+static bool super_1_reshape_done(struct mddev *mddev, struct mdp_superblock_1 *sb)
+{
+	return (le32_to_cpu(sb->feature_map) & MD_FEATURE_RESHAPE_ACTIVE) &&
+	       mddev->reshape_position == MaxSector &&
+	       cpu_to_le32(mddev->raid_disks) == sb->raid_disks &&
+	       cpu_to_le32(mddev->layout) == sb->new_layout &&
+	       cpu_to_le32(mddev->chunk_sectors) == sb->new_chunk;
+}
+
 static int super_1_validate(struct mddev *mddev, struct md_rdev *freshest, struct md_rdev *rdev)
 {
 	struct mdp_superblock_1 *sb = page_address(rdev->sb_page);
@@ -2253,6 +2276,20 @@ static int super_1_validate(struct mddev *mddev, struct md_rdev *freshest, struc
 		rdev->raid_disk = 0;
 		break;
 	default:
+		/*
+		 * If only the update that ended a reshape did not reach this
+		 * device, its own superblock still has the old data offset.
+		 */
+		if (mddev->pers == NULL && ev1 < mddev->events &&
+		    super_1_reshape_done(mddev, sb)) {
+			/* must not push array size beyond rdev->sectors */
+			if (rdev->new_data_offset > rdev->data_offset &&
+			    (rdev->sectors < mddev->dev_sectors ||
+			     rdev->new_data_offset - rdev->data_offset >
+			     rdev->sectors - mddev->dev_sectors))
+				return -EINVAL;
+			rdev_finish_reshape(rdev);
+		}
 		rdev->saved_raid_disk = role;
 		if ((le32_to_cpu(sb->feature_map) &
 		     MD_FEATURE_RECOVERY_OFFSET)) {
@@ -10845,13 +10882,8 @@ void md_finish_reshape(struct mddev *mddev)
 	/* called be personality module when reshape completes. */
 	struct md_rdev *rdev;
 
-	rdev_for_each(rdev, mddev) {
-		if (rdev->data_offset > rdev->new_data_offset)
-			rdev->sectors += rdev->data_offset - rdev->new_data_offset;
-		else
-			rdev->sectors -= rdev->new_data_offset - rdev->data_offset;
-		rdev->data_offset = rdev->new_data_offset;
-	}
+	rdev_for_each(rdev, mddev)
+		rdev_finish_reshape(rdev);
 }
 EXPORT_SYMBOL(md_finish_reshape);
 
