@@ -1,97 +1,95 @@
+From 16984385acf7b7d2a286aae969de57056c7b9928 Mon Sep 17 00:00:00 2001
+From: Showta Ishizaki <zakinko@snowrabbit.org>
+Date: Thu, 24 Dec 2026 00:23:41 +0900
+Subject: [PATCH 4/4] ksmbd: refuse a DENY ACE for someone who cannot be mapped
+
+If a DENY ACE is for a SID that has no uid or gid, or for a named user
+or group and the file system has no POSIX ACLs, only the stored security
+descriptor can enforce it. Without "vfs objects = acl_xattr", or if the
+descriptor cannot be stored, the client was told that the ACE is set and
+nothing enforced it.
+
+Return an error to the client in these cases.
+
+Fixes: e2f34481b24d ("cifsd: add server-side procedures for SMB3")
+Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
+---
+ fs/smb/server/smbacl.c | 22 +++++++++++++++++++---
+ fs/smb/server/smbacl.h |  2 ++
+ 2 files changed, 21 insertions(+), 3 deletions(-)
+
 diff --git a/fs/smb/server/smbacl.c b/fs/smb/server/smbacl.c
-index 11accc6..8514e3d 100644
+index 8514e3d..13d4305 100644
 --- a/fs/smb/server/smbacl.c
 +++ b/fs/smb/server/smbacl.c
-@@ -587,6 +587,9 @@ static int parse_dacl(const struct mnt_idmap *idmap,
- 		bool deny;
- 		int tag;
+@@ -654,9 +654,14 @@ static int parse_dacl(const struct mnt_idmap *idmap,
+ 				ACL_GROUP_OBJ : ACL_GROUP;
+ 		} else {
+ 			ksmbd_debug(SMB, "SID has no uid or gid\n");
++			if (deny)
++				fattr->cf_deny_lost = true;
+ 			continue;
+ 		}
  
-+		/* Each ACE may go through the entries of all before it */
-+		cond_resched();
++		if (deny && (tag == ACL_USER || tag == ACL_GROUP))
++			fattr->cf_deny_named = true;
 +
- 		ace = &sd->aces[i];
- 		/* ksmbd maps no object ACE, so an SD that has one is refused */
- 		if (ace->obj_len || ace->sid->num_subauth == 0) {
-@@ -689,7 +692,10 @@ static int parse_dacl(const struct mnt_idmap *idmap,
- 					~denied_perm(&acl_state.owner);
- 	if (!(seen & EFFECTIVE_OTHER))
- 		acl_state.other.allow = fattr->cf_mode & 0007;
--	/* The owner must be set to at least read-only. */
-+	/*
-+	 * The owner must be set to at least read-only, even if an ACE denies it:
-+	 * an open to change the DACL needs MAY_READ.
-+	 */
- 	acl_state.owner.allow |= ACL_READ;
+ 		if (!(ace->flags & INHERIT_ONLY_ACE)) {
+ 			add_ace_to_state(&acl_state, tag, &who, ace->mask, deny);
+ 			if (tag == ACL_USER_OBJ)
+@@ -1773,6 +1778,14 @@ int set_info_sec(struct ksmbd_conn *conn, struct ksmbd_tree_connect *tcon,
+ 			goto unlock;
+ 	}
  
- 	mode = acl_state.owner.allow << 6 | acl_state.group.allow << 3 |
-@@ -1732,20 +1738,26 @@ int set_info_sec(struct ksmbd_conn *conn, struct ksmbd_tree_connect *tcon,
- 	const struct mnt_idmap *idmap = mnt_idmap(path->mnt);
- 	struct iattr newattrs;
- 
-+	rc = mnt_want_write(path->mnt);
-+	if (rc)
-+		return rc;
++	/* Do not answer that a DENY is set if nothing will enforce it */
++	if (fattr.cf_deny_named && !IS_POSIXACL(inode))
++		fattr.cf_deny_lost = true;
++	if (fattr.cf_deny_lost && !store_sd) {
++		rc = -EOPNOTSUPP;
++		goto unlock;
++	}
 +
-+	/* What the SD leaves out is taken from the inode, so keep it as it is */
-+	inode_lock(inode);
- 	fattr.cf_uid = inode->i_uid;
- 	fattr.cf_gid = inode->i_gid;
- 	fattr.cf_mode = inode->i_mode;
- 
- 	rc = parse_sec_desc(idmap, pntsd, ntsd_len, &fattr, &sd);
- 	if (rc)
--		goto out;
-+		goto unlock;
- 	if (fattr.cf_posix_mode && !dacl_requested) {
- 		fattr.cf_posix_mode = false;
- 		fattr.cf_mode = inode->i_mode;
- 	}
- 	if (fattr.cf_posix_mode && !posix_open) {
- 		rc = -EOPNOTSUPP;
--		goto out;
-+		goto unlock;
- 	}
- 
- 	/*
-@@ -1758,7 +1770,7 @@ int set_info_sec(struct ksmbd_conn *conn, struct ksmbd_tree_connect *tcon,
- 	if (store_sd) {
- 		rc = ksmbd_sd_encode(sd, &store, &store_len);
- 		if (rc)
--			goto out;
-+			goto unlock;
- 	}
- 
  	newattrs.ia_valid = ATTR_CTIME;
-@@ -1778,17 +1790,19 @@ int set_info_sec(struct ksmbd_conn *conn, struct ksmbd_tree_connect *tcon,
- 		newattrs.ia_mode = (inode->i_mode & ~0777) |
- 				   (fattr.cf_mode & 0777);
- 
--	rc = mnt_want_write(path->mnt);
--	if (rc)
--		goto out;
--
--	inode_lock(inode);
- 	/*
- 	 * An ACL that is equal to a mode sets the mode and removes the ACL.
- 	 * With an ACL the group bits of the mode are the mask, so they are not
- 	 * to be set unless the ACL is.
- 	 */
- 	if (IS_POSIXACL(inode) && sd->dacl == KSMBD_ACL_PRESENT) {
-+		/* If notify_change() would refuse, do not set the ACL either */
-+		rc = may_setattr(idmap, inode, newattrs.ia_valid);
-+		if (!rc)
-+			rc = setattr_prepare(idmap, path->dentry, &newattrs);
-+		if (rc)
-+			goto unlock;
-+
- 		if (!fattr.cf_acls)
- 			fattr.cf_acls = posix_acl_from_mode(fattr.cf_mode,
- 							    KSMBD_DEFAULT_GFP);
-@@ -1810,6 +1824,7 @@ int set_info_sec(struct ksmbd_conn *conn, struct ksmbd_tree_connect *tcon,
+ 	if (!uid_eq(fattr.cf_uid, inode->i_uid)) {
+ 		newattrs.ia_valid |= ATTR_UID;
+@@ -1819,8 +1832,11 @@ int set_info_sec(struct ksmbd_conn *conn, struct ksmbd_tree_connect *tcon,
+ 		if (!rc && S_ISDIR(inode->i_mode))
+ 			rc = set_posix_acl(idmap, path->dentry,
+ 					   ACL_TYPE_DEFAULT, fattr.cf_dacls);
+-		if (rc == -EOPNOTSUPP)
++		/* The mode alone is right unless a DENY needs the ACL */
++		if (rc == -EOPNOTSUPP && (!fattr.cf_deny_named || store_sd)) {
++			fattr.cf_deny_lost |= fattr.cf_deny_named;
+ 			rc = 0;
++		}
  	}
  	if (!rc)
  		rc = notify_change(idmap, path->dentry, &newattrs, NULL);
-+unlock:
- 	inode_unlock(inode);
- 	mnt_drop_write(path->mnt);
- 	if (rc)
+@@ -1837,9 +1853,9 @@ unlock:
+ 		/*
+ 		 * The CREATE context (type_check) stays best effort because
+ 		 * the file exists already. A filesystem without the xattr is
+-		 * not an error either.
++		 * not an error either. Both are if only the SD has a DENY.
+ 		 */
+-		if (type_check || rc == -EOPNOTSUPP)
++		if ((type_check || rc == -EOPNOTSUPP) && !fattr.cf_deny_lost)
+ 			rc = 0;
+ 	}
+ 
+diff --git a/fs/smb/server/smbacl.h b/fs/smb/server/smbacl.h
+index b14bbae..eb96390 100644
+--- a/fs/smb/server/smbacl.h
++++ b/fs/smb/server/smbacl.h
+@@ -45,6 +45,8 @@ struct smb_fattr {
+ 	kgid_t	cf_gid;
+ 	umode_t	cf_mode;
+ 	bool	cf_posix_mode;
++	bool	cf_deny_named;	/* an ACE denies a named user or group */
++	bool	cf_deny_lost;	/* an ACE denies someone without a uid or gid */
+ 	__le32 daccess;
+ 	struct posix_acl *cf_acls;
+ 	struct posix_acl *cf_dacls;
+-- 
+2.54.0 (Apple Git-157)
+

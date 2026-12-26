@@ -15,7 +15,7 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -qy --no-install-recommends qemu-system-x86 busybox-static \
-            samba samba-vfs-modules smbclient cifs-utils keyutils libnl-genl-3-200 acl attr \
+            samba samba-vfs-modules python3-samba smbclient cifs-utils keyutils libnl-genl-3-200 acl attr \
             build-essential bc bison flex libelf-dev libssl-dev dwarves ccache sparse \
             virtiofsd zstd kmod iproute2 >/dev/null
           sudo pip3 install -q --break-system-packages virtme-ng
@@ -67,10 +67,10 @@ jobs:
           path: ~/.cache/ccache
           key: ccache-dacl-${{ github.run_id }}
       - name: Run
-        timeout-minutes: 16
+        timeout-minutes: 20
         run: |
           for k in before earlier after; do
-            timeout 840 script -qec "vng -r $RUNNER_TEMP/$k --disable-microvm --user root --cpus 2 --memory 3G --rwdir $RUNNER_TEMP --exec 'sh $PWD/ksmbd.sh $RUNNER_TEMP > $RUNNER_TEMP/out/$k 2>&1'" /dev/null > $RUNNER_TEMP/out/$k.con 2>&1 < /dev/null &
+            timeout 1080 script -qec "vng -r $RUNNER_TEMP/$k --disable-microvm --user root --cpus 2 --memory 3G --rwdir $RUNNER_TEMP --exec 'sh $PWD/ksmbd.sh $RUNNER_TEMP > $RUNNER_TEMP/out/$k 2>&1'" /dev/null > $RUNNER_TEMP/out/$k.con 2>&1 < /dev/null &
           done
           wait || true
           for k in before earlier after; do echo "##### $k"; cat $RUNNER_TEMP/out/$k || true; tail -n 8 $RUNNER_TEMP/out/$k.con; done

@@ -4,6 +4,11 @@ R=$1/ksmbd-root; PATH=$PATH:$R/usr/sbin:$R/sbin; B=/run/k
 mkdir -p $B; mount -t tmpfs tmpfs $B; mkdir -p $B/m
 truncate -s 64M $B/img; mkfs.ext4 -q $B/img; mount -o loop,acl,user_xattr $B/img $B/m
 mkdir $B/m/n $B/m/x; chmod 777 $B/m $B/m/n $B/m/x
+mkdir $B/p $B/q; truncate -s 32M $B/pimg $B/qimg
+mkfs.ext4 -q $B/pimg; mount -o loop,noacl,user_xattr $B/pimg $B/p || echo "FAIL mount noacl"
+mkfs.minix -3 $B/qimg >/dev/null; mount -t minix -o loop $B/qimg $B/q || echo "FAIL mount minix"
+for i in p q; do mkdir $B/$i/a $B/$i/b; chmod 777 $B/$i $B/$i/a $B/$i/b; done
+grep $B/ /proc/mounts
 modprobe ksmbd
 cat > $B/k.conf <<C
 [global]
@@ -15,6 +20,20 @@ cat > $B/k.conf <<C
 	read only = no
 [x]
 	path = $B/m/x
+	read only = no
+	vfs objects = acl_xattr
+[p]
+	path = $B/p/a
+	read only = no
+[px]
+	path = $B/p/b
+	read only = no
+	vfs objects = acl_xattr
+[q]
+	path = $B/q/a
+	read only = no
+[qx]
+	path = $B/q/b
 	read only = no
 	vfs objects = acl_xattr
 C
@@ -91,5 +110,6 @@ for s in n x; do smb own $s "put $B/sec h" >/dev/null; smbcacls //127.0.0.1/$s h
 	smbcacls //127.0.0.1/$s h -m SMB3 -U own%pw --numeric | grep -c ^ACL; show $s h; done
 dmesg | grep -E 'KASAN|UBSAN|BUG:' | head -3
 sh $(dirname $0)/four.sh $B $D
+sh $(dirname $0)/deny.sh $B $D
 dmesg | grep -E 'KASAN|UBSAN|BUG:|WARNING:|possible|lockup|blocked for' | head
-echo "RESULT splats: $(dmesg | grep -cE 'KASAN|UBSAN|BUG:|WARNING:|possible circular|possible recursive|soft lockup|blocked for more')"
+echo "RESULT splats: $(dmesg | grep -v 'Speculative Return' | grep -cE 'KASAN|UBSAN|BUG:|WARNING:|possible circular|possible recursive|soft lockup|blocked for more')"
