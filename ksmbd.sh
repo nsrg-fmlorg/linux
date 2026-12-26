@@ -60,6 +60,7 @@ mk() { rm -f $B/m/$1/$2; echo secret > $B/m/$1/$2; chown own:smbg $B/m/$1/$2; ch
 mk n probe; smbcacls //127.0.0.1/n probe -m SMB3 -U own%pw --numeric
 O=$(smbcacls //127.0.0.1/n probe -m SMB3 -U own%pw --numeric | sed -n 's/^OWNER://p'); D=${O%-*}
 echo "domain $D"
+[ -e $(dirname $0)/quick ] && { sh $(dirname $0)/deny.sh $B $D; echo "RESULT splats: $(dmesg | grep -v "Speculative Return" | grep -cE "KASAN|UBSAN|BUG:|WARNING:|possible circular|possible recursive")"; exit; }
 BOB=$D-3002; OWN=$D-3000; ALL=S-1-1-0; GO=S-1-22-2-4001
 F=0x001f01ff; RD=0x00120089; WR=0x00120116
 i=0

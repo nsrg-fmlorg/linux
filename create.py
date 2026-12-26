@@ -22,13 +22,14 @@ bad = 'D:(D;;FA;;;S-1-5-21-1-2-3-1000)' + rest
 
 
 def create(share, name, sddl=None, disposition=2, options=0):
-    ctx = []
+    ctx = {}
     if sddl:
-        ctx = [(b'SecD', ndr_pack(security.descriptor.from_sddl(sddl, security.dom_sid(dom))))]
+        sd = ndr_pack(security.descriptor.from_sddl(sddl, security.dom_sid(dom)))
+        ctx = dict(CreateContexts=[(b'SecD', sd)])
     try:
         conn = libsmb.Conn('127.0.0.1', share, lp, creds)
         ret = conn.create_ex(name, DesiredAccess=0x001f01ff, ShareAccess=7, CreateOptions=options,
-                             CreateDisposition=disposition, CreateContexts=ctx)
+                             CreateDisposition=disposition, **ctx)
         conn.close(ret[0])
         return 'created'
     except NTSTATUSError as e:
