@@ -1322,6 +1322,22 @@ retry_wait:
 	}
 }
 
+/*
+ * Return true if the reshape has ended, but the superblock that says so is
+ * not on disk yet.  With external metadata nothing asks for one here.
+ */
+static bool reshape_end_unsaved(struct r10conf *conf)
+{
+	struct mddev *mddev = conf->mddev;
+	bool ret;
+
+	spin_lock_irq(&conf->device_lock);
+	ret = conf->reshape_progress == MaxSector && !mddev->external &&
+	      test_bit(MD_SB_CHANGE_PENDING, &mddev->sb_flags);
+	spin_unlock_irq(&conf->device_lock);
+	return ret;
+}
+
 static bool raid10_write_request(struct mddev *mddev, struct bio *bio,
 				 struct r10bio *r10_bio)
 {
@@ -1331,6 +1347,7 @@ static bool raid10_write_request(struct mddev *mddev, struct bio *bio,
 	int max_sectors;
 	bool atomic = bio->bi_opf & REQ_ATOMIC;
 
+retry:
 	if ((mddev_is_clustered(mddev) &&
 	     mddev->cluster_ops->area_resyncing(mddev, WRITE,
 						bio->bi_iter.bi_sector,
@@ -1365,6 +1382,20 @@ static bool raid10_write_request(struct mddev *mddev, struct bio *bio,
 		spin_lock_irq(&conf->device_lock);
 		conf->reshape_safe = mddev->reshape_position;
 		spin_unlock_irq(&conf->device_lock);
+	}
+
+	/*
+	 * After a crash the reshape would be started again from the last
+	 * reshape_position on disk, over this write.  raid10d writes the
+	 * superblock, and can be waiting for nr_pending in freeze_array(), so
+	 * do not hold the barrier here.
+	 */
+	if (test_bit(MD_RECOVERY_RESHAPE, &mddev->recovery) &&
+	    reshape_end_unsaved(conf)) {
+		allow_barrier(conf);
+		wait_event(mddev->sb_wait,
+			   !test_bit(MD_SB_CHANGE_PENDING, &mddev->sb_flags));
+		goto retry;
 	}
 
 	/* first select target devices under rcu_lock and
@@ -4888,6 +4919,8 @@ static void end_reshape(struct r10conf *conf)
 
 	/*
 	 * A superblock update must not see only a part of this.
+	 * Writes must wait for the update, as the reshape is started again
+	 * from the last reshape_position on disk after a crash.
 	 */
 	spin_lock(&conf->mddev->lock);
 	spin_lock_irq(&conf->device_lock);
@@ -4900,11 +4933,15 @@ static void end_reshape(struct r10conf *conf)
 	if (conf->mddev->delta_disks > 0 &&
 	    conf->mddev->resync_offset > conf->mddev->resync_max_sectors)
 		conf->mddev->resync_offset = conf->mddev->resync_max_sectors;
+	if (!conf->mddev->external)
+		set_mask_bits(&conf->mddev->sb_flags, 0,
+			      BIT(MD_SB_CHANGE_DEVS) | BIT(MD_SB_CHANGE_PENDING));
 	smp_wmb();
 	conf->reshape_progress = MaxSector;
 	conf->reshape_safe = MaxSector;
 	spin_unlock_irq(&conf->device_lock);
 	spin_unlock(&conf->mddev->lock);
+	md_wakeup_thread(conf->mddev->thread);
 
 	mddev_update_io_opt(conf->mddev, raid10_nr_stripes(conf));
 	conf->fullsync = 0;
