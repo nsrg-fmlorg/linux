@@ -8961,9 +8961,15 @@ static void end_reshape(struct r5conf *conf)
 			mddev->bitmap_ops->unplug(mddev, true);
 		}
 
+		/*
+		 * A superblock update must not see only a part of this.
+		 */
+		spin_lock(&conf->mddev->lock);
 		spin_lock_irq(&conf->device_lock);
 		conf->previous_raid_disks = conf->raid_disks;
 		md_finish_reshape(conf->mddev);
+		conf->mddev->layout = conf->algorithm;
+		conf->mddev->chunk_sectors = conf->chunk_sectors;
 		smp_wmb();
 		conf->reshape_progress = MaxSector;
 		conf->mddev->reshape_position = MaxSector;
@@ -8973,6 +8979,7 @@ static void end_reshape(struct r5conf *conf)
 			    !test_bit(In_sync, &rdev->flags))
 				WRITE_ONCE(rdev->recovery_offset, MaxSector);
 		spin_unlock_irq(&conf->device_lock);
+		spin_unlock(&conf->mddev->lock);
 		wake_up(&conf->wait_for_reshape);
 
 		mddev_update_io_opt(conf->mddev,
@@ -9014,9 +9021,6 @@ static void raid5_finish_reshape(struct mddev *mddev)
 					clear_bit(In_sync, &rdev->flags);
 			}
 		}
-		mddev->layout = conf->algorithm;
-		mddev->chunk_sectors = conf->chunk_sectors;
-		mddev->reshape_position = MaxSector;
 		mddev->delta_disks = 0;
 		mddev->reshape_backwards = 0;
 	}
