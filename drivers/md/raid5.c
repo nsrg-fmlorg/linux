@@ -8970,6 +8970,10 @@ static void end_reshape(struct r5conf *conf)
 		md_finish_reshape(conf->mddev);
 		conf->mddev->layout = conf->algorithm;
 		conf->mddev->chunk_sectors = conf->chunk_sectors;
+		if (!conf->mddev->external)
+			set_mask_bits(&conf->mddev->sb_flags, 0,
+				      BIT(MD_SB_CHANGE_DEVS) |
+				      BIT(MD_SB_CHANGE_PENDING));
 		smp_wmb();
 		conf->reshape_progress = MaxSector;
 		conf->mddev->reshape_position = MaxSector;
@@ -8981,6 +8985,7 @@ static void end_reshape(struct r5conf *conf)
 		spin_unlock_irq(&conf->device_lock);
 		spin_unlock(&conf->mddev->lock);
 		wake_up(&conf->wait_for_reshape);
+		md_wakeup_thread(conf->mddev->thread);
 
 		mddev_update_io_opt(conf->mddev,
 			conf->raid_disks - conf->max_degraded);
