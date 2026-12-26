@@ -1,5 +1,5 @@
 # A DENY that the file system cannot hold: refused, or stored and enforced?
-# n, x: ext4.  p, px: ext4 without ACLs.  q, qx: minix, without ACLs and xattrs.
+# n, x: ext4.  p, px: f2fs without ACLs.  q, qx: minix, without ACLs and xattrs.
 # x, px and qx have "vfs objects = acl_xattr".
 B=$1; D=$2; F=0x001f01ff; RD=0x00120089
 OWN="ACL:$D-3000:0x0/0x0/$F"; ALL="ACL:S-1-1-0:0x0/0x0/$RD"
@@ -11,7 +11,7 @@ t() { # title, SID of the DENY or -, aces
 	for s in n x p px q qx; do
 		f=$B/$(dir $s)/dn$n; echo secret > $f; chown own:smbg $f; chmod 640 $f; b=$(st $f)
 		e=$(smbcacls //127.0.0.1/$s dn$n -m SMB3 -U own%pw --numeric --set "$3" 2>&1); rc=$?; a=$(st $f)
-		back=$(smbcacls //127.0.0.1/$s dn$n -m SMB3 -U own%pw --numeric 2>&1 | grep -c "^ACL:$2:0x1/")
+		back=$(smbcacls //127.0.0.1/$s dn$n -m SMB3 -U own%pw --numeric 2>&1 | grep -c "^ACL:$2:1/")
 		smbclient //127.0.0.1/$s -m SMB3 -U bob%pw -c "get dn$n $B/got" 2>&1 | grep -q NT_STATUS && bob=- || bob=r
 		w=
 		if [ $rc != 0 ]; then

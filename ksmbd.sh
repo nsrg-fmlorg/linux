@@ -4,8 +4,8 @@ R=$1/ksmbd-root; PATH=$PATH:$R/usr/sbin:$R/sbin; B=/run/k
 mkdir -p $B; mount -t tmpfs tmpfs $B; mkdir -p $B/m
 truncate -s 64M $B/img; mkfs.ext4 -q $B/img; mount -o loop,acl,user_xattr $B/img $B/m
 mkdir $B/m/n $B/m/x; chmod 777 $B/m $B/m/n $B/m/x
-mkdir $B/p $B/q; truncate -s 32M $B/pimg $B/qimg
-mkfs.ext4 -q $B/pimg; mount -o loop,noacl,user_xattr $B/pimg $B/p || echo "FAIL mount noacl"
+mkdir $B/p $B/q; truncate -s 32M $B/qimg; truncate -s 256M $B/pimg
+mkfs.f2fs -q $B/pimg; mount -t f2fs -o loop,noacl $B/pimg $B/p || echo "FAIL mount noacl"
 mkfs.minix -3 $B/qimg >/dev/null; mount -t minix -o loop $B/qimg $B/q || echo "FAIL mount minix"
 for i in p q; do mkdir $B/$i/a $B/$i/b; chmod 777 $B/$i $B/$i/a $B/$i/b; done
 grep $B/ /proc/mounts

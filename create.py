@@ -3,13 +3,12 @@ import os, subprocess, sys
 from samba import credentials, ntstatus, NTSTATUSError
 from samba.dcerpc import security
 from samba.ndr import ndr_pack
-from samba.param import LoadParm
-from samba.samba3 import libsmb_samba_internal as libsmb
+from samba.samba3 import libsmb_samba_internal as libsmb, param
 
 dom, base = sys.argv[1:3]
 dirs = dict(n='m/n', x='m/x', p='p/a', px='p/b', q='q/a', qx='q/b')
-lp = LoadParm()
-lp.load_default()
+lp = param.get_context()
+lp.load('/etc/samba/smb.conf')
 creds = credentials.Credentials()
 creds.guess(lp)
 creds.set_username('own')

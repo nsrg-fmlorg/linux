@@ -15,7 +15,7 @@ jobs:
         run: |
           sudo apt-get update -q
           sudo apt-get install -qy --no-install-recommends qemu-system-x86 busybox-static \
-            samba samba-vfs-modules python3-samba smbclient cifs-utils keyutils libnl-genl-3-200 acl attr \
+            samba samba-vfs-modules python3-samba f2fs-tools smbclient cifs-utils keyutils libnl-genl-3-200 acl attr \
             build-essential bc bison flex libelf-dev libssl-dev dwarves ccache sparse \
             virtiofsd zstd kmod iproute2 >/dev/null
           sudo pip3 install -q --break-system-packages virtme-ng
