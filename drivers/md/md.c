@@ -9898,7 +9898,8 @@ static void md_finish_sync(struct mddev *mddev, enum sync_action action)
 		rcu_read_unlock();
 		break;
 	case ACTION_RESHAPE:
-		if (!test_bit(MD_RECOVERY_INTR, &mddev->recovery) &&
+		/* It can be interrupted after pers->sync_request() ended it */
+		if (mddev->reshape_position == MaxSector &&
 		    mddev->delta_disks > 0 &&
 		    mddev->pers->finish_reshape &&
 		    mddev->pers->size &&

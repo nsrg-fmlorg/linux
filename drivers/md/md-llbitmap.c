@@ -444,10 +444,15 @@ static sector_t llbitmap_personality_sync_size(struct llbitmap *llbitmap,
 {
 	struct mddev *mddev = llbitmap->mddev;
 
+	/*
+	 * After the end of a reshape, the new size has to be used at once, and
+	 * not only when llbitmap_reshape_finish() has replaced the old one.
+	 */
 	if (READ_ONCE(mddev->reshape_position) == MaxSector ||
 	    !mddev->private || !mddev->pers ||
 	    !mddev->pers->bitmap_sync_size)
-		return llbitmap->sync_size;
+		return previous ? llbitmap->sync_size :
+				  llbitmap->reshape_sync_size;
 	return mddev->pers->bitmap_sync_size(mddev, previous);
 }
 
@@ -465,9 +470,14 @@ static void llbitmap_refresh_reshape(struct llbitmap *llbitmap)
 {
 	unsigned long old_chunks = DIV_ROUND_UP_SECTOR_T(llbitmap->sync_size,
 						 llbitmap->chunksize);
-	sector_t blocks = llbitmap_personality_sync_size(llbitmap, false);
 	unsigned long chunksize = llbitmap->chunksize;
-	unsigned long chunks = DIV_ROUND_UP_SECTOR_T(blocks, chunksize);
+	unsigned long chunks;
+	sector_t blocks;
+
+	/* This is the size unless a reshape is active */
+	llbitmap->reshape_sync_size = llbitmap->sync_size;
+	blocks = llbitmap_personality_sync_size(llbitmap, false);
+	chunks = DIV_ROUND_UP_SECTOR_T(blocks, chunksize);
 
 	llbitmap->reshape_sync_size = blocks;
 	llbitmap->reshape_chunksize = chunksize;

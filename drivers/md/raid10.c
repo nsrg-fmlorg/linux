@@ -1351,7 +1351,9 @@ static bool raid10_write_request(struct mddev *mddev, struct bio *bio,
 	     : (bio->bi_iter.bi_sector + sectors > conf->reshape_safe &&
 		bio->bi_iter.bi_sector < conf->reshape_progress))) {
 		/* Need to update reshape_position in metadata */
+		spin_lock_irq(&conf->device_lock);
 		mddev->reshape_position = conf->reshape_progress;
+		spin_unlock_irq(&conf->device_lock);
 		set_mask_bits(&mddev->sb_flags, 0,
 			      BIT(MD_SB_CHANGE_DEVS) | BIT(MD_SB_CHANGE_PENDING));
 		md_wakeup_thread(mddev->thread);
@@ -1360,7 +1362,9 @@ static bool raid10_write_request(struct mddev *mddev, struct bio *bio,
 		wait_event(mddev->sb_wait,
 			   !test_bit(MD_SB_CHANGE_PENDING, &mddev->sb_flags));
 
+		spin_lock_irq(&conf->device_lock);
 		conf->reshape_safe = mddev->reshape_position;
+		spin_unlock_irq(&conf->device_lock);
 	}
 
 	/* first select target devices under rcu_lock and
@@ -4871,7 +4875,12 @@ static void end_reshape(struct r10conf *conf)
 {
 	struct mddev *mddev = conf->mddev;
 
-	if (test_bit(MD_RECOVERY_INTR, &conf->mddev->recovery))
+	/*
+	 * If another node of a cluster has completed the reshape, only this is
+	 * left to do, and it must not be skipped.
+	 */
+	if (test_bit(MD_RECOVERY_INTR, &conf->mddev->recovery) &&
+	    conf->reshape_progress != MaxSector)
 		return;
 
 	if (md_bitmap_enabled(mddev, false) &&
@@ -4882,13 +4891,25 @@ static void end_reshape(struct r10conf *conf)
 		mddev->bitmap_ops->unplug(mddev, true);
 	}
 
+	/*
+	 * A superblock update must not see only a part of this.
+	 */
+	spin_lock(&conf->mddev->lock);
 	spin_lock_irq(&conf->device_lock);
 	conf->prev = conf->geo;
 	md_finish_reshape(conf->mddev);
+	conf->mddev->layout = conf->mddev->new_layout;
+	conf->mddev->chunk_sectors = 1 << conf->geo.chunk_shift;
+	conf->mddev->reshape_position = MaxSector;
+	/* The space that was added still has to be resynced */
+	if (conf->mddev->delta_disks > 0 &&
+	    conf->mddev->resync_offset > conf->mddev->resync_max_sectors)
+		conf->mddev->resync_offset = conf->mddev->resync_max_sectors;
 	smp_wmb();
 	conf->reshape_progress = MaxSector;
 	conf->reshape_safe = MaxSector;
 	spin_unlock_irq(&conf->device_lock);
+	spin_unlock(&conf->mddev->lock);
 
 	mddev_update_io_opt(conf->mddev, raid10_nr_stripes(conf));
 	conf->fullsync = 0;
@@ -5016,17 +5037,19 @@ static void raid10_finish_reshape(struct mddev *mddev)
 	bool llbitmap = mddev->bitmap_id == ID_LLBITMAP &&
 		md_bitmap_enabled(mddev, false);
 
-	if (test_bit(MD_RECOVERY_INTR, &mddev->recovery))
+	/*
+	 * MD_RECOVERY_INTR may be set after end_reshape(), and then the
+	 * rest still has to be done.
+	 */
+	if (conf->reshape_progress != MaxSector)
 		return;
 
 	if (llbitmap && mddev->bitmap_ops->reshape_finish)
 		mddev->bitmap_ops->reshape_finish(mddev);
 
 	if (mddev->delta_disks > 0) {
-		if (mddev->resync_offset > mddev->resync_max_sectors) {
-			mddev->resync_offset = mddev->resync_max_sectors;
+		if (mddev->resync_offset != MaxSector)
 			set_bit(MD_RECOVERY_NEEDED, &mddev->recovery);
-		}
 		mddev->resync_max_sectors = mddev->array_sectors;
 	} else {
 		int d;
@@ -5041,9 +5064,6 @@ static void raid10_finish_reshape(struct mddev *mddev)
 				clear_bit(In_sync, &rdev->flags);
 		}
 	}
-	mddev->layout = mddev->new_layout;
-	mddev->chunk_sectors = 1 << conf->geo.chunk_shift;
-	mddev->reshape_position = MaxSector;
 	mddev->delta_disks = 0;
 	mddev->reshape_backwards = 0;
 }
