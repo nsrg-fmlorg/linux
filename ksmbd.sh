@@ -98,6 +98,8 @@ smbcacls //127.0.0.1/n d -m SMB3 -U own%pw --set "ACL:$BOB:0x1/0x3/$F,ACL:$OWN:0
 getfacl -pn $B/m/n/d; smb own n "put $B/sec d/f" >/dev/null; show n d/f
 python3 $(dirname $0)/rand.py $B $D n 60
 python3 $(dirname $0)/rand.py $B $D x 15
+echo "== a mode, read and set back"
+python3 $(dirname $0)/modes.py $B
 echo "== a directory's ACL, read and set back"
 mkdir $B/m/n/e; chown own:smbg $B/m/n/e; chmod 755 $B/m/n/e; setfacl -m u:bob:r-x,g::rwx $B/m/n/e; getfacl -cpn $B/m/n/e | tr '\n' ' '; echo
 L=$(smbcacls //127.0.0.1/n e -m SMB3 -U own%pw --numeric | grep ^ACL | paste -sd,); echo "$L"

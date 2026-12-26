@@ -1,4 +1,4 @@
-From 25d59a36fff08f7acf38ff82af6a6c545b6d37db Mon Sep 17 00:00:00 2001
+From 4bab3a88f7b8d8e095aba4b536de9a01f9da2ad0 Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Thu, 24 Dec 2026 00:23:41 +0900
 Subject: [PATCH 3/4] ksmbd: evaluate a DACL in order when mapping it to a
@@ -21,6 +21,8 @@ Also
 - compare with the owner and the group that the file has if the security
   descriptor has none, so that they are not added as named entries,
 - map ACEs for groups, S-1-22-2-<gid>, to group entries,
+- deny the owner or the group in the DACL shown for a mode like 0604 what
+  a later ACE would add, or it would come back as 0644,
 - use an ACE only for inheritance if it has INHERIT_ONLY_ACE,
 - take a DACL without ACEs as no access for anyone but the owner,
 - do not let the mask be empty if others have access, because
@@ -37,13 +39,13 @@ the owner can always read.
 Fixes: e2f34481b24d ("cifsd: add server-side procedures for SMB3")
 Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
 ---
- fs/smb/server/smbacl.c | 554 +++++++++++++++++++++++++++--------------
+ fs/smb/server/smbacl.c | 573 +++++++++++++++++++++++++++--------------
  fs/smb/server/vfs.c    |  40 ---
  fs/smb/server/vfs.h    |   2 -
- 3 files changed, 369 insertions(+), 227 deletions(-)
+ 3 files changed, 384 insertions(+), 231 deletions(-)
 
 diff --git a/fs/smb/server/smbacl.c b/fs/smb/server/smbacl.c
-index 97deb64..8514e3d 100644
+index 510cdf3..07ec455 100644
 --- a/fs/smb/server/smbacl.c
 +++ b/fs/smb/server/smbacl.c
 @@ -134,41 +134,6 @@ static void smb_copy_sid(struct smb_sid *dst, const struct smb_sid *src)
@@ -432,14 +434,6 @@ index 97deb64..8514e3d 100644
 +			ksmbd_debug(SMB, "SID has no uid or gid\n");
 +			continue;
 +		}
-+
-+		if (!(ace->flags & INHERIT_ONLY_ACE)) {
-+			add_ace_to_state(&acl_state, tag, &who, ace->mask, deny);
-+			if (tag == ACL_USER_OBJ)
-+				seen |= EFFECTIVE_OWNER;
-+			else if (tag == ACL_OTHER)
-+				seen |= EFFECTIVE_OTHER;
-+		}
  
 -			acl_state.owner.allow = ((acl_mode & 0700) >> 6) | 0004;
 -			acl_state.users->aces[acl_state.users->n].uid =
@@ -451,6 +445,14 @@ index 97deb64..8514e3d 100644
 -				temp_fattr.cf_uid;
 -			default_acl_state.users->aces[default_acl_state.users->n++].perms.allow =
 -				((acl_mode & 0700) >> 6) | 0004;
++		if (!(ace->flags & INHERIT_ONLY_ACE)) {
++			add_ace_to_state(&acl_state, tag, &who, ace->mask, deny);
++			if (tag == ACL_USER_OBJ)
++				seen |= EFFECTIVE_OWNER;
++			else if (tag == ACL_OTHER)
++				seen |= EFFECTIVE_OTHER;
++		}
++
 +		if (is_dir && (ace->flags & (OBJECT_INHERIT_ACE |
 +					     CONTAINER_INHERIT_ACE))) {
 +			add_ace_to_state(&default_acl_state, tag, &who,
@@ -482,7 +484,8 @@ index 97deb64..8514e3d 100644
 -		default_acl_state.users->aces[default_acl_state.users->n++].perms.allow =
 -			((mode & 0700) >> 6) | 0004;
 -	}
--
++	acl_state_to_perms(&acl_state, is_dir);
+ 
 -	if (group_found) {
 -		acl_state.group.allow = (mode & 0070) >> 3;
 -		acl_state.groups->aces[acl_state.groups->n].gid =
@@ -499,8 +502,7 @@ index 97deb64..8514e3d 100644
 -	if (others_found) {
 -		fattr->cf_mode &= ~(0007);
 -		fattr->cf_mode |= mode & 0007;
-+	acl_state_to_perms(&acl_state, is_dir);
- 
+-
 -		acl_state.other.allow = mode & 0007;
 -		default_acl_state.other.allow = mode & 0007;
 -	}
@@ -579,7 +581,64 @@ index 97deb64..8514e3d 100644
  	ret = 0;
  out:
  	free_acl_state(&acl_state);
-@@ -1555,6 +1712,17 @@ static unsigned int smb_parent_derived_rights(struct ksmbd_conn *conn,
+@@ -821,6 +978,9 @@ static void set_mode_dacl(const struct mnt_idmap *idmap,
+ 			  const struct smb_sid *pgrpsid,
+ 			  struct smb_fattr *fattr, struct smb_sid *sids)
+ {
++	umode_t owner = (fattr->cf_mode & 0700) >> 6;
++	umode_t group = (fattr->cf_mode & 0070) >> 3;
++	umode_t other = fattr->cf_mode & 0007;
+ 	struct ksmbd_ace *pace;
+ 	u16 num_aces = 0;
+ 
+@@ -832,6 +992,11 @@ static void set_mode_dacl(const struct mnt_idmap *idmap,
+ 		goto out;
+ 	}
+ 
++	/* A mode stops at the first class that one is in. A DACL does not. */
++	if ((group | other) & ~owner)
++		fill_deny_ace_for_sid(pace++, pownersid, 0,
++				      (group | other) & ~owner);
++
+ 	/* owner RID */
+ 	fill_ace_for_sid(pace++, pownersid, ACCESS_ALLOWED, 0,
+ 			 fattr->cf_mode, 0700);
+@@ -839,7 +1004,6 @@ static void set_mode_dacl(const struct mnt_idmap *idmap,
+ 	/* Group RID */
+ 	fill_ace_for_sid(pace++, pgrpsid,
+ 			 ACCESS_ALLOWED, 0, fattr->cf_mode, 0070);
+-	num_aces = 3;
+ 
+ 	if (S_ISDIR(fattr->cf_mode)) {
+ 		/* creator owner */
+@@ -849,12 +1013,15 @@ static void set_mode_dacl(const struct mnt_idmap *idmap,
+ 		/* creator group */
+ 		fill_ace_for_sid(pace++, &creator_group, ACCESS_ALLOWED,
+ 				 0x0b, fattr->cf_mode, 0070);
+-		num_aces = 5;
+ 	}
+ 
++	if (other & ~group)
++		fill_deny_ace_for_sid(pace++, pgrpsid, 0, other & ~group);
++
+ 	/* other */
+-	fill_ace_for_sid(pace, &sid_everyone, ACCESS_ALLOWED, 0,
++	fill_ace_for_sid(pace++, &sid_everyone, ACCESS_ALLOWED, 0,
+ 			 fattr->cf_mode, 0007);
++	num_aces = pace - sd->aces;
+ 
+ out:
+ 	sd->num_aces = num_aces;
+@@ -976,7 +1143,7 @@ int build_sec_desc(const struct mnt_idmap *idmap,
+ 			num_aces += 3 * fattr->cf_acls->a_count;
+ 			num_sids = fattr->cf_acls->a_count;
+ 		} else if (!ppntsd) {
+-			num_aces = 5;
++			num_aces = 7;
+ 		}
+ 		if (fattr->cf_dacls) {
+ 			num_aces += fattr->cf_dacls->a_count;
+@@ -1555,6 +1722,17 @@ static unsigned int smb_parent_derived_rights(struct ksmbd_conn *conn,
  	return rights & want;
  }
  
@@ -597,7 +656,7 @@ index 97deb64..8514e3d 100644
  int set_info_sec(struct ksmbd_conn *conn, struct ksmbd_tree_connect *tcon,
  		 const struct path *path, struct smb_ntsd *pntsd, int ntsd_len,
  		 bool type_check, bool posix_open,
-@@ -1570,20 +1738,26 @@ int set_info_sec(struct ksmbd_conn *conn, struct ksmbd_tree_connect *tcon,
+@@ -1570,20 +1748,26 @@ int set_info_sec(struct ksmbd_conn *conn, struct ksmbd_tree_connect *tcon,
  	const struct mnt_idmap *idmap = mnt_idmap(path->mnt);
  	struct iattr newattrs;
  
@@ -628,7 +687,7 @@ index 97deb64..8514e3d 100644
  	}
  
  	/*
-@@ -1596,15 +1770,15 @@ int set_info_sec(struct ksmbd_conn *conn, struct ksmbd_tree_connect *tcon,
+@@ -1596,15 +1780,15 @@ int set_info_sec(struct ksmbd_conn *conn, struct ksmbd_tree_connect *tcon,
  	if (store_sd) {
  		rc = ksmbd_sd_encode(sd, &store, &store_len);
  		if (rc)
@@ -647,7 +706,7 @@ index 97deb64..8514e3d 100644
  		newattrs.ia_valid |= ATTR_GID;
  		newattrs.ia_gid = fattr.cf_gid;
  	}
-@@ -1616,31 +1790,41 @@ int set_info_sec(struct ksmbd_conn *conn, struct ksmbd_tree_connect *tcon,
+@@ -1616,31 +1800,42 @@ int set_info_sec(struct ksmbd_conn *conn, struct ksmbd_tree_connect *tcon,
  		newattrs.ia_mode = (inode->i_mode & ~0777) |
  				   (fattr.cf_mode & 0777);
  
@@ -670,7 +729,8 @@ index 97deb64..8514e3d 100644
 +	 * With an ACL the group bits of the mode are the mask, so they are not
 +	 * to be set unless the ACL is.
 +	 */
-+	if (IS_POSIXACL(inode) && sd->dacl == KSMBD_ACL_PRESENT) {
++	if (IS_ENABLED(CONFIG_FS_POSIX_ACL) && IS_POSIXACL(inode) &&
++	    sd->dacl == KSMBD_ACL_PRESENT) {
 +		/* If notify_change() would refuse, do not set the ACL either */
 +		rc = may_setattr(idmap, inode, newattrs.ia_valid);
 +		if (!rc)

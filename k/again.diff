@@ -1,4 +1,4 @@
-From 184900e43c7e97ad3e523a71a35524bf1a172fba Mon Sep 17 00:00:00 2001
+From 17f83a8d0261a4d639051339eb72eeb93d61ed23 Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Thu, 24 Dec 2026 00:23:41 +0900
 Subject: [PATCH 4/4] ksmbd: refuse a DENY ACE for someone who cannot be mapped
@@ -18,9 +18,9 @@ Fixes: e2f34481b24d ("cifsd: add server-side procedures for SMB3")
 Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
 ---
  fs/smb/server/smb2pdu.c |  5 ++++-
- fs/smb/server/smbacl.c  | 27 ++++++++++++++++++++++++---
+ fs/smb/server/smbacl.c  | 28 +++++++++++++++++++++++++---
  fs/smb/server/smbacl.h  |  2 ++
- 3 files changed, 30 insertions(+), 4 deletions(-)
+ 3 files changed, 31 insertions(+), 4 deletions(-)
 
 diff --git a/fs/smb/server/smb2pdu.c b/fs/smb/server/smb2pdu.c
 index da42fab..0a5e4e8 100644
@@ -40,7 +40,7 @@ index da42fab..0a5e4e8 100644
  		if (rc == -ENOENT) {
  			if (test_share_config_flag(work->tcon->share_conf,
 diff --git a/fs/smb/server/smbacl.c b/fs/smb/server/smbacl.c
-index 8514e3d..835d0a2 100644
+index 07ec455..467388f 100644
 --- a/fs/smb/server/smbacl.c
 +++ b/fs/smb/server/smbacl.c
 @@ -15,6 +15,7 @@
@@ -74,12 +74,13 @@ index 8514e3d..835d0a2 100644
  		if (!(ace->flags & INHERIT_ONLY_ACE)) {
  			add_ace_to_state(&acl_state, tag, &who, ace->mask, deny);
  			if (tag == ACL_USER_OBJ)
-@@ -1773,6 +1780,17 @@ int set_info_sec(struct ksmbd_conn *conn, struct ksmbd_tree_connect *tcon,
+@@ -1783,6 +1790,18 @@ int set_info_sec(struct ksmbd_conn *conn, struct ksmbd_tree_connect *tcon,
  			goto unlock;
  	}
  
 +	/* Do not answer that a DENY is set if nothing will enforce it */
-+	if (fattr.cf_deny_named && !IS_POSIXACL(inode))
++	if (fattr.cf_deny_named &&
++	    (!IS_POSIXACL(inode) || !inode->i_op->set_acl))
 +		fattr.cf_deny_lost = true;
 +	if (fattr.cf_deny_lost &&
 +	    (!store_sd ||
@@ -92,7 +93,7 @@ index 8514e3d..835d0a2 100644
  	newattrs.ia_valid = ATTR_CTIME;
  	if (!uid_eq(fattr.cf_uid, inode->i_uid)) {
  		newattrs.ia_valid |= ATTR_UID;
-@@ -1819,8 +1837,11 @@ int set_info_sec(struct ksmbd_conn *conn, struct ksmbd_tree_connect *tcon,
+@@ -1830,8 +1849,11 @@ int set_info_sec(struct ksmbd_conn *conn, struct ksmbd_tree_connect *tcon,
  		if (!rc && S_ISDIR(inode->i_mode))
  			rc = set_posix_acl(idmap, path->dentry,
  					   ACL_TYPE_DEFAULT, fattr.cf_dacls);
@@ -105,7 +106,7 @@ index 8514e3d..835d0a2 100644
  	}
  	if (!rc)
  		rc = notify_change(idmap, path->dentry, &newattrs, NULL);
-@@ -1837,9 +1858,9 @@ unlock:
+@@ -1848,9 +1870,9 @@ unlock:
  		/*
  		 * The CREATE context (type_check) stays best effort because
  		 * the file exists already. A filesystem without the xattr is
