@@ -1684,16 +1684,39 @@ struct ATTR_FILE_NAME *ni_fname_name(struct ntfs_inode *ni,
 {
 	struct ATTRIB *attr = NULL;
 	struct ATTR_FILE_NAME *fname;
+	struct ATTR_FILE_NAME *other = NULL;
+	struct ATTR_LIST_ENTRY *other_le = NULL;
+	struct mft_inode *other_mi = NULL;
+	struct ntfs_sb_info *sbi;
+	const u16 *upcase;
 
 	ni = ni->base;
+	sbi = ni->mi.sbi;
+	/*
+	 * With "nocase" the directory index finds the entry regardless of
+	 * case, so the name handed down here can differ in case from the one
+	 * in the record.  Compare with the upcase table, as the lookup does.
+	 * A record can hold two names of one directory that differ only in
+	 * case, made without "nocase": take the one in the same case first.
+	 */
+	upcase = sbi->options->nocase ? sbi->upcase : NULL;
 	if (le)
 		*le = NULL;
 
 	/* Enumerate all names. */
 next:
 	attr = ni_find_attr(ni, attr, le, ATTR_NAME, NULL, 0, NULL, mi);
-	if (!attr)
-		return NULL;
+	if (!attr) {
+		/* ni_find_attr() also returns NULL for a list it cannot follow. */
+		if (!other || is_bad_ni(ni))
+			return NULL;
+
+		if (le)
+			*le = other_le;
+		if (mi)
+			*mi = other_mi;
+		return other;
+	}
 
 	fname = resident_data_ex(attr, SIZEOF_ATTRIBUTE_FILENAME);
 	if (!fname)
@@ -1708,9 +1731,21 @@ next:
 	if (uni->len != fname->name_len)
 		goto next;
 
-	if (ntfs_cmp_names(uni->name, uni->len, fname->name, uni->len, NULL,
+	if (ntfs_cmp_names(uni->name, uni->len, fname->name, uni->len, upcase,
 			   false))
 		goto next;
+
+	if (upcase &&
+	    memcmp(uni->name, fname->name, uni->len * sizeof(__le16))) {
+		if (!other) {
+			other = fname;
+			if (le)
+				other_le = *le;
+			if (mi)
+				other_mi = *mi;
+		}
+		goto next;
+	}
 	return fname;
 }
 
