@@ -2864,6 +2864,38 @@ bool ni_remove_name_undo(struct ntfs_inode *dir_ni, struct ntfs_inode *ni,
 }
 
 /*
+ * ni_check_new_name - With "nocase", check that a new name is not in the
+ * directory in another case.
+ *
+ * The lookup finds a name in any case, so the dentry of such a name is not
+ * negative.  It can be if it is older than the other name: the name was then
+ * made through a dentry of its own, because ntfs_d_compare() could not compare
+ * the two.  indx_insert_entry() does not look at the case of the names.
+ */
+int ni_check_new_name(struct ntfs_inode *dir_ni, const struct NTFS_DE *de)
+{
+	struct ntfs_sb_info *sbi = dir_ni->mi.sbi;
+	struct ntfs_fnd *fnd;
+	struct NTFS_DE *e;
+	int err, diff;
+
+	if (!ntfs_nocase(sbi))
+		return 0;
+
+	fnd = fnd_get();
+	if (!fnd)
+		return -ENOMEM;
+
+	err = indx_find(&dir_ni->dir, dir_ni, NULL, de + 1,
+			le16_to_cpu(de->key_size), sbi, &diff, &e, fnd);
+	if (!err && !diff)
+		err = -EEXIST;
+
+	fnd_put(fnd);
+	return err;
+}
+
+/*
  * ni_add_name - Add new name into MFT and into directory.
  */
 int ni_add_name(struct ntfs_inode *dir_ni, struct ntfs_inode *ni,

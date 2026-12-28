@@ -587,6 +587,11 @@ static int ntfs_rename(const struct mnt_idmap *idmap, struct inode *dir,
 					 &target_de2, &undo_step);
 		if (err)
 			goto out_unlock;
+	} else {
+		/* The other names in the case of a target stay beside it. */
+		err = ni_check_new_name(new_dir_ni, new_de);
+		if (err)
+			goto out_unlock;
 	}
 
 	err = ni_rename(dir_ni, new_dir_ni, ni, de, new_de);

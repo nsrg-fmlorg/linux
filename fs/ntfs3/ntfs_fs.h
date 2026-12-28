@@ -651,6 +651,7 @@ bool ni_remove_name_undo(struct ntfs_inode *dir_ni, struct ntfs_inode *ni,
 			 struct NTFS_DE *de, struct NTFS_DE *de2,
 			 int undo_step);
 
+int ni_check_new_name(struct ntfs_inode *dir_ni, const struct NTFS_DE *de);
 int ni_add_name(struct ntfs_inode *dir_ni, struct ntfs_inode *ni,
 		struct NTFS_DE *de);
 

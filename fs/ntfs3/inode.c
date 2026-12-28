@@ -1678,6 +1678,10 @@ int ntfs_create_inode(const struct mnt_idmap *idmap, struct inode *dir,
 	if (err)
 		goto out4;
 
+	err = ni_check_new_name(dir_ni, new_de);
+	if (err)
+		goto out4;
+
 	mi_get_ref(&ni->mi, &new_de->ref);
 
 	fname = (struct ATTR_FILE_NAME *)(new_de + 1);
@@ -2042,6 +2046,10 @@ int ntfs_link_inode(struct inode *inode, struct dentry *dentry)
 
 	/* Construct 'de'. */
 	err = fill_name_de(sbi, de, &dentry->d_name, NULL);
+	if (err)
+		goto out;
+
+	err = ni_check_new_name(ntfs_i(d_inode(dentry->d_parent)), de);
 	if (err)
 		goto out;
 
