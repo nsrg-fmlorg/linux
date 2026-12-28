@@ -1,94 +1,50 @@
+From a1b1cc5d7021945a9c5f74c98d6414840461944a Mon Sep 17 00:00:00 2001
+From: Showta Ishizaki <zakinko@snowrabbit.org>
+Date: Mon, 28 Dec 2026 18:00:00 +0900
+Subject: [PATCH 1/3] fs/ntfs3: do not shift a resident attribute when
+ inserting a range
+
+After the new range is in place, attr_insert_range() adds its length to
+nres.svcn and nres.evcn of every unnamed $DATA attribute that follows.
+It does not look whether the attribute is non-resident.  A volume on
+which a resident $DATA follows the segment is damaged, and the two
+fields are then not part of the attribute.
+
+Fail with EINVAL and mark the inode bad, as the function does for the
+other things it finds wrong in the segments.  The loop that takes the
+insertion back after an error gets the same check.
+
+Fixes: aa30eccb24e5 ("fs/ntfs3: Fallocate (FALLOC_FL_INSERT_RANGE) implementation")
+Cc: stable@vger.kernel.org
+Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
+---
+ fs/ntfs3/attrib.c | 6 ++++++
+ 1 file changed, 6 insertions(+)
+
 diff --git a/fs/ntfs3/attrib.c b/fs/ntfs3/attrib.c
-index 00ff5b111e8..044086dd314 100644
+index d249725..c166ecb 100644
 --- a/fs/ntfs3/attrib.c
 +++ b/fs/ntfs3/attrib.c
-@@ -763,7 +763,7 @@ pack_runs:
- 			 * the same size. Validate the on-disk size before using
- 			 * it to step back.
- 			 */
--			if (le_sz > PtrOffset(ni->attr_list.le, le)) {
-+			if (le_sz > PtrOffset(ni->base->attr_list.le, le)) {
- 				err = -EINVAL;
- 				goto bad_inode;
- 			}
-@@ -1282,7 +1282,7 @@ repack:
- 			goto ok;
- 		}
- 		/* Add new segment [next_svcn : evcn1 - next_svcn). */
--		if (!ni->attr_list.size) {
-+		if (!ni->base->attr_list.size) {
- 			err = ni_create_attr_list(ni);
- 			if (err)
- 				goto undo1;
-@@ -1378,7 +1378,7 @@ repack:
- 		goto out;
+@@ -2922,6 +2922,10 @@ int attr_insert_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
  
- 	le->vcn = cpu_to_le64(next_svcn);
--	ni->attr_list.dirty = true;
-+	ni->base->attr_list.dirty = true;
- 	mi->dirty = true;
- 	next_svcn = le64_to_cpu(attr->nres.evcn) + 1;
- 
-@@ -1913,7 +1913,7 @@ repack:
- 			goto ok;
- 		}
- 		/* Add new segment [next_svcn : evcn1 - next_svcn). */
--		if (!ni->attr_list.size) {
-+		if (!ni->base->attr_list.size) {
- 			err = ni_create_attr_list(ni);
- 			if (err)
- 				goto out;
-@@ -1992,7 +1992,7 @@ repack:
- 		goto out;
- 
- 	le->vcn = cpu_to_le64(next_svcn);
--	ni->attr_list.dirty = true;
-+	ni->base->attr_list.dirty = true;
- 	mi->dirty = true;
- 
- 	next_svcn = le64_to_cpu(attr->nres.evcn) + 1;
-@@ -2376,7 +2376,7 @@ int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
- 			attr->nres.evcn = cpu_to_le64(evcn1 - 1 - len);
- 			if (le) {
- 				le->vcn = attr->nres.svcn;
--				ni->attr_list.dirty = true;
-+				ni->base->attr_list.dirty = true;
- 			}
- 			mi->dirty = true;
- 			goto next_attr;
-@@ -2420,7 +2420,7 @@ int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
- 				attr->nres.svcn = cpu_to_le64(vcn);
- 				if (le && attr->nres.svcn != le->vcn) {
- 					le->vcn = attr->nres.svcn;
--					ni->attr_list.dirty = true;
-+					ni->base->attr_list.dirty = true;
- 				}
- 			}
- 
-@@ -2480,7 +2480,7 @@ packed:
- 			if (evcn1 >= alen)
- 				break;
- 
--			if (le_sz > PtrOffset(ni->attr_list.le, le)) {
-+			if (le_sz > PtrOffset(ni->base->attr_list.le, le)) {
- 				err = -EINVAL;
- 				goto out;
- 			}
-@@ -2927,7 +2927,7 @@ int attr_insert_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
+ 	while ((attr = ni_enum_attr_ex(ni, attr, &le, &mi)) &&
+ 	       attr->type == ATTR_DATA && !attr->name_len) {
++		if (!attr->non_res) {
++			err = -EINVAL;
++			goto bad_inode;
++		}
+ 		le64_add_cpu(&attr->nres.svcn, len);
  		le64_add_cpu(&attr->nres.evcn, len);
  		if (le) {
- 			le->vcn = attr->nres.svcn;
--			ni->attr_list.dirty = true;
-+			ni->base->attr_list.dirty = true;
- 		}
- 		mi->dirty = true;
- 	}
-@@ -3022,7 +3022,7 @@ undo_insert_range:
+@@ -3017,6 +3021,8 @@ int attr_insert_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
+ 
+ 	while ((attr = ni_enum_attr_ex(ni, attr, &le, &mi)) &&
+ 	       attr->type == ATTR_DATA && !attr->name_len) {
++		if (!attr->non_res)
++			goto bad_inode;
+ 		le64_sub_cpu(&attr->nres.svcn, len);
  		le64_sub_cpu(&attr->nres.evcn, len);
  		if (le) {
- 			le->vcn = attr->nres.svcn;
--			ni->attr_list.dirty = true;
-+			ni->base->attr_list.dirty = true;
- 		}
- 		mi->dirty = true;
- 	}
+-- 
+2.54.0 (Apple Git-157)
+

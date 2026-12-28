@@ -34,17 +34,12 @@ w() {
 }
 all() { ls $P | grep -E "^$1-[0-9]+\.diff$"; }
 case $1 in
-a) out plainm; w $(all send); out sendm; w coll-1.diff coll-2.diff colls-3.diff coll-4.diff colls-5.diff; out scm;;
-b) w $(all coll); out collm; w $(all str); out cstrm;;
-x) w $(all coll) $(all str);;	# the same with LCNs of 64 bits, warnings only
-c) w $(all s01) s02-1.diff vcn-1.diff $(all lbl) $(all dl); out fivem;;
-d) s $(all v2); out v2m; w $(all lbl) dl-1.diff dla-2.diff; out v2fm;;
-e) s $(all v2); w $(all del); out v2dm;;
-f) s $(all l); out l2m; s $(all coll); out lcm; s str-1.diff; out lcs1m; s str-2.diff; out lcsm; s $(all dell); out lcsdm;;
-g) w hdr-1.diff; git checkout -q .; w frm-1.diff;;	# each on its own, warnings only
-h) out plainm; s shao-1.diff; out shaom; s frm-1.diff; out shfm; s cho-1.diff; out shfcm;;
-i) for p in $(all l | head -13); do s $p; out p${p%.diff}m; done;;	# after each of the diffs from the list
-n) out nplainm; w s02-1.diff; git checkout -q .; w vcn-1.diff; s s02-1.diff; out ntwom; git checkout -q .; w hdr-1.diff; out nhdrm;;	# on the master of 2026-12-28, each set on its own
+# On the master of 2026-12-28.
+p) out nplainm; s shao-1.diff; out nshaom; s cho-1.diff; out nshcm; s frm-1.diff; out nshcfm;;	# the two from the list, then the frame
+q) w frm-1.diff; out nfrmm; s shao-1.diff; out nshfm;;	# the frame on its own
+r) w $(all coll); out ncollm; w $(all str); out ncstrm; s shao-1.diff frm-1.diff; out nallm;;
+x) w $(all coll) $(all str); git checkout -q .; s $(all coll) need16.diff; out ncollxm;;	# LCNs of 64 bits
+t) s $(all l); out l2nm; s $(all coll); out lcnm; s str-1.diff; out lcs1nm; s str-2.diff; out lcs2nm; s str-3.diff; out lcsnm;;	# after the diffs from the list
 *) exit 1;;
 esac
 git diff --stat | tail -3; ccache -s | head -8

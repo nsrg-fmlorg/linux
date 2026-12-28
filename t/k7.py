@@ -337,6 +337,111 @@ def s_meta():
 		os.sync(); um(); st1 = d.st(); mnt(opt); e = err(lambda: sorted(os.listdir(M))); um()
 		r = sh('ntfsfix -n %s' % IMG, True); note('  before %s; after %s; a new mount lists %s; ntfsfix -n: rc %d %s' % (st0, st1, e, r.returncode, (r.stdout + r.stderr).strip().splitlines()[-1:])); dmesg(BADMSG, 8)
 
+def border_file():
+	"""f, sparse, made by ntfs-3g on the volume whose free space is single clusters; ntfs3 writes its 900 clusters from the end. Returns the contents."""
+	fragfree(); g3(); fd = os.open(M + '/f', os.O_WRONLY | os.O_CREAT); os.pwrite(fd, b'x', 8 << 20); os.close(fd); g3um(); mnt(); os.truncate(M + '/f', 0); os.sync(); um()
+	mnt('sparse')
+	with open(M + '/f', 'wb', 0) as f:
+		for i in range(900)[::-1]:
+			os.pwrite(f.fileno(), A[(i * C + 7) % (1 << 19):][:C], i * C); os.fsync(f.fileno())
+	os.sync(); um(); return bytearray(b''.join(A[(i * C + 7) % (1 << 19):][:C] for i in range(900)))
+
+def s_fnosp():
+	"""No room for the frame: a hole over the border of two segments, the volume filled up, then writes into the hole."""
+	want = border_file(); s0 = segs('f'); p = M + '/f'; q = s0[1]; o = q[0] - 20
+	mnt('sparse'); fd = os.open(p, os.O_WRONLY); r = err(lambda: d.falloc(fd, d.KEEP | d.PUNCH, o * C, 40 * C)); os.close(fd); want[o * C:(o + 40) * C] = bytes(40 * C); os.sync()
+	with open(M + '/fill2', 'wb', 0) as f:
+		for n in (1 << 20, C):
+			while err(lambda: f.write(bytes(n))) == n:
+				pass
+		err(lambda: os.fsync(f.fileno()))
+	os.sync(); note('  segments %s; hole of 40 clusters at %d: %s; free after filling the volume: %d clusters' % ([x[:2] for x in s0], o, r, os.statvfs(M).f_bfree))
+	def look(j, b):
+		g = err(lambda: open(p, 'rb').read())
+		if not isinstance(g, bytes):
+			return g
+		rest = g[:j * C] + g[(j + 1) * C:] == bytes(want[:j * C] + want[(j + 1) * C:]); c = g[j * C:(j + 1) * C]
+		return '%s, the rest %s' % ('the new data' if c == b else 'still a hole' if c == bytes(C) else 'WRONG', 'right' if rest else 'WRONG')
+	for j in (q[0] + 1, q[0] - 3, q[0] + 17, q[0] - 19):
+		fd = os.open(p, os.O_WRONLY); b = B[j * C % (1 << 18):][:C]; w = err(lambda: os.pwrite(fd, b, j * C)); e = err(lambda: os.fsync(fd)); os.close(fd); x = look(j, b); err(os.sync); um(); st = d.st(); m = meta(); mnt('sparse,force'); y = look(j, b)
+		if 'new data' in y:
+			want[j * C:(j + 1) * C] = b
+		bad = 'WRONG' in x + y or not st.startswith(CLEAN) or m or not ('rest' in x and 'rest' in y)
+		note('  %swrite of cluster %d (segment (%d, %d)): %s, fsync %s; read: %s; after a new mount: %s; %s; %s' % ('BAD ' if bad else '', j, q[0], q[1], w, e, x, y, st, m or 'boot sector and $MFT right')); dmesg(BADMSG, 6)
+	um()
+
+def s_collfail():
+	"""Each allocation of a collapse or an insertion fails in turn. The file has to be as before or as after it, and nothing may be reported."""
+	import ctypes
+	failinit()
+	for kind, ins in (('normal', False), ('sparse', False), ('sparse', True)):
+		if kind == 'normal':
+			fresh('128M'); mnt()
+			with open(M + '/f', 'wb', 0) as f, open(M + '/g', 'wb', 0) as g:
+				for i in range(900):
+					b = A[(i * C + 7) % (1 << 19):][:C]
+					for h in (f, g):
+						os.pwrite(h.fileno(), b, i * C); os.fsync(h.fileno())
+			os.sync(); um(); want = b''.join(A[(i * C + 7) % (1 << 19):][:C] for i in range(900))
+		else:
+			want = bytes(border_file())
+		s0 = segs('f'); n = s0[0][1] + 1; n2 = s0[1][1] + 1; o, l = (n, 3) if ins else (0, n2 + 10)
+		if kind == 'sparse':
+			o, l = o // 16 * 16, max(16, l // 16 * 16)
+		new = want[:o * C] + bytes(l * C) + want[o * C:] if ins else want[:o * C] + want[(o + l) * C:]; keep(); res = {}; opt = 'sparse' if kind == 'sparse' else ''; p = M + '/f'
+		def state():
+			g = err(lambda: open(p, 'rb').read())
+			return g if not isinstance(g, bytes) else 'as before' if g == want else 'as after' if g == new else 'WRONG, %d bytes' % len(g)
+		for k in range(1, 300):
+			again(opt); fd = os.open(p, os.O_RDWR); r, e, more = nth(k, 'fallocate', fd, 0x20 if ins else d.COLLAPSE, ctypes.c_long(o * C), ctypes.c_long(l * C)); os.close(fd)
+			a = state(); err(os.sync); um(); st = d.st(); mnt(opt + ',force' if opt else 'force'); b = state(); um()
+			res.setdefault((e, a, b, st if not st.startswith(CLEAN) else 'clusters right'), []).append(k); dmesg('KASAN|BUG:|NULL|WARNING|Oops', 6)
+			if not more:
+				break
+		note('  %s file, %s of %d clusters at %d, segments %s: %d allocations' % (kind, 'insertion' if ins else 'collapse', l, o, [x[:2] for x in s0], k))
+		for t, ks in res.items():
+			note('    %sfallocate %s; read: %s; after a new mount: %s; %s: allocations %s' % ('BAD ' if 'WRONG' in t[1] + t[2] else '', *t, ks if len(ks) < 12 else '%s ... %s (%d)' % (ks[:5], ks[-3:], len(ks))))
+
+def s_collrace():
+	"""Collapse, insert, punch, write and read at the same time in a sparse file with many segments."""
+	import random, threading, time
+	border_file(); s0 = segs('f'); mnt('sparse'); p = M + '/f'; stop = time.time() + 90; cnt = {}
+	def fa(mode):
+		def f(r):
+			fd = os.open(p, os.O_RDWR)
+			try:
+				d.falloc(fd, mode, r.randrange(0, max(1, os.fstat(fd).st_size // C // 16 - 1)) * 16 * C, 16 * C)
+			finally:
+				os.close(fd)
+		return f
+	def wr(r):
+		fd = os.open(p, os.O_WRONLY)
+		try:
+			os.pwrite(fd, B[:C], r.randrange(900) * C)
+		finally:
+			os.close(fd)
+	def loop(name, fn):
+		r = random.Random(name)
+		while time.time() < stop:
+			e = err(lambda: fn(r)); k = (name, e if isinstance(e, str) else 'ok'); cnt[k] = cnt.get(k, 0) + 1
+	th = [threading.Thread(target=loop, args=a) for a in (('collapse', fa(d.COLLAPSE)), ('insert', fa(0x20)), ('punch', fa(d.KEEP | d.PUNCH)), ('write', wr), ('write 2', wr), ('read', lambda r: len(open(p, 'rb').read())))]
+	[t.start() for t in th]; [t.join() for t in th]
+	a = err(lambda: len(open(p, 'rb').read())); err(os.sync); um(); st = d.st(); m = meta(); s1 = err(lambda: [x[:2] for x in segs('f')]); mnt('sparse,force'); b = err(lambda: len(open(p, 'rb').read())); um()
+	note('  %s90 s: %s' % ('BAD ' if not st.startswith(CLEAN) or m or a != b or isinstance(a, str) else '', sorted(cnt.items())))
+	note('  segments %d -> %s; read %s bytes, after a new mount %s; %s; %s' % (len(s0), len(s1) if isinstance(s1, list) else s1, a, b, st, m or 'boot sector and $MFT right')); dmesg(BADMSG, 12)
+
+CL = ''
+def fresh(size='128M'):
+	sh('rm -f %s; truncate -s %s %s; mkntfs -F -Q -q %s -L T %s' % (IMG, size, IMG, CL, IMG))
+
+def s_coll512():
+	global C, CL
+	C, CL = 512, '-c 512'; collapse('normal, clusters of 512 bytes', '', 'f'); C, CL = 4096, ''
+
+def s_coll16k():
+	global C, CL
+	C, CL = 16384, '-c 16384'; collapse('normal, clusters of 16384 bytes', '', 'f'); C, CL = 4096, ''
+
 if __name__ == '__main__':
 	cur = sys.argv[3]
 	for k, v in list(vars(k5).items()) + list(vars(k5.k4).items()) + list(vars(rework).items()) + list(vars(d).items()) + list(globals().items()):

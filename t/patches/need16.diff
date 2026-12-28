@@ -1,0 +1,13 @@
+diff --git a/fs/ntfs3/attrib.c b/fs/ntfs3/attrib.c
+index 40619eb..b791c66 100644
+--- a/fs/ntfs3/attrib.c
++++ b/fs/ntfs3/attrib.c
+@@ -2140,7 +2140,7 @@ static bool attr_has_room(const struct mft_inode *mi, const struct ATTRIB *attr,
+ {
+ 	const struct ntfs_sb_info *sbi = mi->sbi;
+ 	/* The header, the length, the LCN, which has a sign, and the last 0. */
+-	u32 need = 4 + (u32)fls64(sbi->used.bitmap.nbits - 1) / 8;
++	u32 need = 16;
+ 	u32 room = le32_to_cpu(attr->size) - le16_to_cpu(attr->nres.run_off);
+ 
+ 	if (grow)

@@ -1,3 +1,37 @@
+From 8b74ce57582563664a3bac025f52ebdfef7cecf6 Mon Sep 17 00:00:00 2001
+From: Showta Ishizaki <zakinko@snowrabbit.org>
+Date: Fri, 25 Dec 2026 18:00:00 +0900
+Subject: [PATCH 3/5] fs/ntfs3: check the segments before collapsing a range
+
+attr_collapse_range() and attr_punch_hole() use ni_enum_attr_ex() to get
+the next segment of $DATA.  It returns the attribute that comes next,
+whatever that is, and neither function looks at its type, its name or its
+VCN.  If a segment is missing on a damaged or crafted volume, the next one
+can be a stream or an extended attribute, and it is changed as if it
+belonged to the file.  I have seen the stream lose clusters, and other
+attributes of the record overwritten, while fallocate() returned 0.
+
+Both functions look up the segment they begin with by its VCN.  If there
+is a further segment for clusters that another one already has, that can
+be the wrong one.  Then clusters were freed that the file still used.
+
+Both free clusters and change the segments one after the other, so it is
+too late to find out in the loop.  Before the first change, walk through
+all segments from the first one, and return EINVAL if one is missing, if
+one has no clusters or ends at a VCN that does not fit into CLST, or if
+there is one more after the last.  A file without an attribute list can
+have only one segment.  Begin the loop with the segment found there.
+
+attr_insert_range() already stops at another attribute in its loop, and
+does not free clusters.
+
+Fixes: be71b5cba2e6 ("fs/ntfs3: Add attrib operations")
+Cc: stable@vger.kernel.org
+Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
+---
+ fs/ntfs3/attrib.c | 137 ++++++++++++++++++++++++++++++++--------------
+ 1 file changed, 96 insertions(+), 41 deletions(-)
+
 diff --git a/fs/ntfs3/attrib.c b/fs/ntfs3/attrib.c
 index 7f8da713461..e870cad575c 100644
 --- a/fs/ntfs3/attrib.c

@@ -1,3 +1,43 @@
+From 8bf01774265579df4cdb82e23b982da26dc25a3c Mon Sep 17 00:00:00 2001
+From: Showta Ishizaki <zakinko@snowrabbit.org>
+Date: Fri, 25 Dec 2026 18:00:00 +0900
+Subject: [PATCH 4/5] fs/ntfs3: keep the first segment when a collapse empties
+ it
+
+A file with many runs has its $DATA in several segments, and only the
+first one has room for the sizes.  If FALLOC_FL_COLLAPSE_RANGE takes all
+clusters of the first segment, attr_collapse_range() removes that segment
+and makes the next one the first.  attr_b still points to where the first
+segment was, so the new sizes are written there, and the segment that is
+the first now has no sizes.
+
+fallocate() returns 0, but the file cannot be read afterwards.  This does
+not need a crafted volume.  With a file of 900 clusters, written with an
+fsync() after each cluster in turn with a second file, the first segment
+had 196 clusters.  After collapsing these, read() returned EINVAL until
+the next mount, and then the file had its old size again.
+
+Keep the first segment, but empty its mapping pairs, so that the clusters
+are not listed there any more when they are free.  Then put the runs of the
+first segment that is left into it.  If they fit, that segment is removed
+instead, otherwise it keeps the rest.
+
+mi_pack_runs() fails if there is no room for the first run.  This can
+happen on a normal volume, if the MFT record is full and the run is longer
+or lies further back than the one that was there.  The clusters are free
+by then, so take only the first 64 clusters of the run in this case.  Their
+mapping pairs need at most 8 bytes, and that much is always there, if the
+volume has less than 2^39 clusters.  With CONFIG_NTFS3_64BIT_CLUSTER it can
+have more, and the LCN can need more bytes.  So check for the room before
+the first change, and return ENOSPC if it is missing.
+
+Fixes: be71b5cba2e6 ("fs/ntfs3: Add attrib operations")
+Cc: stable@vger.kernel.org
+Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
+---
+ fs/ntfs3/attrib.c | 181 +++++++++++++++++++++++++++++++++++++++++-----
+ 1 file changed, 161 insertions(+), 20 deletions(-)
+
 diff --git a/fs/ntfs3/attrib.c b/fs/ntfs3/attrib.c
 index e870cad575c..b4cdefb8a41 100644
 --- a/fs/ntfs3/attrib.c

@@ -1,40 +1,156 @@
 {
+ "c": [
+  "p",
+  "q",
+  "r",
+  "x",
+  "t"
+ ],
+ "w": true,
  "x": [
   {
-   "c": "n",
+   "c": "p",
    "k": "nplainm",
    "t": "k7",
-   "s": "tag"
+   "s": "smin coll512 coll16k"
   },
   {
-   "c": "n",
-   "k": "ntwom",
-   "t": "k7",
-   "s": "tag dlink nameu"
+   "c": "p",
+   "k": "nplainm",
+   "t": "k8",
+   "s": "layout"
   },
   {
-   "c": "n",
-   "k": "nhdrm",
+   "c": "p",
+   "k": "nshaom",
    "t": "k7",
-   "s": "tag coll collsp shole"
+   "s": "smin shole sholeg fnosp"
+  },
+  {
+   "c": "q",
+   "k": "nshfm",
+   "t": "k7",
+   "s": "smin shole sholeg fnosp"
+  },
+  {
+   "c": "q",
+   "k": "nfrmm",
+   "t": "k7",
+   "s": "shole coll collsp"
+  },
+  {
+   "c": "p",
+   "k": "nshcm",
+   "t": "k8",
+   "s": "frame3g frame"
+  },
+  {
+   "c": "p",
+   "k": "nshcfm",
+   "t": "k8",
+   "s": "frame3g frame"
+  },
+  {
+   "c": "p",
+   "k": "nshcfm",
+   "t": "k7",
+   "s": "smin shole sholeg fnosp"
+  },
+  {
+   "c": "r",
+   "k": "ncollm",
+   "t": "k7",
+   "s": "coll collsp coll512 coll16k"
+  },
+  {
+   "c": "r",
+   "k": "ncollm",
+   "t": "k7",
+   "s": "collfail"
+  },
+  {
+   "c": "r",
+   "k": "ncollm",
+   "t": "k8",
+   "s": "layout"
+  },
+  {
+   "c": "r",
+   "k": "ncollm",
+   "t": "k8",
+   "s": "full colstale"
+  },
+  {
+   "c": "x",
+   "k": "ncollxm",
+   "t": "k8",
+   "s": "full"
+  },
+  {
+   "c": "r",
+   "k": "ncstrm",
+   "t": "k7",
+   "s": "coll collsp"
+  },
+  {
+   "c": "r",
+   "k": "nallm",
+   "t": "k7",
+   "s": "collrace coll collsp shole sholeg"
+  },
+  {
+   "c": "r",
+   "k": "nallm",
+   "t": "k7",
+   "s": "collfail"
+  },
+  {
+   "c": "r",
+   "k": "nallm",
+   "t": "k8",
+   "s": "layout"
+  },
+  {
+   "c": "t",
+   "k": "lcs1nm",
+   "t": "k7",
+   "s": "collst"
+  },
+  {
+   "c": "t",
+   "k": "lcs2nm",
+   "t": "k7",
+   "s": "collst collss"
+  },
+  {
+   "c": "t",
+   "k": "lcsnm",
+   "t": "k7",
+   "s": "coll collsp collst collss sholest"
+  },
+  {
+   "c": "t",
+   "k": "lcsnm",
+   "t": "k7",
+   "s": "collfail"
   }
  ],
  "b": [
   {
    "a": "s390",
-   "n": "base"
+   "n": "gbase"
   },
   {
    "a": "s390",
-   "n": "two"
+   "n": "gall"
   },
   {
    "a": "mips",
-   "n": "two"
+   "n": "gbase"
   },
   {
-   "a": "s390",
-   "n": "hdr"
+   "a": "mips",
+   "n": "gall"
   }
  ]
 }
