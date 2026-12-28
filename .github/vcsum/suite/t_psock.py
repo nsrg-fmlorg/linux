@@ -41,8 +41,10 @@ ETH_SUB = ("ip4/tcp", "ip4/udp", "ip6/tcp", "ip6/udp", "ip4/icmp",
 
 
 def run_dev(res, ent, pre, shapes, wrap, obs_off=0, never_keep=False,
-            gso=True, metas=FEW, moved_ok=False, drop_ok=False):
-    """@never_keep: a device af_packet cannot validate for."""
+            gso=True, metas=FEW, moved_ok=False, drop_ok=False,
+            gso_follows=False):
+    """@never_keep: a device af_packet cannot validate for.
+    @gso_follows: but for a GSO frame it finds the L3 header."""
     for sname, f in shapes:
         proto = None
         for mname in metas:
@@ -83,7 +85,7 @@ def run_dev(res, ent, pre, shapes, wrap, obs_off=0, never_keep=False,
             exp = expect_for(p, verdict, True, p.depth == 0 and p.known)
             if exp == {"KEEP"}:
                 exp = {"KEEP", "SEG"}
-            if never_keep:
+            if never_keep and not gso_follows:
                 exp = {"DROP"}
             judge(res, ent, "%s/%s/gso/%s" % (pre, sname, mname),
                   "%s, gso_size 1000, %s; csum_start %d offset %d" % (
@@ -325,12 +327,13 @@ def l3_devices(res):
     e.close()
     # NBMA GRE: the sender writes the 24 bytes ipgre_header() would
     # (outer IP header and GRE header) and the device uses them as a
-    # template.  af_packet cannot validate what it does not parse.
+    # template.  af_packet cannot validate what it does not parse, and
+    # for a GSO frame goes by the network header behind the template.
     e = Psock("gn", cap, kind="l3", proto=0x0800)
     tmpl = ip4hdr(socket.inet_aton("10.9.0.1"), socket.inet_aton("10.9.0.2"),
                   47, 0) + struct.pack("!HH", 0, 0x0800)
     run_dev(res, e, "gre-nbma/template+l3", v4, lambda p: p.prepend(tmpl,
-            "gre-template"), obs_off=14, never_keep=True)
+            "gre-template"), obs_off=14, never_keep=True, gso_follows=True)
     # the template's IP protocol set to UDP, offsets honest for the inner
     n = nid()
     tag = b"T%07d" % n
