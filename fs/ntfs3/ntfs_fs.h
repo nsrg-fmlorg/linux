@@ -350,6 +350,7 @@ struct mft_inode {
 
 /* Nested class for ntfs_inode::ni_lock. */
 enum ntfs_inode_mutex_lock_class {
+	NTFS_INODE_MUTEX_TARGET = 0, /* of a rename, taken last */
 	NTFS_INODE_MUTEX_DIRTY = 1,
 	NTFS_INODE_MUTEX_SECURITY,
 	NTFS_INODE_MUTEX_OBJID,
@@ -403,6 +404,9 @@ struct ntfs_inode {
 	/* Keep track of FS_NODUMP_FL. */
 	u8 nodump;
 
+	/* ADS: the stream was removed, but the inode may still be open. */
+	u8 ads_removed;
+
 	/* true when delalloc should be disabled. */
 	u8 disable_delalloc;
 
@@ -445,6 +449,9 @@ struct ntfs_inode {
 
 	size_t ni_flags; // NI_FLAG_XXX
 	struct ntfs_inode *base; /* ADS: points to base inode. Other: this. */
+
+	/* Base: list of its ADS inodes. ADS: entry. Uses i_lock of the base. */
+	struct list_head ads_list;
 
 	struct inode vfs_inode;
 };
@@ -828,6 +835,7 @@ int ntfs_create_inode(const struct mnt_idmap *idmap, struct inode *dir,
 		      struct dentry *dentry, const struct cpu_str *uni,
 		      umode_t mode, dev_t dev, const char *symname, u32 size,
 		      struct ntfs_fnd *fnd);
+void ntfs_share_perm(struct inode *inode);
 int ntfs_link_inode(struct inode *inode, struct dentry *dentry);
 int ntfs_unlink_inode(struct inode *dir, const struct dentry *dentry);
 void ntfs_evict_inode(struct inode *inode);
@@ -984,12 +992,11 @@ unsigned long ntfs_names_hash(const u16 *name, size_t len, const u16 *upcase,
 
 /* globals from xattr.c */
 #ifdef CONFIG_NTFS3_FS_POSIX_ACL
-struct posix_acl *ntfs_get_acl(const struct mnt_idmap *idmap,
-			       struct dentry *dentry, int type);
+struct posix_acl *ntfs_get_acl(struct inode *inode, int type, bool rcu);
 int ntfs_set_acl(const struct mnt_idmap *idmap, struct dentry *dentry,
 		 struct posix_acl *acl, int type);
 int ntfs_init_acl(const struct mnt_idmap *idmap, struct inode *inode,
-		  struct inode *dir);
+		  struct posix_acl *default_acl, struct posix_acl *acl);
 #else
 #define ntfs_get_acl NULL
 #define ntfs_set_acl NULL
@@ -1276,6 +1283,12 @@ static inline void ni_lock_dir(struct ntfs_inode *ni)
 static inline void ni_lock_dir2(struct ntfs_inode *ni)
 {
 	mutex_lock_nested(&ni->base->ni_lock, NTFS_INODE_MUTEX_PARENT2);
+}
+
+/* Lock the target of a rename, after the directories and the source. */
+static inline void ni_lock_target(struct ntfs_inode *ni)
+{
+	mutex_lock_nested(&ni->base->ni_lock, NTFS_INODE_MUTEX_TARGET);
 }
 
 static inline void ni_unlock(struct ntfs_inode *ni)

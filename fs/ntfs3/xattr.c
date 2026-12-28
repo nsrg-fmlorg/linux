@@ -187,6 +187,18 @@ out:
 }
 
 /*
+ * ntfs_is_file_cap - Are these the capabilities of the file of an ADS?
+ *
+ * They are for the program in the file, not for what is in the ADS.
+ */
+static bool ntfs_is_file_cap(const struct ntfs_inode *ni, const char *name,
+			     size_t name_len)
+{
+	return !is_ni_base(ni) && name_len == sizeof(XATTR_NAME_CAPS) - 1 &&
+	       !memcmp(name, XATTR_NAME_CAPS, name_len);
+}
+
+/*
  * ntfs_list_ea
  *
  * Copy a list of xattrs names into the buffer
@@ -229,6 +241,12 @@ static ssize_t ntfs_list_ea(struct ntfs_inode *ni, char *buffer,
 			ntfs_set_state(ni->mi.sbi, NTFS_DIRTY_ERROR);
 			err = -EINVAL; /* corrupted fs. */
 			break;
+		}
+
+		if (off + ea_size <= size &&
+		    ntfs_is_file_cap(ni, ea->name, name_len)) {
+			off += ea_size;
+			continue;
 		}
 
 		if (buffer) {
@@ -544,12 +562,10 @@ out:
 #ifdef CONFIG_NTFS3_FS_POSIX_ACL
 
 /*
- * ntfs_get_acl - inode_operations::get_acl
+ * ntfs_get_acl - inode_operations::get_inode_acl
  */
-struct posix_acl *ntfs_get_acl(const struct mnt_idmap *idmap,
-			       struct dentry *dentry, int type)
+struct posix_acl *ntfs_get_acl(struct inode *inode, int type, bool rcu)
 {
-	struct inode *inode = d_inode(dentry);
 	struct ntfs_inode *ni = ntfs_i(inode);
 	const char *name;
 	size_t name_len;
@@ -558,9 +574,20 @@ struct posix_acl *ntfs_get_acl(const struct mnt_idmap *idmap,
 	int err;
 	void *buf;
 
+	if (rcu)
+		return ERR_PTR(-ECHILD);
+
 	/* Avoid any operation if inode is bad. */
 	if (unlikely(is_bad_ni(ni)))
 		return ERR_PTR(-EINVAL);
+
+	if (unlikely(ntfs3_forced_shutdown(inode->i_sb)))
+		return ERR_PTR(-EIO);
+
+	if (!is_ni_base(ni)) {
+		/* The ACL belongs to the file. */
+		return get_inode_acl(&ni->base->vfs_inode, type);
+	}
 
 	buf = kmalloc(PATH_MAX, GFP_KERNEL);
 	if (!buf)
@@ -578,6 +605,13 @@ struct posix_acl *ntfs_get_acl(const struct mnt_idmap *idmap,
 	ni_lock(ni);
 
 	err = ntfs_get_ea(inode, name, name_len, buf, PATH_MAX, &req);
+	if (err == -ERANGE) {
+		/* One of more than 500 entries. */
+		kfree(buf);
+		buf = kvmalloc(req, GFP_NOFS);
+		err = buf ? ntfs_get_ea(inode, name, name_len, buf, req, &req) :
+			    -ENOMEM;
+	}
 
 	ni_unlock(ni);
 
@@ -590,12 +624,24 @@ struct posix_acl *ntfs_get_acl(const struct mnt_idmap *idmap,
 		acl = ERR_PTR(err);
 	}
 
-	if (!IS_ERR(acl))
-		set_cached_acl(inode, type, acl);
-
-	kfree(buf);
+	kvfree(buf);
 
 	return acl;
+}
+
+/*
+ * ntfs_forget_ads_acl - Drop the cached ACLs of the ADS inodes of a file.
+ *
+ * They are read from the base inode again.
+ */
+static void ntfs_forget_ads_acl(struct inode *inode, int type)
+{
+	struct ntfs_inode *ads;
+
+	spin_lock(&inode->i_lock);
+	list_for_each_entry(ads, &ntfs_i(inode)->ads_list, ads_list)
+		forget_cached_acl(&ads->vfs_inode, type);
+	spin_unlock(&inode->i_lock);
 }
 
 static noinline int ntfs_set_acl_ex(const struct mnt_idmap *idmap,
@@ -666,8 +712,10 @@ static noinline int ntfs_set_acl_ex(const struct mnt_idmap *idmap,
 			inode->i_mode = old_mode;
 			goto out;
 		}
+		ntfs_share_perm(inode);
 	}
 	set_cached_acl(inode, type, acl);
+	ntfs_forget_ads_acl(inode, type);
 	inode_set_ctime_current(inode);
 	mark_inode_dirty(inode);
 
@@ -683,6 +731,11 @@ out:
 int ntfs_set_acl(const struct mnt_idmap *idmap, struct dentry *dentry,
 		 struct posix_acl *acl, int type)
 {
+	if (!is_ni_base(ntfs_i(d_inode(dentry)))) {
+		/* The ACL belongs to the file. Change it there. */
+		return -EOPNOTSUPP;
+	}
+
 	return ntfs_set_acl_ex(idmap, d_inode(dentry), acl, type, false);
 }
 
@@ -692,19 +745,13 @@ int ntfs_set_acl(const struct mnt_idmap *idmap, struct dentry *dentry,
  * Called from ntfs_create_inode().
  */
 int ntfs_init_acl(const struct mnt_idmap *idmap, struct inode *inode,
-		  struct inode *dir)
+		  struct posix_acl *default_acl, struct posix_acl *acl)
 {
-	struct posix_acl *default_acl, *acl;
-	int err;
-
-	err = posix_acl_create(dir, &inode->i_mode, &default_acl, &acl);
-	if (err)
-		return err;
+	int err = 0;
 
 	if (default_acl) {
 		err = ntfs_set_acl_ex(idmap, inode, default_acl,
 				      ACL_TYPE_DEFAULT, true);
-		posix_acl_release(default_acl);
 	} else {
 		inode->i_default_acl = NULL;
 	}
@@ -713,7 +760,6 @@ int ntfs_init_acl(const struct mnt_idmap *idmap, struct inode *inode,
 		if (!err)
 			err = ntfs_set_acl_ex(idmap, inode, acl,
 					      ACL_TYPE_ACCESS, true);
-		posix_acl_release(acl);
 	} else {
 		inode->i_acl = NULL;
 	}
@@ -849,6 +895,11 @@ static int ntfs_getxattr(const struct xattr_handler *handler, struct dentry *de,
 		goto out;
 	}
 
+	if (ntfs_is_file_cap(ni, name, strlen(name))) {
+		err = -ENODATA;
+		goto out;
+	}
+
 	/* Deal with NTFS extended attribute. */
 	err = ntfs_get_ea(inode, name, strlen(name), buffer, size, NULL);
 
@@ -875,6 +926,13 @@ static noinline int ntfs_setxattr(const struct xattr_handler *handler,
 	struct ntfs_inode *ni = ntfs_i(inode);
 	enum FILE_ATTRIBUTE new_fa;
 
+	if (!is_ni_base(ni)) {
+		/* The VFS may have changed i_flags. */
+		ntfs_share_perm(&ni->base->vfs_inode);
+		if (ntfs_is_file_cap(ni, name, strlen(name)))
+			return -EOPNOTSUPP;
+	}
+
 	/*
 	 * system.dos_attrib and system.ntfs_attrib affect file permissions
 	 * because the READONLY flag is mapped to write permission bits.
@@ -889,6 +947,9 @@ static noinline int ntfs_setxattr(const struct xattr_handler *handler,
 	    !strcmp(name, SYSTEM_NTFS_SECURITY)) {
 		if (!inode_owner_or_capable(idmap, inode))
 			return -EPERM;
+		/* They belong to the file. Change them there. */
+		if (!is_ni_base(ni))
+			return -EOPNOTSUPP;
 	}
 
 	/* Dispatch request. */
@@ -934,6 +995,7 @@ set_new_fa:
 				inode->i_mode &= ~0222;
 			else
 				inode->i_mode |= 0222;
+			ntfs_share_perm(inode);
 			/* Std attribute always in primary record. */
 			ni->mi.dirty = true;
 			mark_inode_dirty(inode);

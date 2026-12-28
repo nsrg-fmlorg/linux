@@ -10,6 +10,7 @@
 #include <linux/mpage.h>
 #include <linux/namei.h>
 #include <linux/nls.h>
+#include <linux/posix_acl.h>
 #include <linux/uio.h>
 #include <linux/writeback.h>
 #include <linux/iomap.h>
@@ -132,6 +133,13 @@ next_attr:
 		goto end_enum;
 
 	if (le && le->vcn) {
+		/*
+		 * A resident attribute has one segment, at vcn 0.  The checks
+		 * below are skipped for the others, so do not let one through.
+		 */
+		if (!attr->non_res)
+			goto out;
+
 		/* This is non primary attribute segment. Ignore if not MFT. */
 		if (ino != MFT_REC_MFT)
 			goto next_attr;
@@ -520,6 +528,33 @@ out:
 	return err;
 }
 
+static void ntfs_copy_perm(struct inode *ads, const struct inode *base)
+{
+	ads->i_mode = base->i_mode & ~(S_ISUID | S_ISGID);
+	ads->i_uid = base->i_uid;
+	ads->i_gid = base->i_gid;
+	/* Without setuid and capabilities a write has nothing to remove. */
+	inode_set_flags(ads,
+			(base->i_flags & (S_IMMUTABLE | S_APPEND)) | S_NOSEC,
+			S_IMMUTABLE | S_APPEND | S_NOSEC);
+}
+
+/*
+ * ntfs_share_perm - Copy the permissions of a base inode to its ADS inodes.
+ *
+ * The owner, the mode and the flags belong to the file. The VFS reads them
+ * from the inode it has, so each ADS inode needs a copy.
+ */
+void ntfs_share_perm(struct inode *inode)
+{
+	struct ntfs_inode *ads;
+
+	spin_lock(&inode->i_lock);
+	list_for_each_entry(ads, &ntfs_i(inode)->ads_list, ads_list)
+		ntfs_copy_perm(&ads->vfs_inode, inode);
+	spin_unlock(&inode->i_lock);
+}
+
 /*
  * ntfs_init_ads_node
  *
@@ -537,9 +572,6 @@ static int ntfs_init_ads_node(struct inode *inode, const __le16 *ads_name,
 	struct ATTRIB *attr = NULL;
 	u16 roff, asize;
 	u64 svcn;
-
-	if (nb->ni_flags & NI_FLAG_DIR)
-		return -EINVAL; /* no ADS for directories. */
 
 	ni->mi.sbi = sbi;
 	ni->mi.rno = inode->i_ino;
@@ -621,12 +653,6 @@ static int ntfs_init_ads_node(struct inode *inode, const __le16 *ads_name,
 	}
 
 ok:
-	/* Keep ADS name (little endian). */
-	ni->file.ads.name = kmemdup(ads_name, ads_len * sizeof(u16), GFP_NOFS);
-	if (!ni->file.ads.name)
-		return -ENOMEM;
-	ni->file.ads.len = ads_len;
-
 	set_nlink(inode, 1);
 
 	init_rwsem(&ni->file.run_lock);
@@ -635,10 +661,12 @@ ok:
 	inode->i_fop = nb->vfs_inode.i_fop;
 	inode->i_mapping->a_ops = nb->vfs_inode.i_mapping->a_ops;
 	inode->i_flags = nb->vfs_inode.i_flags;
-	inode->i_mode = nb->vfs_inode.i_mode;
-	inode->i_uid = nb->vfs_inode.i_uid;
-	inode->i_gid = nb->vfs_inode.i_gid;
 	inode->i_generation = nb->vfs_inode.i_generation;
+
+	spin_lock(&nb->vfs_inode.i_lock);
+	ntfs_copy_perm(inode, &nb->vfs_inode);
+	list_add(&ni->ads_list, &nb->ads_list);
+	spin_unlock(&nb->vfs_inode.i_lock);
 
 	return 0;
 }
@@ -670,7 +698,8 @@ static int ntfs_test_inode(struct inode *inode, void *data)
 			/* default file (not ads) match. */
 			return 1;
 		}
-	} else if (ni->file.ads.len == name->ads_len &&
+	} else if (!READ_ONCE(ni->ads_removed) &&
+		   ni->file.ads.len == name->ads_len &&
 		   !memcmp(ni->file.ads.name, &name->name[name->len + 1],
 			   name->ads_len * sizeof(u16))) {
 		/* ads name match. */
@@ -683,8 +712,21 @@ static int ntfs_test_inode(struct inode *inode, void *data)
 static int ntfs_set_inode(struct inode *inode, void *data)
 {
 	const struct IGET5_PARAM *ig5 = data;
+	struct ntfs_inode *ni = ntfs_i(inode);
+	const struct cpu_str *name = ig5->name;
 
 	inode->i_ino = ino_get(ig5->ref);
+
+	if (name && name->ads_len) {
+		/* Keep ADS name (little endian). ntfs_test_inode() needs it. */
+		ni->file.ads.name = kmemdup(&name->name[name->len + 1],
+					    name->ads_len * sizeof(u16),
+					    GFP_ATOMIC);
+		if (!ni->file.ads.name)
+			return -ENOMEM;
+		ni->file.ads.len = name->ads_len;
+	}
+
 	return 0;
 }
 
@@ -709,6 +751,11 @@ struct inode *ntfs_iget5_flags(struct super_block *sb,
 		base = ntfs_iget5_flags(sb, ref, NULL, 0);
 		if (IS_ERR(base))
 			return base;
+		if (ntfs_i(base)->ni_flags & NI_FLAG_DIR) {
+			/* No ads for directories. */
+			iput(base);
+			return ERR_PTR(-EINVAL);
+		}
 	}
 
 	inode = iget5_locked(sb, ino, ntfs_test_inode, ntfs_set_inode, &ig5);
@@ -1441,12 +1488,18 @@ int ntfs_create_inode(const struct mnt_idmap *idmap, struct inode *dir,
 	struct INDEX_ROOT *root, *dir_root;
 	struct NTFS_DE *e, *new_de = NULL;
 	struct REPARSE_DATA_BUFFER *rp = NULL;
+	struct posix_acl *default_acl, *acl;
 	bool rp_inserted = false;
 
 	/* New file will be resident or non resident. */
 	const bool new_file_resident = 1;
 
 	trace_ntfs3_create_inode(dir, dentry);
+
+	/* This can read the default ACL of @dir, which needs its ni_lock. */
+	err = posix_acl_create(dir, &mode, &default_acl, &acl);
+	if (err)
+		return err;
 
 	if (!fnd)
 		ni_lock_dir(dir_ni);
@@ -1864,7 +1917,7 @@ int ntfs_create_inode(const struct mnt_idmap *idmap, struct inode *dir,
 
 #ifdef CONFIG_NTFS3_FS_POSIX_ACL
 	if (!S_ISLNK(mode) && (sb->s_flags & SB_POSIXACL)) {
-		err = ntfs_init_acl(idmap, inode, dir);
+		err = ntfs_init_acl(idmap, inode, default_acl, acl);
 		if (err)
 			goto out5;
 	} else
@@ -1958,6 +2011,9 @@ out2:
 out1:
 	if (!fnd)
 		ni_unlock(dir_ni);
+
+	posix_acl_release(default_acl);
+	posix_acl_release(acl);
 
 	return err;
 }
