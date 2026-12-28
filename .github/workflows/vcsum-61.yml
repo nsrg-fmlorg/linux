@@ -81,6 +81,27 @@ jobs:
           cp arch/x86/boot/bzImage ../out/bzImage-patched
           cmp ../out/bzImage-base ../out/bzImage-patched && { echo "the two images are the same"; exit 1; } || true
 
+      - name: Build psock_snd from the 6.1.196 selftests
+        working-directory: linux
+        run: |
+          make -s headers_install
+          make -s -C tools/testing/selftests/net $PWD/tools/testing/selftests/net/psock_snd 2>&1 | tail -20
+          mkdir -p ../psock
+          cp tools/testing/selftests/net/psock_snd tools/testing/selftests/net/psock_snd.sh \
+            tools/testing/selftests/net/in_netns.sh ../psock/
+          chmod +x ../psock/*.sh
+
+      - name: psock_snd.sh on both
+        run: |
+          for k in base patched; do
+            echo "######## $k"
+            vng --run out/bzImage-$k --user root --cpus 4 --memory 4G \
+              --exec "cd psock && uname -r && ./psock_snd.sh; echo PSOCK-EXIT \$?" 2>&1 | tee psock-$k.log | tail -60
+          done
+          grep -H 'PSOCK-EXIT' psock-base.log psock-patched.log
+          grep -q 'PSOCK-EXIT 0' psock-base.log
+          grep -q 'PSOCK-EXIT 0' psock-patched.log
+
       - name: Test
         run: |
           for k in base patched; do
@@ -107,4 +128,6 @@ jobs:
             ${{ runner.temp }}/vcsum
             build-base.log
             build-patched.log
+            psock-base.log
+            psock-patched.log
           retention-days: 30
