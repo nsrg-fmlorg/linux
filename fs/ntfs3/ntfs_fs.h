@@ -802,6 +802,11 @@ int indx_find(struct ntfs_index *indx, struct ntfs_inode *dir,
 	      const struct INDEX_ROOT *root, const void *Key, size_t KeyLen,
 	      const void *param, int *diff, struct NTFS_DE **entry,
 	      struct ntfs_fnd *fnd);
+int indx_find_name(struct ntfs_index *indx, struct ntfs_inode *ni,
+		   const struct INDEX_ROOT *root, const void *key,
+		   size_t key_len, const struct ntfs_sb_info *sbi,
+		   const struct MFT_REF *ref, int *diff,
+		   struct NTFS_DE **entry, struct ntfs_fnd *fnd);
 int indx_find_sort(struct ntfs_index *indx, struct ntfs_inode *ni,
 		   const struct INDEX_ROOT *root, struct NTFS_DE **entry,
 		   struct ntfs_fnd *fnd);
@@ -812,10 +817,12 @@ int indx_insert_entry(struct ntfs_index *indx, struct ntfs_inode *ni,
 		      const struct NTFS_DE *new_de, const void *param,
 		      struct ntfs_fnd *fnd, bool undo);
 int indx_delete_entry(struct ntfs_index *indx, struct ntfs_inode *ni,
-		      const void *key, u32 key_len, const void *param);
+		      const void *key, u32 key_len, const void *param,
+		      const struct MFT_REF *ref);
 int indx_update_dup(struct ntfs_inode *ni, struct ntfs_sb_info *sbi,
 		    const struct ATTR_FILE_NAME *fname,
-		    const struct NTFS_DUP_INFO *dup, int sync);
+		    const struct MFT_REF *ref, const struct NTFS_DUP_INFO *dup,
+		    int sync);
 
 /* Globals from inode.c */
 struct inode *ntfs_iget5_flags(struct super_block *sb,

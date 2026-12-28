@@ -32,11 +32,11 @@ static const struct INDEX_NAMES {
  * else
  *   key1 - cpu_str, key2 - ATTR_FILE_NAME
  */
-static int cmp_fnames(const void *key1, size_t l1, const void *key2, size_t l2,
-		      const void *data)
+static int cmp_fnames_case(const void *key1, size_t l1, const void *key2,
+			   size_t l2, const struct ntfs_sb_info *sbi,
+			   bool nocase)
 {
 	const struct ATTR_FILE_NAME *f2 = key2;
-	const struct ntfs_sb_info *sbi = data;
 	const struct ATTR_FILE_NAME *f1;
 	u16 fsize2;
 	bool both_case;
@@ -48,7 +48,7 @@ static int cmp_fnames(const void *key1, size_t l1, const void *key2, size_t l2,
 	if (l2 < fsize2)
 		return -1;
 
-	both_case = f2->type != FILE_NAME_DOS && !sbi->options->nocase;
+	both_case = f2->type != FILE_NAME_DOS && !nocase;
 	if (!l1) {
 		const struct le_str *s2 = (struct le_str *)&f2->name_len;
 
@@ -62,6 +62,26 @@ static int cmp_fnames(const void *key1, size_t l1, const void *key2, size_t l2,
 	f1 = key1;
 	return ntfs_cmp_names(f1->name, f1->name_len, f2->name, f2->name_len,
 			      sbi->upcase, both_case);
+}
+
+static int cmp_fnames(const void *key1, size_t l1, const void *key2, size_t l2,
+		      const void *data)
+{
+	const struct ntfs_sb_info *sbi = data;
+
+	return cmp_fnames_case(key1, l1, key2, l2, sbi, sbi->options->nocase);
+}
+
+/*
+ * cmp_fnames_exact - Compare two names in index as without "nocase".
+ *
+ * Names that differ only in case are different, and in the order in which
+ * an index made without "nocase" has them.
+ */
+static int cmp_fnames_exact(const void *key1, size_t l1, const void *key2,
+			    size_t l2, const void *data)
+{
+	return cmp_fnames_case(key1, l1, key2, l2, data, false);
 }
 
 /*
@@ -1167,17 +1187,19 @@ out:
 }
 
 /*
- * indx_find - Scan NTFS directory for given entry.
+ * indx_find_cmp - Scan NTFS directory for given entry.
+ *
+ * @cmp: compare with this instead of the function of the index, if not NULL.
  */
-int indx_find(struct ntfs_index *indx, struct ntfs_inode *ni,
-	      const struct INDEX_ROOT *root, const void *key, size_t key_len,
-	      const void *ctx, int *diff, struct NTFS_DE **entry,
-	      struct ntfs_fnd *fnd)
+static int indx_find_cmp(struct ntfs_index *indx, struct ntfs_inode *ni,
+			 const struct INDEX_ROOT *root, const void *key,
+			 size_t key_len, const void *ctx, int *diff,
+			 struct NTFS_DE **entry, struct ntfs_fnd *fnd,
+			 NTFS_CMP_FUNC cmp)
 {
 	int err;
 	struct NTFS_DE *e;
 	struct indx_node *node;
-	NTFS_CMP_FUNC cmp;
 
 	if (!root)
 		root = indx_get_root(&ni->dir, ni, NULL, NULL);
@@ -1189,7 +1211,8 @@ int indx_find(struct ntfs_index *indx, struct ntfs_inode *ni,
 		return -EINVAL;
 	}
 
-	cmp = get_cmp_func(root);
+	if (!cmp)
+		cmp = get_cmp_func(root);
 	if (unlikely(!cmp)) {
 		WARN_ON_ONCE(1);
 		return -EINVAL;
@@ -1244,6 +1267,68 @@ int indx_find(struct ntfs_index *indx, struct ntfs_inode *ni,
 
 	*entry = e;
 	return 0;
+}
+
+int indx_find(struct ntfs_index *indx, struct ntfs_inode *ni,
+	      const struct INDEX_ROOT *root, const void *key, size_t key_len,
+	      const void *ctx, int *diff, struct NTFS_DE **entry,
+	      struct ntfs_fnd *fnd)
+{
+	return indx_find_cmp(indx, ni, root, key, key_len, ctx, diff, entry,
+			     fnd, NULL);
+}
+
+/*
+ * indx_find_name - Scan NTFS directory for given name.
+ *
+ * With "nocase" two names that differ only in case compare as equal, and a
+ * directory made without it or by Windows can hold both.  If the entry that
+ * is found has the name in another case, look for the name in the same case
+ * as an index without "nocase" has it, and take that one if it is there.
+ *
+ * @ref: if not NULL, an entry in another case counts only if it refers to
+ *       this file, so that the caller does not change the entry of another
+ *       one.
+ */
+int indx_find_name(struct ntfs_index *indx, struct ntfs_inode *ni,
+		   const struct INDEX_ROOT *root, const void *key,
+		   size_t key_len, const struct ntfs_sb_info *sbi,
+		   const struct MFT_REF *ref, int *diff,
+		   struct NTFS_DE **entry, struct ntfs_fnd *fnd)
+{
+	struct ntfs_fnd *fnd2;
+	struct NTFS_DE *e;
+	int err, diff2;
+
+	if (!root)
+		root = indx_get_root(indx, ni, NULL, NULL);
+
+	err = indx_find(indx, ni, root, key, key_len, sbi, diff, entry, fnd);
+	if (err || *diff || !sbi->options->nocase ||
+	    get_cmp_func(root) != cmp_fnames)
+		return err;
+
+	e = *entry;
+	if (!cmp_fnames_exact(key, key_len, e + 1, le16_to_cpu(e->key_size),
+			      sbi))
+		return 0;
+
+	fnd2 = fnd_get();
+	if (!fnd2)
+		return -ENOMEM;
+
+	err = indx_find_cmp(indx, ni, root, key, key_len, sbi, &diff2, &e,
+			    fnd2, cmp_fnames_exact);
+	if (!err && !diff2) {
+		fnd_clear(fnd);
+		*fnd = *fnd2;
+		fnd2->level = 0;
+		*entry = e;
+	} else if (!err && ref && memcmp(&(*entry)->ref, ref, sizeof(*ref))) {
+		*diff = -1;
+	}
+	fnd_put(fnd2);
+	return err;
 }
 
 int indx_find_sort(struct ntfs_index *indx, struct ntfs_inode *ni,
@@ -2442,7 +2527,8 @@ static bool indx_undo_replace(struct ntfs_index *indx, struct ntfs_inode *ni,
  * indx_delete_entry - Delete an entry from the index.
  */
 int indx_delete_entry(struct ntfs_index *indx, struct ntfs_inode *ni,
-		      const void *key, u32 key_len, const void *ctx)
+		      const void *key, u32 key_len, const void *ctx,
+		      const struct MFT_REF *ref)
 {
 	int err, diff;
 	struct INDEX_ROOT *root;
@@ -2488,7 +2574,12 @@ int indx_delete_entry(struct ntfs_index *indx, struct ntfs_inode *ni,
 	trace_ntfs3_indx_delete_entry(&ni->vfs_inode, indx->type, key_len);
 
 	/* Locate the entry to remove. */
-	err = indx_find(indx, ni, root, key, key_len, ctx, &diff, &e, fnd);
+	if (ref)
+		err = indx_find_name(indx, ni, root, key, key_len, ctx, ref,
+				     &diff, &e, fnd);
+	else
+		err = indx_find(indx, ni, root, key, key_len, ctx, &diff, &e,
+				fnd);
 	if (err)
 		goto out;
 
@@ -2876,7 +2967,8 @@ out2:
  */
 int indx_update_dup(struct ntfs_inode *ni, struct ntfs_sb_info *sbi,
 		    const struct ATTR_FILE_NAME *fname,
-		    const struct NTFS_DUP_INFO *dup, int sync)
+		    const struct MFT_REF *ref, const struct NTFS_DUP_INFO *dup,
+		    int sync)
 {
 	int err, diff;
 	struct NTFS_DE *e = NULL;
@@ -2905,8 +2997,8 @@ int indx_update_dup(struct ntfs_inode *ni, struct ntfs_sb_info *sbi,
 	}
 
 	/* Find entry in directory. */
-	err = indx_find(indx, ni, root, fname, fname_full_size(fname), sbi,
-			&diff, &e, fnd);
+	err = indx_find_name(indx, ni, root, fname, fname_full_size(fname), sbi,
+			     ref, &diff, &e, fnd);
 	if (err)
 		goto out;
 

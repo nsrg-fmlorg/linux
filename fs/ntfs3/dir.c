@@ -305,7 +305,8 @@ struct inode *dir_search_flags(struct inode *dir, const struct cpu_str *uni,
 		fnd = fnd_a;
 	}
 
-	err = indx_find(&ni->dir, ni, NULL, uni, 0, sbi, &diff, &e, fnd);
+	err = indx_find_name(&ni->dir, ni, NULL, uni, 0, sbi, NULL, &diff, &e,
+			     fnd);
 
 	if (err)
 		goto out;
