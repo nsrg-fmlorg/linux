@@ -1028,6 +1028,18 @@ static inline bool is_mounted(struct ntfs_sb_info *sbi)
 	return !!sbi->sb->s_root;
 }
 
+/* ntfs_fs_reconfigure() may replace the options. */
+static inline bool ntfs_nocase(const struct ntfs_sb_info *sbi)
+{
+	bool nocase;
+
+	rcu_read_lock();
+	nocase = READ_ONCE(sbi->options)->nocase;
+	rcu_read_unlock();
+
+	return nocase;
+}
+
 static inline bool ntfs_is_meta_file(struct ntfs_sb_info *sbi, CLST rno)
 {
 	return rno < MFT_REC_FREE || rno == sbi->objid_no ||
