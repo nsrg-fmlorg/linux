@@ -205,6 +205,16 @@ def s_smin():
 				return
 		note('  %s: %d writes, boot sector and $MFT right; %s' % ('with a new mount after each punch' if remount else 'without a new mount', n, d.st()))
 
+def s_ncolon():
+	"""nocase: names in the other case, with and without a colon, before and after a new mount.  Without ads the colon is a part of the name."""
+	for opt in ('nocase,iocharset=utf8', 'ads,nocase,iocharset=utf8'):
+		fresh('64M'); m = 'mount -t ntfs3 -o loop,%s %s %s' % (opt, IMG, M); run(m); os.mkdir(M + '/nn')
+		for n, b in (('car', b'base'), ('car:p', b'data p'), ('\u00e9', b'base 2'), ('\u00e9:s', b'data s'), ('\u00e9:t', b'data t')):
+			put(M + '/nn/' + n, b)
+		look = lambda: ['%s: %s' % (n, err(lambda: open(M + '/nn/' + n, 'rb').read())) for n in ('CAR:p', '\u00c9', '\u00c9:s', '\u00c9:t', '\u00e9:s')]
+		a = look(); run('umount ' + M); run(m); b = look(); l = sorted(os.listdir(M + '/nn')); run('umount ' + M)
+		note('  %s-o %s: %s; after a new mount %s; names %s' % ('BAD ' if a != b or 'No such' in str(a) else '', opt, a, 'the same' if a == b else b, l)); dmesg(BADMSG, 4)
+
 def run(c):
 	"""Without the options that sh() adds."""
 	r = subprocess.run(c, shell=True, capture_output=True, text=True, stdin=subprocess.DEVNULL)

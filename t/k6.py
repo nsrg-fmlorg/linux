@@ -299,6 +299,10 @@ def s_storm():
 		remount('force'); x = view_disk(); um(); y = differ(v, x); bad += bool(w); bad2 += bool(y); (w or y) and note('    seed %d: %s; new mount: %s; %s' % (seed, w[:4], y, d.st())); dmesg('locking|deadlock|KASAN|BUG|NULL|refcount|WARNING', 8)
 	chk('the names of a file agree', not bad, '%d of 8 rounds are wrong' % bad); chk('a new mount shows the same', not bad2, '%d of 8 rounds differ' % bad2)
 
+def s_storm3():
+	for i in range(3):
+		s_storm()
+
 def s_undo():
 	"""From some allocation on, all of them fail: the target of a rename is gone and cannot be put back."""
 	fresh('64M'); g3(); put(M + '/x', b'the x'); put(M + '/aux', b'the aux'); put(M + '/aux:s', b's of aux'); g3um(); keep(); failinit(); F = '/sys/kernel/debug/failslab/'; res = {}; worst = []

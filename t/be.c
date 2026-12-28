@@ -188,6 +188,11 @@ static void nocase2(const char *opt)
 		chk("in the other order", is("/m/nn/car:q", "data q") && is("/m/nn/car:p", "data p"));
 		chk("CAR:p and CAR:q", is("/m/nn/CAR:p", "data p") && is("/m/nn/CAR:q", "data q"));
 		chk("streams of a name in the other case", is("/m/nn/\u00c9:s", "data s") && is("/m/nn/\u00c9:t", "data t"));
+		get("/m/nn/\u00c9:s");
+		get("/m/nn/\u00c9:t");
+		get("/m/nn/\u00c9");
+		get("/m/nn/\u00e9:s");
+		get("/m/nn/\u00e9");
 		chk("two names with U+3A00", is("/m/nn/x\u3a00y", "3a00 y") && is("/m/nn/x\u3a00z", "3a00 z"));
 		chk("... in the other case", is("/m/nn/X\u3a00y", "3a00 y") && is("/m/nn/X\u3a00z", "3a00 z"));
 		chk("no stream of that name", is("/m/nn/car:r", NULL) && is("/m/nn/CAR:r", NULL));
