@@ -22,7 +22,7 @@ jobs:
     timeout-minutes: 150
     strategy:
       fail-fast: false
-      matrix: { s: [f] }
+      matrix: { s: [g, h] }
     steps:
       - uses: actions/checkout@v4
       - id: have
@@ -30,7 +30,7 @@ jobs:
         with: { path: ~/o, key: "ntfs3-rest1-o-${{ matrix.s }}-${{ hashFiles('t/patches/*', 't/build.sh', 't/get.sh') }}" }
       - if: steps.have.outputs.cache-hit != 'true'
         uses: actions/cache@v4
-        with: { path: ~/.cache/ccache, key: 'ntfs3-rest1-${{ matrix.s }}-${{ github.run_id }}', restore-keys: "ntfs3-rest1-${{ matrix.s }}-" }
+        with: { path: ~/.cache/ccache, key: 'ntfs3-rest1-${{ matrix.s }}-${{ github.run_id }}', restore-keys: "ntfs3-rest1-${{ matrix.s }}-\nntfs3-rest1-f-\nntfs3-rest1-" }
       - if: steps.have.outputs.cache-hit != 'true'
         run: |
           sudo apt-get -q update; sudo apt-get -qy install flex bison bc libelf-dev libssl-dev dwarves ccache libsqlite3-dev

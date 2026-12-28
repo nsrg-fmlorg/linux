@@ -155,6 +155,56 @@ def s_shole(): shole('file', 'f')
 def s_sholest(): shole('stream', 'f:s')
 def s_sholeg(): shole('file of ntfs-3g', 'f')
 
+def meta():
+	"""What is wrong with the boot sector and the first records of $MFT in the image, read without the kernel."""
+	bad = []
+	with open(IMG, 'rb') as f:
+		b = f.read(512); cs = struct.unpack_from('<H', b, 0x0b)[0] * b[0x0d]; lcn = struct.unpack_from('<Q', b, 0x30)[0]
+		if b[3:7] != b'NTFS':
+			bad.append('boot sector begins %s' % b[:8].hex())
+		for c in range(0, lcn + 8):
+			f.seek(c * cs); q = f.read(cs)
+			if c >= lcn and any(q[i:i + 4] != b'FILE' for i in range(0, cs, 1024)):
+				bad.append('cluster %d (records %d-%d of $MFT) begins %s' % (c, (c - lcn) * cs // 1024, (c - lcn + 1) * cs // 1024 - 1, q[:8].hex()))
+			for nm, s in (('A', A), ('B', B)):
+				i = s.find(q[:64]) if any(q[:64]) else -1
+				if i >= 0:
+					bad.append('cluster %d holds the data %s[%d:]' % (c, nm, i))
+	return bad
+
+def s_smin():
+	"""The first write that damages $MFT: a sparse file of ntfs-3g on a volume whose free space is single clusters,
+	a hole over the border of two segments, and writes into the hole."""
+	fragfree(); g3(); fd = os.open(M + '/f', os.O_WRONLY | os.O_CREAT); os.pwrite(fd, b'x', 8 << 20); os.close(fd); g3um(); mnt(); os.truncate(M + '/f', 0); os.sync(); um()
+	mnt('sparse'); p = M + '/f'
+	with open(p, 'wb', 0) as f:
+		for i in range(900)[::-1]:
+			os.pwrite(f.fileno(), A[(i * C + 7) % (1 << 19):][:C], i * C); os.fsync(f.fileno())
+	os.sync(); um(); s0 = segs('f'); note('  segments %s; before: %s, %s' % ([q[:2] for q in s0], d.st(), meta() or 'boot sector and $MFT right')); n = 0
+	for remount in (False, True):
+		for q in s0[1:]:
+			mnt('sparse'); o = q[0] - 20; fd = os.open(p, os.O_WRONLY); r = err(lambda: d.falloc(fd, d.KEEP | d.PUNCH, o * C, 40 * C)); os.close(fd); os.sync(); m = meta()
+			if remount:
+				um(); mnt('sparse')
+			for j in range(o, o + 40, 2):
+				if m:
+					break
+				fd = os.open(p, os.O_WRONLY); w = err(lambda: os.pwrite(fd, B[j * C % (1 << 18):][:C], j * C)); os.fsync(fd); os.close(fd); os.sync(); m = meta(); n += 1
+			um()
+			if m:
+				note('  BAD %s: hole of 40 clusters at %d (punch %s), segment (%d, %d) begins in it; after the write of cluster %d (%s, write number %d): %s' % ('with a new mount after the punch' if remount else 'without a new mount', o, r, q[0], q[1], j, w, n, '; '.join(m[:6])))
+				note('  segments now %s' % [x[:2] for x in err(lambda: segs('f'))]); dmesg(BADMSG, 8)
+				v = Vol(IMG); nb, b = base_of(v, 'f')
+				for r_ in sorted({x[2] for x in s0}):
+					for t in attrs(v.rec(r_)):
+						if t['type'] == 0x80 and t['nonres']:
+							sv, ev = struct.unpack_from('<QQ', t['raw'], 0x10)
+							if sv - 1 <= q[0] <= ev + 1 or sv <= o <= ev:
+								ro = struct.unpack_from('<H', t['raw'], 0x20)[0]; note('    record %d segment (%d, %d) mapping pairs %s' % (r_, sv, ev, bytes(t['raw'][ro:]).hex()))
+				v.f.close()
+				return
+		note('  %s: %d writes, boot sector and $MFT right; %s' % ('with a new mount after each punch' if remount else 'without a new mount', n, d.st()))
+
 def run(c):
 	"""Without the options that sh() adds."""
 	r = subprocess.run(c, shell=True, capture_output=True, text=True, stdin=subprocess.DEVNULL)

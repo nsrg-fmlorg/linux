@@ -41,6 +41,8 @@ c) w $(all s01) s02-1.diff vcn-1.diff $(all lbl) $(all dl); out fivem;;
 d) s $(all v2); out v2m; w $(all lbl) dl-1.diff dla-2.diff; out v2fm;;
 e) s $(all v2); w $(all del); out v2dm;;
 f) s $(all l); out l2m; s $(all coll); out lcm; s str-1.diff; out lcs1m; s str-2.diff; out lcsm; s $(all dell); out lcsdm;;
+g) w hdr-1.diff; git checkout -q .; w frm-1.diff;;	# each on its own, warnings only
+h) out plainm; s shao-1.diff; out shaom; s frm-1.diff; out shfm;;
 *) exit 1;;
 esac
 git diff --stat | tail -3; ccache -s | head -8
