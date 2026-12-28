@@ -55,7 +55,7 @@ e) w nc-1.diff nc5-2.diff nc5-3.diff nc5-4.diff; git checkout -q .; s $(all v2);
 a) s sent-all.diff zhl-1.diff; git add fs/ntfs3 Documentation/filesystems; git -c user.name=ci -c user.email=ci@ci commit -qm sent; out nsentm
    cc reparse rp2-1.diff; cc nocase nc-1.diff nc5-2.diff nc5-3.diff nc5-4.diff; cc mapping $(all zmap); cc collapse $(all zmap) $(all zcol); cc streams $(all zmap) $(all zcol) $(all zstr)
    cc 01-v2 $(all z01); cc dirlink $(all dlv); cc frame zfrm-1.diff; cc header zhdr-1.diff
-   s rp2-1.diff nc-1.diff nc5-2.diff nc5-3.diff nc5-4.diff $(all zmap) $(all zcol) $(all zstr) $(all z01) $(all dlv) zfrm-1.diff zhdr-1.diff; out nsallm;;	# the tree with all that is on the list, and the other sets on it
+   s rp2-1.diff nc-1.diff nc5-2.diff nc5-3.diff nc5-4.diff $(all zmap) $(all zcol) $(all zstr) $(all z01) $(all dlv) zfrm-1.diff zhdr-1.diff; out nsallm; s shao-1.diff; out nsallshm;;	# the tree with all that is on the list, and the other sets on it
 mla) out mlplainm; s sentml-all.diff zhl-1.diff; out mlsentm; warn sent; cp $HOME/ws-now $HOME/ws-last
    wg reparse rp2-1.diff; wg nocase nc-1.diff nc5-2.diff nc5-3.diff nc5-4.diff; wg mapping $(all zmap); wg collapse $(all zcol); wg streams $(all zstr)
    wg 01-v2 $(all z01); wg dirlink $(all dlv); wg frame zfrm-1.diff; wg header zhdr-1.diff; out mlallm;;	# the mainline with all that is on the list, and the other sets on it

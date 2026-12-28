@@ -1,27 +1,20 @@
 {
  "c": [
-  "a",
-  "mla"
+  "a"
  ],
  "w": false,
  "x": [
   {
    "c": "a",
-   "k": "nsallm",
+   "k": "nsallshm",
    "t": "k7",
    "s": "collrace1 collrace2 collrace3 collrace4 collrace5 collrace6 collrace7 collrace8"
   },
   {
-   "c": "mla",
-   "k": "mlallm",
+   "c": "a",
+   "k": "nsallshm",
    "t": "k7",
-   "s": "collrace1 collrace2 collrace3 collrace4 collrace5 collrace6 collrace7 collrace8"
-  },
-  {
-   "c": "mla",
-   "k": "mlplainm",
-   "t": "k7",
-   "s": "collrace1 collrace2 collrace3 collrace4 collrace5 collrace6 collrace7 collrace8"
+   "s": "coll collsp shole ncase8 dlink"
   }
  ],
  "b": []
