@@ -552,6 +552,72 @@ def s_ncase6():
 					w = [rd(x) for x in warm]; r = err(lambda: f(n)); run('umount ' + M)
 					note('  %s made first; %s%s: %s; %s' % (first, 'after reading %s %s, ' % (warm[0], w) if warm else 'after a new mount, ', what % n, r, state())); dmesg(BADMSG, 6)
 
+def s_ncase7():
+	"""With nocase: names of DOS, many pairs of names that differ only in case, creating a name in the other case, the time of lookups; and two such files without nocase."""
+	import time
+	plain = 'mount -t ntfs3 -o loop %s %s' % (IMG, M); m = 'mount -t ntfs3 -o loop,nocase %s %s' % (IMG, M)
+	rd = lambda n: err(lambda: open(M + '/' + n, 'rb').read().decode())
+	def after():
+		dirty = ''
+		try:
+			run(plain)
+		except SystemExit:
+			dirty = 'volume dirty, mounted with force; '; run(plain.replace('loop', 'loop,force'))
+		o = {n: rd(n) for n in sorted(os.listdir(M)) if n != 'System Volume Information'}; run('umount ' + M)
+		r = sh('ntfsfix -n %s' % IMG, True)
+		return '%swithout nocase %s; %s; ntfsfix -n: rc %d' % (dirty, o, d.st(), r.returncode)
+	# a file with a name of DOS beside its long name, from ntfs-3g
+	L = 'A Long Name.text'; D = 'ALONGN~1.TEX'
+	fresh('64M'); g3(); put(M + '/' + L, b'long'); put(M + '/n', b'the file n')
+	r = sh("cd %s; setfattr -h -n system.ntfs_dos_name -v '%s' '%s'" % (M, D, L), True); g3um(); keep()
+	note('  name of DOS set: rc %d %s' % (r.returncode, r.stderr.strip()))
+	for what, f in (('read %s' % L.upper(), lambda: rd(L.upper())), ('unlink %s' % L.upper(), lambda: os.unlink(M + '/' + L.upper())),
+			('unlink %s' % L, lambda: os.unlink(M + '/' + L)), ('unlink %s' % D.lower(), lambda: os.unlink(M + '/' + D.lower())),
+			('rename %s to x' % L.lower(), lambda: os.rename(M + '/' + L.lower(), M + '/x')),
+			('rename n over %s' % L.lower(), lambda: os.rename(M + '/n', M + '/' + L.lower())),
+			('touch %s' % L.upper(), lambda: os.utime(M + '/' + L.upper()))):
+		sh('cp --sparse=always %s %s' % (T, IMG)); run(m); r = err(f); os.sync(); run('umount ' + M)
+		note('  long and DOS name; after a new mount with nocase, %s: %s; %s' % (what, r, after())); dmesg(BADMSG, 6)
+	# many pairs, so that the two names of a pair are often in different index buffers
+	N = 1500; fresh('256M'); run(plain); os.mkdir(M + '/d')
+	for i in range(N):
+		for n in ('name%04d' % i, 'NAME%04d' % i):
+			put(M + '/d/' + n, n.encode())
+	run('umount ' + M); run(m)
+	bad = [n for i in range(N) for n in ('NAME%04d' % i, 'name%04d' % i) if rd('d/' + n) != n]
+	ex = [err(lambda: os.close(os.open(M + '/d/' + n, os.O_WRONLY | os.O_CREAT | os.O_EXCL))) for n in ('Name0000', 'nAME0749', 'name0001')]
+	rm = [err(lambda: os.unlink(M + '/d/' + ('name%04d' if i % 2 else 'NAME%04d') % i)) for i in range(N)]
+	rn = [err(lambda: os.rename(M + '/d/' + ('NAME%04d' if i % 2 else 'name%04d') % i, M + '/d/' + ('moved%04d' % i))) for i in range(0, N, 3)]
+	run('umount ' + M); run(plain)
+	want = {}
+	for i in range(N):
+		n = ('NAME%04d' if i % 2 else 'name%04d') % i; want['moved%04d' % i if i % 3 == 0 else n] = n
+	got = {n: rd('d/' + n) for n in os.listdir(M + '/d')}; run('umount ' + M)
+	note('  %d pairs of names that differ only in case; after a new mount with nocase: %d of %d read the other file %s; creating a third spelling or an existing one: %s; unlink of one of each pair: %s; rename of the other of every third: %s; then without nocase the directory is as expected: %s (%d names, %d expected); %s' % (N, len(bad), 2 * N, bad[:4], ex, sorted(set(rm)), sorted(set(rn)), got == want, len(got), len(want), d.st())); dmesg(BADMSG, 6)
+	# the time of lookups in a large directory
+	N = 20000; fresh('256M'); run(m); os.mkdir(M + '/d')
+	for i in range(N):
+		os.close(os.open(M + '/d/file%05d' % i, os.O_WRONLY | os.O_CREAT))
+	run('umount ' + M); t = {}
+	for what, fmt in (('names that are not there', 'miss%05d'), ('names in the other case', 'FILE%05d'), ('names in the same case', 'file%05d')):
+		for opt, mnt_ in (('nocase', m), ('no option', plain)):
+			run(mnt_); os.listdir(M + '/d'); t0 = time.monotonic(); n = 0
+			for i in range(N):
+				try:
+					os.lstat(M + '/d/' + fmt % i); n += 1
+				except OSError:
+					pass
+			t['%s, %s' % (what, opt)] = '%d found in %.2f s' % (n, time.monotonic() - t0); run('umount ' + M)
+	note('  lstat of %d names in a directory of %d, each after a new mount: %s' % (N, N, t))
+	# without nocase nothing changes
+	for what, f in (('read', lambda n: rd(n)), ('unlink', lambda n: os.unlink(M + '/' + n)), ('rename to other', lambda n: os.rename(M + '/' + n, M + '/other')), ('rename n over', lambda n: os.rename(M + '/n', M + '/' + n))):
+		for n in ('a', 'A', 'b', 'B'):
+			fresh('64M'); run(plain)
+			for x in ('a', 'A', 'b', 'n'):
+				put(M + '/' + x, b'the file ' + x.encode())
+			run('umount ' + M); run(plain); r = err(lambda: f(n)); run('umount ' + M)
+			note('  without nocase, files a, A, b, n; %s %s: %s; %s' % (what, n, r, after()))
+
 def s_ncase2():
 	"""After a new mount with nocase, a cold lookup by the other case, then unlink, rename and an overwriting rename; a hard-linked alias must keep its other name."""
 	m = 'mount -t ntfs3 -o loop,nocase %s %s' % (IMG, M)

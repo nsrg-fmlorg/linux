@@ -40,7 +40,7 @@ q) w frm-1.diff; out nfrmm; s shao-1.diff; out nshfm;;	# the frame on its own
 r) w $(all coll); out ncollm; w $(all str); out ncstrm; s shao-1.diff frm-1.diff; out nallm;;
 x) w $(all coll) $(all str); git checkout -q .; s $(all coll) need16.diff; out ncollxm;;	# LCNs of 64 bits
 u) out nplainm; w nc-1.diff; out nncm; git checkout -q .; w pun-1.diff; out npunm;;	# two small ones, each on its own
-nc) out nplainm; w nc-1.diff; out nncfm; w nc-2.diff; out nnc2m; git checkout -q .; s nco-1.diff nc-2.diff; out nncom;;	# ni_fname_name (remove/rename) first, then the lookup
+nc) out nplainm; w nc-1.diff; out nn1m; w nc5-2.diff; out nn2m; w nc5-3.diff; out nn3m; git checkout -q .; s nco-1.diff nc-2.diff; out nncom;;	# ni_fname_name, the index, then the lookup; and the two as they were
 v) out nplainm; s lin-1.diff; out nlinm; w s01-1.diff; out n011m; w s01-2.diff s01-3.diff; out n01m;;	# junctions and drives, after the diff for colons from the list
 y) w s01-1.diff s01-2.diff s01-3.diff; out n01am; git checkout -q .; w dl-1.diff; out ndl1m; w dl-2.diff; out ndlm; s s02-1.diff; out ndl2m;;	# the same on its own; links to directories
 n) w $(all sn); out nsnm; w $(all snc); out nscm;;	# the set for mapping pairs, then the collapse set carried over to it
