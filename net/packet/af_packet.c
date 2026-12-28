@@ -59,6 +59,7 @@
 #include <linux/in.h>
 #include <linux/inet.h>
 #include <linux/netdevice.h>
+#include <linux/if_infiniband.h>
 #include <linux/if_packet.h>
 #include <linux/wireless.h>
 #include <linux/kernel.h>
@@ -2784,6 +2785,63 @@ static int tpacket_parse_header(struct packet_sock *po, void *frame,
 	return tp_len;
 }
 
+/* Two link layers that are not Ethernet put the L3 header where the
+ * stack takes it to be, behind a header of fixed length that the device
+ * pulls: ipgre_xmit() pulls what ipgre_header() built and sends the rest
+ * as skb->protocol, and ipoib_start_xmit() pulls the address in front
+ * of the IPoIB header (RFC 4391 6), 4 bytes that start with the
+ * protocol.
+ *
+ * A bond or team has the type and header_ops of its ports and hands
+ * them the frame as it is, and not every port of that type pulls a
+ * header: a point-to-point ipgre does not, nor does an IFF_TUN device
+ * that TUNSETLINK gave the type.  Only the device itself is followed.
+ *
+ * packet_snd() leaves the network header at offset 0 for a frame of
+ * less than the header and 40 bytes: that is not followed.
+ */
+static bool packet_ll_l3_follows(const struct sk_buff *skb,
+				 unsigned short type, int hard_header_len)
+{
+	const __be16 *proto;
+	const u8 *ver;
+	__be16 _proto;
+	u8 _ver;
+
+	if (skb_network_offset(skb) != hard_header_len)
+		return false;
+	/* RTNL is not held; what makes a device a bond or team master is
+	 * set up with the device, see netdev_passes_frame_down().
+	 */
+	if (data_race(netif_is_lag_master(skb->dev)))
+		return false;
+
+	switch (type) {
+	case ARPHRD_IPGRE:
+		return true;
+	case ARPHRD_INFINIBAND:
+		/* IPOIB_HARD_LEN */
+		if (hard_header_len != INFINIBAND_ALEN + 4)
+			return false;
+		/* The peer goes by the protocol in the frame, the stack
+		 * by skb->protocol and, where that is not set, by the
+		 * IP version: they have to agree.
+		 */
+		proto = skb_header_pointer(skb, INFINIBAND_ALEN,
+					   sizeof(_proto), &_proto);
+		ver = skb_header_pointer(skb, hard_header_len, sizeof(_ver),
+					 &_ver);
+		if (!proto || !ver)
+			return false;
+		if (skb->protocol && skb->protocol != *proto)
+			return false;
+		return (*proto == htons(ETH_P_IP) && *ver >> 4 == 4) ||
+		       (*proto == htons(ETH_P_IPV6) && *ver >> 4 == 6);
+	default:
+		return false;
+	}
+}
+
 /* The device says how its frames start.  dev->type alone does not:
  * TUNSETLINK can make an IFF_TUN device ARPHRD_ETHER while its frames
  * still start with the L3 header, and such a device has no link layer
@@ -2794,7 +2852,8 @@ static int tpacket_parse_header(struct packet_sock *po, void *frame,
  * and the device's to read: ipgre takes the protocol of the outer IP
  * header from it, and for a short frame the network header is left on
  * it.  What such a frame becomes cannot be told here, so its checksum
- * metadata is not validated.
+ * metadata is not validated.  A GSO frame is dropped then, so for that
+ * the L3 header is looked for where packet_ll_l3_follows() knows it.
  */
 static int packet_vnet_hdr_to_skb(struct sk_buff *skb,
 				  const struct virtio_net_hdr *vnet_hdr,
@@ -2838,6 +2897,11 @@ static int packet_vnet_hdr_to_skb(struct sk_buff *skb,
 	 * header is.
 	 */
 	can_validate = has_eth || (!has_ll && !hard_header_len);
+	if (!can_validate && has_ll && !has_eth &&
+	    (vnet_hdr->gso_type & ~VIRTIO_NET_HDR_GSO_ECN) !=
+	    VIRTIO_NET_HDR_GSO_NONE)
+		can_validate = packet_ll_l3_follows(skb, type,
+						    hard_header_len);
 
 	return virtio_net_hdr_to_skb_checked(skb, vnet_hdr, can_validate,
 					     has_eth, vio_le());
