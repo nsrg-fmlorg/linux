@@ -1558,6 +1558,37 @@ void ni_remove_attr_le(struct ntfs_inode *ni, struct ATTRIB *attr,
 }
 
 /*
+ * ni_reparse_tag - Return the tag of the reparse point in @attr.
+ *
+ * The tag is the first field of the reparse data (MS-FSCC 2.1.2.2).
+ * ntfs_create_inode() keeps the reparse data of a long symlink
+ * non-resident, so it may have to be read from disk.  Returns 0 if it
+ * cannot be read.
+ */
+static __le32 ni_reparse_tag(struct ntfs_inode *ni, const struct ATTRIB *attr)
+{
+	struct runs_tree run;
+	const __le32 *res;
+	__le32 tag;
+
+	if (!attr->non_res) {
+		res = resident_data_ex(attr, sizeof(tag));
+		return res ? *res : 0;
+	}
+
+	if (attr->nres.svcn ||
+	    le64_to_cpu(attr->nres.valid_size) < sizeof(tag))
+		return 0;
+
+	run_init(&run);
+	if (attr_load_runs_vcn(ni, ATTR_REPARSE, NULL, 0, &run, 0) ||
+	    ntfs_read_run_nb(ni->mi.sbi, &run, 0, &tag, sizeof(tag), NULL))
+		tag = 0;
+	run_close(&run);
+	return tag;
+}
+
+/*
  * ni_delete_all - Remove all attributes and frees allocates space.
  *
  * ntfs_evict_inode->ntfs_clear_inode->ni_delete_all (if no links).
@@ -1581,7 +1612,8 @@ int ni_delete_all(struct ntfs_inode *ni)
 			;
 		} else if (attr->type == ATTR_REPARSE) {
 			mi_get_ref(&ni->mi, &ref);
-			ntfs_remove_reparse(sbi, 0, &ref);
+			ntfs_remove_reparse(sbi, ni_reparse_tag(ni, attr),
+					    &ref);
 		} else if (attr->type == ATTR_ID && !attr->non_res &&
 			   le32_to_cpu(attr->res.data_size) >=
 				   sizeof(struct GUID)) {
@@ -2120,7 +2152,8 @@ remove_wof:
 			struct MFT_REF ref;
 
 			mi_get_ref(&ni->mi, &ref);
-			ntfs_remove_reparse(sbi, 0, &ref);
+			ntfs_remove_reparse(sbi, ni_reparse_tag(ni, attr),
+					    &ref);
 		}
 
 		if (!attr->non_res)
@@ -3026,36 +3059,6 @@ int ni_write_parents(struct ntfs_inode *ni, int sync)
 	}
 
 	return err;
-}
-
-/*
- * ni_reparse_tag - Return the tag of the reparse point in @attr.
- *
- * The tag is the first field of the reparse data (MS-FSCC 2.1.2.2).
- * ntfs_create_inode() keeps the reparse data of a long symlink
- * non-resident, so it may have to be read from disk.  Returns 0 if it
- * cannot be read.
- */
-static __le32 ni_reparse_tag(struct ntfs_inode *ni, struct ATTRIB *attr)
-{
-	const struct REPARSE_POINT *rp;
-	struct runs_tree run;
-	__le32 tag;
-
-	if (!attr->non_res) {
-		rp = resident_data_ex(attr, sizeof(struct REPARSE_POINT));
-		return rp ? rp->ReparseTag : 0;
-	}
-
-	if (le64_to_cpu(attr->nres.data_size) < sizeof(tag))
-		return 0;
-
-	run_init(&run);
-	if (attr_load_runs_vcn(ni, ATTR_REPARSE, NULL, 0, &run, 0) ||
-	    ntfs_read_run_nb(ni->mi.sbi, &run, 0, &tag, sizeof(tag), NULL))
-		tag = 0;
-	run_close(&run);
-	return tag;
 }
 
 /*
