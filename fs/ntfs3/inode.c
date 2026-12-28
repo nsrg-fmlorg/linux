@@ -551,7 +551,11 @@ end_enum:
 		inode->i_fop = &ntfs_dir_operations;
 		ni->i_valid = 0;
 	} else if (S_ISLNK(mode)) {
-		ni->std_fa &= ~FILE_ATTRIBUTE_DIRECTORY;
+		/* A symlink to a directory is a directory with a reparse point. */
+		if (rec->flags & RECORD_FLAG_DIR)
+			ni->std_fa |= FILE_ATTRIBUTE_DIRECTORY;
+		else
+			ni->std_fa &= ~FILE_ATTRIBUTE_DIRECTORY;
 		inode->i_op = &ntfs_link_inode_operations;
 		inode->i_fop = NULL;
 		inode_nohighmem(inode);
