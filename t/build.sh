@@ -40,6 +40,8 @@ q) w frm-1.diff; out nfrmm; s shao-1.diff; out nshfm;;	# the frame on its own
 r) w $(all coll); out ncollm; w $(all str); out ncstrm; s shao-1.diff frm-1.diff; out nallm;;
 x) w $(all coll) $(all str); git checkout -q .; s $(all coll) need16.diff; out ncollxm;;	# LCNs of 64 bits
 u) out nplainm; w nc-1.diff; out nncm; git checkout -q .; w pun-1.diff; out npunm;;	# two small ones, each on its own
+v) out nplainm; s lin-1.diff; out nlinm; w s01-1.diff; out n011m; w s01-2.diff s01-3.diff; out n01m;;	# junctions and drives, after the diff for colons from the list
+y) w s01-1.diff s01-2.diff s01-3.diff; out n01am; git checkout -q .; w dl-1.diff; out ndl1m; w dl-2.diff; out ndlm; s s02-1.diff; out ndl2m;;	# the same on its own; links to directories
 t) s $(all l); out l2nm; s $(all coll); out lcnm; s str-1.diff; out lcs1nm; s str-2.diff; out lcs2nm; s str-3.diff; out lcsnm;;	# after the diffs from the list
 *) exit 1;;
 esac

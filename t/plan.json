@@ -1,36 +1,109 @@
 {
  "c": [
-  "u"
+  "v",
+  "y"
  ],
- "w": false,
+ "w": true,
  "x": [
   {
-   "c": "u",
+   "c": "v",
    "k": "nplainm",
-   "t": "k7",
-   "s": "ncase punchal ncolon"
+   "t": "k9",
+   "s": "wlinks native dbound dlong dcase"
   },
   {
-   "c": "u",
-   "k": "nncm",
-   "t": "k7",
-   "s": "ncase ncolon nameu dlink"
+   "c": "v",
+   "k": "nplainm",
+   "t": "k9",
+   "s": "drace"
   },
   {
-   "c": "u",
-   "k": "npunm",
+   "c": "v",
+   "k": "nlinm",
+   "t": "k9",
+   "s": "wlinks native"
+  },
+  {
+   "c": "v",
+   "k": "n011m",
+   "t": "k9",
+   "s": "wlinks native"
+  },
+  {
+   "c": "v",
+   "k": "n01m",
+   "t": "k9",
+   "s": "wlinks native"
+  },
+  {
+   "c": "v",
+   "k": "n01m",
    "t": "k7",
-   "s": "punchal shole collsp"
+   "s": "dlink tag"
+  },
+  {
+   "c": "y",
+   "k": "n01am",
+   "t": "k9",
+   "s": "wlinks native"
+  },
+  {
+   "c": "y",
+   "k": "ndl1m",
+   "t": "k9",
+   "s": "wlinks dbound dlong"
+  },
+  {
+   "c": "y",
+   "k": "ndlm",
+   "t": "k9",
+   "s": "wlinks dbound dlong dcase"
+  },
+  {
+   "c": "y",
+   "k": "ndlm",
+   "t": "k9",
+   "s": "drace"
+  },
+  {
+   "c": "y",
+   "k": "ndl2m",
+   "t": "k9",
+   "s": "wlinks dbound dlong dcase native"
+  },
+  {
+   "c": "y",
+   "k": "ndl2m",
+   "t": "k9",
+   "s": "drace"
+  },
+  {
+   "c": "y",
+   "k": "ndl2m",
+   "t": "k7",
+   "s": "dlink tag nameu"
   }
  ],
  "b": [
   {
    "a": "s390",
-   "n": "ncb"
+   "n": "kbase"
   },
   {
    "a": "s390",
-   "n": "nc"
+   "n": "k01"
+  },
+  {
+   "a": "s390",
+   "n": "kdl"
+  },
+  {
+   "a": "mips",
+   "n": "kdl"
+  },
+  {
+   "a": "mips",
+   "n": "kbase"
   }
  ]
 }

@@ -3,7 +3,7 @@ name: ntfs3 other sets
 # ntfs3 master with KASAN and lockdep: without the diffs and after each set of them.
 on:
   push:
-    branches: [ufsntfs-ntfs3-rest4]
+    branches: [ufsntfs-ntfs3-rest5]
 
 concurrency: { group: '${{ github.ref }}', cancel-in-progress: true }
 
@@ -25,7 +25,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - shell: pwsh
-        run: ./t/mk.ps1 vol
+        run: ./t/mk.ps1 vol links
       - uses: actions/upload-artifact@v4
         with: { name: volumes, path: vol, retention-days: 7 }
 
@@ -82,7 +82,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with: { name: 'kernel-${{ matrix.c }}', path: k }
       - uses: actions/download-artifact@v4
-        if: needs.plan.outputs.w == 'true' && matrix.t == 'k8'
+        if: needs.plan.outputs.w == 'true' && (matrix.t == 'k8' || matrix.t == 'k9')
         with: { name: volumes, path: vol }
       - run: |
           sudo apt-get -q update
@@ -99,8 +99,27 @@ jobs:
           for s in $S; do
             timeout 3000 vng --verbose --run $PWD/k/$K --user root --memory 6G --cpus 4 --rwdir=$PWD/out -- python3 -I $PWD/$F $PWD/out $K $s < /dev/null > out/console-$K-$s.log 2>&1 || echo "vng $s exit $?"
           done
+          for b in out/back-*.raw; do
+            [ -f $b ] || continue
+            v=out/$(basename $b .raw).vhd; cp vol/win-links.vhd $v
+            dd if=$b of=$v bs=512 seek=$(sfdisk -J $v | python3 -c 'import json, sys; print(json.load(sys.stdin)["partitiontable"]["partitions"][0]["start"])') conv=notrunc status=none
+          done
           rm -f out/*.raw; echo "slug=$(echo "$K $T $S" | tr ' ' - | cut -c1-90)" >> $GITHUB_ENV
           grep -E '^  (PASS|FAIL)|BAD|^END|STOPPED' out/*.txt | cut -c1-400 || true
       - uses: actions/upload-artifact@v4
         if: always()
         with: { name: 'out-${{ env.slug }}', path: 'out/*.*', retention-days: 30 }
+
+  winread:
+    needs: [plan, test]
+    if: ${{ !cancelled() && needs.plan.outputs.w == 'true' }}
+    runs-on: windows-2025
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { pattern: 'out-*-k9-wlinks*', path: back, merge-multiple: true }
+      - shell: pwsh
+        run: ./t/rd.ps1 back win
+      - uses: actions/upload-artifact@v4
+        with: { name: windows-read, path: win, retention-days: 30 }

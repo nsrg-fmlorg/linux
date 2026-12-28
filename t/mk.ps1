@@ -1,6 +1,6 @@
-# Volumes whose streams are compressed or sparse, made by Windows.
-#   pwsh mk.ps1 <outdir>
-param([string]$Out)
+# Volumes made by Windows: streams that are compressed or sparse, files with many segments, links.
+#   pwsh mk.ps1 <outdir> <which>...
+param([string]$Out, [string[]]$Which = @('compressed', 'sparse', 'spread-compressed', 'files', 'segments', 'links'))
 $ErrorActionPreference = 'Stop'
 Add-Type -TypeDefinition @'
 using System; using System.IO; using System.ComponentModel; using System.Runtime.InteropServices; using Microsoft.Win32.SafeHandles;
@@ -20,11 +20,27 @@ public static class St {
 '@
 $COMPRESS = [uint32]0x9C040; $SPARSE = [uint32]0x900C4	# FSCTL_SET_COMPRESSION, FSCTL_SET_SPARSE (winioctl.h)
 $Out = (New-Item -ItemType Directory -Force $Out).FullName
-foreach ($n in 'compressed', 'sparse', 'spread-compressed', 'files', 'segments') {
+foreach ($n in $Which) {
 	$v = "$Out\win-$n.vhd"
 	$mb = if ($n -eq 'segments') { 256 } else { 96 }
 	"create vdisk file=""$v"" maximum=$mb type=fixed`nselect vdisk file=""$v""`nattach vdisk`ncreate partition primary`nformat fs=ntfs quick label=T`nassign letter=T" | Set-Content dp.txt
 	diskpart /s dp.txt | Select-Object -Last 3
+	if ($n -eq 'links') {	# symbolic links and junctions to a directory and a file, two of each
+		New-Item -ItemType Directory T:\src\target_dir, T:\links | Out-Null
+		[IO.File]::WriteAllText('T:\src\small', 'small file'); [IO.File]::WriteAllText('T:\src\target_dir\inside', 'inside target_dir')
+		foreach ($s in '', '2') {
+			cmd /c "mklink /D T:\links\dsym$s T:\src\target_dir"; cmd /c "mklink T:\links\fsym$s T:\src\small"
+			cmd /c "mklink /D T:\links\rdsym$s ..\src\target_dir"; cmd /c "mklink T:\links\rfsym$s ..\src\small"
+			New-Item -ItemType Junction -Path "T:\links\junc$s" -Target T:\src\target_dir | Out-Null
+			cmd /c "mklink /J T:\links\mjunc$s T:\src\target_dir"
+		}
+		New-Item -ItemType SymbolicLink -Path T:\links\psym -Target T:\src\target_dir | Out-Null
+		foreach ($l in Get-ChildItem -Force T:\links) { "$($l.Name): $($l.Attributes), $($l.LinkType) -> $($l.Target)"; fsutil reparsepoint query $l.FullName | Select-Object -First 14 }
+		chkdsk T: | Select-String 'no problems|error|corrupt'
+		"select vdisk file=""$v""`ndetach vdisk" | Set-Content dp.txt
+		diskpart /s dp.txt | Select-Object -Last 2
+		continue
+	}
 	if ($n -eq 'files') {
 		$s = [St]::Open('T:\f'); [St]::Ctl($s, $SPARSE, [byte[]]@(1)); $s.SetLength(32MB); $s.Close()
 		fsutil file queryextents T:\f | Select-Object -First 6
