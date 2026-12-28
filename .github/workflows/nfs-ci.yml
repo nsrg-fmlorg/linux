@@ -74,6 +74,10 @@ jobs:
             tac "$RUNNER_TEMP/k" | grep -v '^#' | awk -F= '!s[$1]++' > "$RUNNER_TEMP/kconfig"
             cfg="$RUNNER_TEMP/kconfig"
           fi
+          if [ ${{ matrix.series }} != base ]; then
+            cat $cfg .github/ci/kconfig.vfs > "$RUNNER_TEMP/kconfig2"
+            cfg="$RUNNER_TEMP/kconfig2"
+          fi
           vng --kconfig $(sed -e '/^#/d' -e '/^$/d' -e 's/^/--configitem /' $cfg)
           make -s CC='ccache gcc' olddefconfig
           missing=0

@@ -1,22 +1,22 @@
-From 75bc56178be96f0f4860796d93db4a096553fd9e Mon Sep 17 00:00:00 2001
+From 6ec6b038a8042951e631640a471a2a7e2defeed9 Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
-Date: Thu, 24 Dec 2026 01:18:51 +0900
+Date: Tue, 29 Dec 2026 08:31:49 +0900
 Subject: [PATCH] ci only: NFSv4 ACLs on tmpfs
 
 ---
  fs/nfs4_acl.c     | 81 +++++++++++++++++++++++++++++++++++++++++++++++
  fs/nfsd/nfs4xdr.c | 33 +++++++++++++++++++
- mm/shmem.c        | 12 ++++++-
- 3 files changed, 125 insertions(+), 1 deletion(-)
+ mm/shmem.c        | 10 ++++++
+ 3 files changed, 124 insertions(+)
 
 diff --git a/fs/nfs4_acl.c b/fs/nfs4_acl.c
-index ab6cfdda3..bfafcb90e 100644
+index 31c3999..015a13d 100644
 --- a/fs/nfs4_acl.c
 +++ b/fs/nfs4_acl.c
-@@ -154,3 +154,84 @@ int vfs_set_nfs4_acl_locked(const struct mnt_idmap *idmap,
- 	return 0;
+@@ -967,3 +967,84 @@ int nfs4_acl_listxattr(struct inode *inode, char **buffer,
+ 		return 0;
+ 	return xattr_list_one(buffer, remaining_size, XATTR_NAME_NFSV4_ACL);
  }
- EXPORT_SYMBOL_GPL(vfs_set_nfs4_acl_locked);
 +
 +/* CI only: a tmpfs that keeps NFSv4 ACLs, so that there is a server with them. */
 +#include <linux/cred.h>
@@ -99,7 +99,7 @@ index ab6cfdda3..bfafcb90e 100644
 +	.set_acl	= ci_set_acl,
 +};
 diff --git a/fs/nfsd/nfs4xdr.c b/fs/nfsd/nfs4xdr.c
-index 35aeaef05..9b4c36c52 100644
+index 35aeaef..9b4c36c 100644
 --- a/fs/nfsd/nfs4xdr.c
 +++ b/fs/nfsd/nfs4xdr.c
 @@ -3537,6 +3537,37 @@ static __be32 nfsd4_encode_fattr4_aclsupport(struct xdr_stream *xdr,
@@ -150,16 +150,15 @@ index 35aeaef05..9b4c36c52 100644
  	if (!acl) {
  		if (xdr_stream_encode_u32(xdr, 0) != XDR_UNIT)
 diff --git a/mm/shmem.c b/mm/shmem.c
-index a5713109c..184d4fc3b 100644
+index 3f9cf5d..d22a8ea 100644
 --- a/mm/shmem.c
 +++ b/mm/shmem.c
-@@ -5239,6 +5239,13 @@ static const struct dentry_operations shmem_ci_dentry_ops = {
+@@ -5317,6 +5317,12 @@ static const struct nfs4_acl_operations shmem_nfs4_acl_ops = {
  };
  #endif
  
 +/* CI only: see fs/nfs4_acl.c. */
 +#include <linux/moduleparam.h>
-+#include <linux/nfs4_acl.h>
 +extern const struct nfs4_acl_operations ci_tmpfs_acl_ops;
 +static int shmem_nfs4acl;
 +core_param(shmem_nfs4acl, shmem_nfs4acl, int, 0644);
@@ -167,23 +166,17 @@ index a5713109c..184d4fc3b 100644
  static int shmem_fill_super(struct super_block *sb, struct fs_context *fc)
  {
  #ifdef CONFIG_TRANSPARENT_HUGEPAGE
-@@ -5333,12 +5340,15 @@ static int shmem_fill_super(struct super_block *sb, struct fs_context *fc)
- 	sb->s_blocksize_bits = PAGE_SHIFT;
- 	sb->s_magic = TMPFS_MAGIC;
- 	sb->s_op = &shmem_ops;
-+	if (shmem_nfs4acl)
-+		sb->s_nfs4_acl_op = &ci_tmpfs_acl_ops;
- 	sb->s_time_gran = 1;
- #ifdef CONFIG_TMPFS_XATTR
- 	sb->s_xattr = shmem_xattr_handlers;
- #endif
+@@ -5418,6 +5424,10 @@ static int shmem_fill_super(struct super_block *sb, struct fs_context *fc)
  #ifdef CONFIG_TMPFS_POSIX_ACL
--	sb->s_flags |= SB_POSIXACL;
-+	if (!shmem_nfs4acl)
-+		sb->s_flags |= SB_POSIXACL;
+ 	sb->s_flags |= SB_POSIXACL;
  #endif
- 	uuid_t uuid;
- 	uuid_gen(&uuid);
++	if (shmem_nfs4acl) {
++		sb->s_flags &= ~SB_POSIXACL;
++		sb->s_nfs4_acl_op = &ci_tmpfs_acl_ops;
++	}
+ #ifdef CONFIG_TMPFS_NFS4_ACL
+ 	if (ctx->nfs4acl) {
+ 		sb->s_flags &= ~SB_POSIXACL;
 -- 
 2.54.0 (Apple Git-157)
 
