@@ -205,6 +205,45 @@ def s_smin():
 				return
 		note('  %s: %d writes, boot sector and $MFT right; %s' % ('with a new mount after each punch' if remount else 'without a new mount', n, d.st()))
 
+
+def s_sminc():
+	"""The same as smin, and an open() that fails is counted and does not stop the test: a sparse file of ntfs-3g on a volume whose free space is single clusters,
+	a hole over the border of two segments, and writes into the hole."""
+	fragfree(); g3(); fd = os.open(M + '/f', os.O_WRONLY | os.O_CREAT); os.pwrite(fd, b'x', 8 << 20); os.close(fd); g3um(); mnt(); os.truncate(M + '/f', 0); os.sync(); um()
+	mnt('sparse'); p = M + '/f'
+	with open(p, 'wb', 0) as f:
+		for i in range(900)[::-1]:
+			os.pwrite(f.fileno(), A[(i * C + 7) % (1 << 19):][:C], i * C); os.fsync(f.fileno())
+	os.sync(); um(); s0 = segs('f'); w = None; note('  segments %s; before: %s, %s' % ([q[:2] for q in s0], d.st(), meta() or 'boot sector and $MFT right')); n = 0
+	for remount in (False, True):
+		for q in s0[1:]:
+			mnt('sparse'); o = q[0] - 20; fd = os.open(p, os.O_WRONLY); r = err(lambda: d.falloc(fd, d.KEEP | d.PUNCH, o * C, 40 * C)); os.close(fd); os.sync(); m = meta()
+			if remount:
+				um(); mnt('sparse')
+			for j in range(o, o + 40, 2):
+				if m:
+					break
+				try:
+					fd = os.open(p, os.O_WRONLY)
+				except OSError as e:
+					note('  BAD %s: hole of 40 clusters at %d (punch %s), segment (%d, %d) begins in it; open() before the write of cluster %d failed: %s; %d writes before it, the last one %s' % ('with a new mount after the punch' if remount else 'without a new mount', o, r, q[0], q[1], j, e.strerror, n, w if n else '-'))
+					dmesg(BADMSG, 8); um(); note('  %s; %s' % (d.st(), meta() or 'boot sector and $MFT right')); return
+				w = err(lambda: os.pwrite(fd, B[j * C % (1 << 18):][:C], j * C)); os.fsync(fd); os.close(fd); os.sync(); m = meta(); n += 1
+			um()
+			if m:
+				note('  BAD %s: hole of 40 clusters at %d (punch %s), segment (%d, %d) begins in it; after the write of cluster %d (%s, write number %d): %s' % ('with a new mount after the punch' if remount else 'without a new mount', o, r, q[0], q[1], j, w, n, '; '.join(m[:6])))
+				note('  segments now %s' % [x[:2] for x in err(lambda: segs('f'))]); dmesg(BADMSG, 8)
+				v = Vol(IMG); nb, b = base_of(v, 'f')
+				for r_ in sorted({x[2] for x in s0}):
+					for t in attrs(v.rec(r_)):
+						if t['type'] == 0x80 and t['nonres']:
+							sv, ev = struct.unpack_from('<QQ', t['raw'], 0x10)
+							if sv - 1 <= q[0] <= ev + 1 or sv <= o <= ev:
+								ro = struct.unpack_from('<H', t['raw'], 0x20)[0]; note('    record %d segment (%d, %d) mapping pairs %s' % (r_, sv, ev, bytes(t['raw'][ro:]).hex()))
+				v.f.close()
+				return
+		note('  %s: %d writes, boot sector and $MFT right; %s' % ('with a new mount after each punch' if remount else 'without a new mount', n, d.st()))
+
 def s_ncolon():
 	"""nocase: names in the other case, with and without a colon, before and after a new mount.  Without ads the colon is a part of the name."""
 	for opt in ('nocase,iocharset=utf8', 'ads,nocase,iocharset=utf8'):

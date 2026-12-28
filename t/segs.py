@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 # (svcn, evcn, record) of the segments of $DATA of the files of an image, read without the kernel.
 #   segs.py <image> <name>...
-import struct, sys
+import os, struct, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 from ntfspoke import Vol, attrs
 
 v = Vol(sys.argv[1])

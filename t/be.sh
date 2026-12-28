@@ -26,5 +26,5 @@ if [ $A = s390 ]; then
 else
   timeout $TO qemu-system-mips -M malta -m 256 -nographic -no-reboot -kernel linux/vmlinux -initrd initrd -append 'console=ttyS0 panic=-1' -drive file=b,if=virtio,format=raw < /dev/null > log 2>&1 || echo "qemu $?"
 fi
-[ $B = be2 ] && python3 -I $T/segs.py b n sp
 grep -aE '^## |KASAN|BUG|WARNING|ntfs3|Oops|Unhandled' log || true; grep -qa '^## end' log || tail -40 log
+if [ $B = be2 ]; then python3 -I $T/segs.py b n sp || echo 'segs failed'; fi

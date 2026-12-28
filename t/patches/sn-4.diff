@@ -1,5 +1,5 @@
 diff --git a/fs/ntfs3/attrib.c b/fs/ntfs3/attrib.c
-index e00500026..1d93a2332 100644
+index fd067c8a7..ca6f72810 100644
 --- a/fs/ntfs3/attrib.c
 +++ b/fs/ntfs3/attrib.c
 @@ -849,6 +849,34 @@ int attr_set_size_ex(struct ntfs_inode *ni, enum ATTR_TYPE type,

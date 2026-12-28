@@ -1,62 +1,75 @@
 {
  "c": [
-  "z"
+  "n",
+  "p"
  ],
  "w": false,
  "x": [
   {
-   "c": "z",
-   "k": "nplainm",
-   "t": "ka",
-   "s": "colldirty"
-  },
-  {
-   "c": "z",
-   "k": "ncwm",
-   "t": "ka",
-   "s": "colldirty"
-  },
-  {
-   "c": "z",
-   "k": "nsendm",
-   "t": "ka",
-   "s": "colldirty"
-  },
-  {
-   "c": "z",
+   "c": "n",
    "k": "nsnm",
    "t": "ka",
    "s": "colldirty"
   },
   {
-   "c": "z",
-   "k": "nplainm",
-   "t": "k7",
-   "s": "coll collsp"
-  },
-  {
-   "c": "z",
+   "c": "n",
    "k": "nsnm",
    "t": "k7",
-   "s": "coll collsp shole sholeg smin"
+   "s": "coll collsp shole"
   },
   {
-   "c": "z",
+   "c": "n",
    "k": "nsnm",
    "t": "k7",
    "s": "collrace"
   },
   {
-   "c": "z",
+   "c": "n",
    "k": "nsnm",
    "t": "k7",
    "s": "collfail"
   },
   {
-   "c": "z",
-   "k": "ncwm",
+   "c": "n",
+   "k": "nscm",
+   "t": "ka",
+   "s": "colldirty"
+  },
+  {
+   "c": "n",
+   "k": "nscm",
    "t": "k7",
-   "s": "coll collsp"
+   "s": "coll collsp shole"
+  },
+  {
+   "c": "n",
+   "k": "nscm",
+   "t": "k7",
+   "s": "collrace"
+  },
+  {
+   "c": "p",
+   "k": "nplainm",
+   "t": "k7",
+   "s": "sminc"
+  },
+  {
+   "c": "p",
+   "k": "nshaom",
+   "t": "k7",
+   "s": "sminc"
+  },
+  {
+   "c": "p",
+   "k": "nshcm",
+   "t": "k7",
+   "s": "sminc"
+  },
+  {
+   "c": "p",
+   "k": "nshcfm",
+   "t": "k7",
+   "s": "sminc"
   }
  ],
  "b": [

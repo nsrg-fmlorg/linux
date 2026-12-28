@@ -1,5 +1,5 @@
 diff --git a/fs/ntfs3/attrib.c b/fs/ntfs3/attrib.c
-index fc13a1a54..e00500026 100644
+index fc13a1a54..fd067c8a7 100644
 --- a/fs/ntfs3/attrib.c
 +++ b/fs/ntfs3/attrib.c
 @@ -377,6 +377,73 @@ static int attr_set_size_res(struct ntfs_inode *ni, struct ATTRIB *attr,
@@ -177,8 +177,8 @@ index fc13a1a54..e00500026 100644
 +		if (svcn == vcn && end >= evcn1) {
 +			/*
 +			 * The range takes all clusters of the base segment,
-+			 * which has the sizes and cannot be removed. Nothing
-+			 * has changed yet.
++			 * which has the sizes and cannot be removed. No
++			 * record and no cluster has changed yet.
 +			 */
 +			up_write(&ni->file.run_lock);
 +			return -EOPNOTSUPP;
