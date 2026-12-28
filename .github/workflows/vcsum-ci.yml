@@ -95,7 +95,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        stages: ${{ fromJSON(inputs.stages != '' && inputs.stages || '["t_v15 t_same t_pppoe","t_matrix","t_tnl t_psock","t_sashiko t_sysctl t_race","t_stack t_exit t_redo","t_kselftest t_fuzz"]') }}
+        stages: ${{ fromJSON(inputs.stages != '' && inputs.stages || '["t_v15 t_same t_pppoe t_llgso","t_matrix","t_tnl t_psock","t_sashiko t_sysctl t_race","t_stack t_exit t_redo","t_kselftest t_fuzz"]') }}
     steps:
       - uses: actions/checkout@v4
         with:
