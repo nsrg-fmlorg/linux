@@ -123,6 +123,18 @@ permissions stand for every user and group that the ACL names. The attribute
 shows what is left of the ACL. A later chmod(2) to a wider mode brings back what
 an earlier one took, and setting an ACL ends the limit.
 
+With CONFIG_FS_NFS4_SID, the ACL can name users and groups by a Windows SID,
+like S-1-5-21-1-2-3-1001, or by an id and a SID, like 1001+S-1-5-21-1-2-3-1001.
+A server sets the SIDs of the user that it acts for with prctl(PR_SET_NFS4_SIDS).
+For a caller whose SIDs are known, the SID decides. For others the id does, and
+if the ACL has only the SID, they are denied what it denies to that SID, but not
+allowed what it allows. This can deny access to people that it is not meant for,
+the owner included.
+
+There is an exception to what chmod(2) does: an ACE with a SID that denies
+something to the owning group stays in effect. The members of that group can then
+have less access than the mode says.
+
 tmpfs also supports Transparent Huge Pages which requires a kernel
 configured with CONFIG_TRANSPARENT_HUGEPAGE and with huge supported for
 your system (has_transparent_hugepage(), which is architecture specific).

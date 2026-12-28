@@ -31,6 +31,7 @@ enum nfs4_acl_whotype {
 	NFS4_ACL_WHO_GROUP,
 	NFS4_ACL_WHO_EVERYONE,
 	NFS4_ACL_WHO_STRING,	/* a name with no local id */
+	NFS4_ACL_WHO_SID,	/* only a SID; stays in fs/nfs4_acl.c */
 };
 
 enum nfs4_acl_type {
@@ -45,6 +46,7 @@ struct nfs4_ace {
 	u32		flag;
 	u32		access_mask;
 	int		whotype;
+	u32		sid;		/* fs/nfs4_acl.c only */
 	union {
 		kuid_t	who_uid;
 		kgid_t	who_gid;
