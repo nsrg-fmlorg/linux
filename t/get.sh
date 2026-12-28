@@ -1,5 +1,5 @@
 # The tree and the patches of kernel $K, in $HOME/linux.
-U=https://github.com/Paragon-Software-Group/linux-ntfs3.git; C=3399c2334823973959d41809a8a1b1d467f75ff9; P=$PWD/t/patches; T=$PWD/t
+U=https://github.com/Paragon-Software-Group/linux-ntfs3.git; C=1d02cfd3728388f8a2faf25e251e4bb7ac664898; P=$PWD/t/patches; T=$PWD/t
 git init -q $HOME/linux; for i in 1 2 3 4; do git -C $HOME/linux fetch -q --depth 1 $U $C && break; sleep 30; done
 git -C $HOME/linux checkout -q FETCH_HEAD; git -C $HOME/linux log -1 --format='%H %cs'
 export CCACHE_DIR=$HOME/.cache/ccache CCACHE_MAXSIZE=1G CCACHE_COMPILERCHECK=content

@@ -3,7 +3,7 @@ name: ntfs3 other sets
 # ntfs3 master with KASAN and lockdep: without the diffs and after each set of them.
 on:
   push:
-    branches: [ufsntfs-ntfs3-rest1]
+    branches: [ufsntfs-ntfs3-rest2]
 
 concurrency: { group: '${{ github.ref }}', cancel-in-progress: true }
 
@@ -22,7 +22,7 @@ jobs:
     timeout-minutes: 150
     strategy:
       fail-fast: false
-      matrix: { s: [h, i] }
+      matrix: { s: [n] }
     steps:
       - uses: actions/checkout@v4
       - id: have

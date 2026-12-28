@@ -44,6 +44,7 @@ f) s $(all l); out l2m; s $(all coll); out lcm; s str-1.diff; out lcs1m; s str-2
 g) w hdr-1.diff; git checkout -q .; w frm-1.diff;;	# each on its own, warnings only
 h) out plainm; s shao-1.diff; out shaom; s frm-1.diff; out shfm; s cho-1.diff; out shfcm;;
 i) for p in $(all l | head -13); do s $p; out p${p%.diff}m; done;;	# after each of the diffs from the list
+n) out nplainm; w s02-1.diff; git checkout -q .; w vcn-1.diff; s s02-1.diff; out ntwom; git checkout -q .; w hdr-1.diff; out nhdrm;;	# on the master of 2026-12-28, each set on its own
 *) exit 1;;
 esac
 git diff --stat | tail -3; ccache -s | head -8

@@ -2,7 +2,7 @@
 # $N: base, lbl (the label set), v2 (the 13 for the names of streams), v2lbl (both).
 K=none; . t/get.sh
 case $N in v2*) for p in $P/v2-*.diff; do ap $p; done;; esac
-case $N in *lbl) for p in $P/lbl-*.diff; do ap $p; done;; esac
+case $N in *lbl) for p in $P/lbl-*.diff; do ap $p; done;; two) ap $P/s02-1.diff; ap $P/vcn-1.diff;; hdr) ap $P/hdr-1.diff;; esac
 if [ $A = s390 ]; then X=s390x-linux-gnu-; D=defconfig; I=bzImage; else X=mips-linux-gnu-; D=malta_defconfig; I=vmlinux; fi
 mk() { command make ARCH=$A CROSS_COMPILE=$X CC="ccache ${X}gcc" "$@"; }
 mk -s $D; scripts/config -d DEBUG_INFO -d DEBUG_INFO_BTF -d DEBUG_INFO_DWARF_TOOLCHAIN_DEFAULT -e DEBUG_INFO_NONE -d MODULES -d WERROR -d NTFS_FS -e NTFS3_FS -e NTFS3_FS_POSIX_ACL -e NLS_UTF8 -e DEVTMPFS -e BLK_DEV_INITRD -e RD_GZIP -e VIRTIO_MENU -e VIRTIO_PCI -e VIRTIO_BLK -e FHANDLE -d KVM -d NETFILTER -d WLAN -d SOUND

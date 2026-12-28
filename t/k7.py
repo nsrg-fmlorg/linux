@@ -215,6 +215,27 @@ def s_ncolon():
 		a = look(); run('umount ' + M); run(m); b = look(); l = sorted(os.listdir(M + '/nn')); run('umount ' + M)
 		note('  %s-o %s: %s; after a new mount %s; names %s' % ('BAD ' if a != b or 'No such' in str(a) else '', opt, a, 'the same' if a == b else b, l)); dmesg(BADMSG, 4)
 
+def s_tag():
+	"""readdir() for symlinks with short and long targets after touch -h, chown -h and a rename, and a new mount."""
+	fresh('64M'); mnt(); L = (10, 100, 200, 500, 1000); os.mkdir(M + '/d')
+	for n in L:
+		os.symlink('a' * n, M + '/d/l%d' % n)
+	types = lambda: {e.name: 'DT_LNK' if e.is_symlink() else 'DT_REG' if e.is_file(follow_symlinks=False) else 'other' for e in os.scandir(M + '/d')}
+	os.sync(); um(); mnt(); a = types()
+	for n in L:
+		os.utime(M + '/d/l%d' % n, follow_symlinks=False)
+	os.sync(); um(); mnt(); b = types()
+	for n in L:
+		os.chown(M + '/d/l%d' % n, 1, 1, follow_symlinks=False); os.rename(M + '/d/l%d' % n, M + '/d/r%d' % n)
+	os.sync(); um(); mnt(); c = types(); ls = {n: stat_kind(M + '/d/r%d' % n) for n in L}; um()
+	bad = any(v != 'DT_LNK' for x in (a, b, c) for v in x.values())
+	note('  %snew: %s; after touch -h: %s; after chown -h and rename: %s; lstat %s; %s' % ('BAD ' if bad else '', a, b, c, ls, d.st())); dmesg(BADMSG, 4)
+
+def stat_kind(p):
+	import stat
+	m = os.lstat(p).st_mode
+	return 'symlink' if stat.S_ISLNK(m) else 'file' if stat.S_ISREG(m) else 'other'
+
 def run(c):
 	"""Without the options that sh() adds."""
 	r = subprocess.run(c, shell=True, capture_output=True, text=True, stdin=subprocess.DEVNULL)

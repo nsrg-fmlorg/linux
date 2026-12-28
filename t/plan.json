@@ -1,106 +1,40 @@
 {
  "x": [
   {
-   "c": "h",
-   "k": "shfcm",
+   "c": "n",
+   "k": "nplainm",
    "t": "k7",
-   "s": "smin sholeg shole"
+   "s": "tag"
   },
   {
-   "c": "h",
-   "k": "plainm",
+   "c": "n",
+   "k": "ntwom",
    "t": "k7",
-   "s": "ncolon"
+   "s": "tag dlink nameu"
   },
   {
-   "c": "h",
-   "k": "plainm",
-   "t": "k6",
-   "s": "storm3"
-  },
-  {
-   "c": "i",
-   "k": "pl-01m",
-   "t": "k6",
-   "s": "storm3"
-  },
-  {
-   "c": "i",
-   "k": "pl-02m",
-   "t": "k6",
-   "s": "storm3"
-  },
-  {
-   "c": "i",
-   "k": "pl-03m",
-   "t": "k6",
-   "s": "storm3"
-  },
-  {
-   "c": "i",
-   "k": "pl-04m",
-   "t": "k6",
-   "s": "storm3"
-  },
-  {
-   "c": "i",
-   "k": "pl-05m",
-   "t": "k6",
-   "s": "storm3"
-  },
-  {
-   "c": "i",
-   "k": "pl-06m",
-   "t": "k6",
-   "s": "storm3"
-  },
-  {
-   "c": "i",
-   "k": "pl-07m",
-   "t": "k6",
-   "s": "storm3"
-  },
-  {
-   "c": "i",
-   "k": "pl-08m",
-   "t": "k6",
-   "s": "storm3"
-  },
-  {
-   "c": "i",
-   "k": "pl-09m",
-   "t": "k6",
-   "s": "storm3"
-  },
-  {
-   "c": "i",
-   "k": "pl-10m",
-   "t": "k6",
-   "s": "storm3"
-  },
-  {
-   "c": "i",
-   "k": "pl-11m",
-   "t": "k6",
-   "s": "storm3"
-  },
-  {
-   "c": "i",
-   "k": "pl-12m",
-   "t": "k6",
-   "s": "storm3"
-  },
-  {
-   "c": "i",
-   "k": "pl-13m",
-   "t": "k6",
-   "s": "storm3"
+   "c": "n",
+   "k": "nhdrm",
+   "t": "k7",
+   "s": "tag coll collsp shole"
   }
  ],
  "b": [
   {
    "a": "s390",
    "n": "base"
+  },
+  {
+   "a": "s390",
+   "n": "two"
+  },
+  {
+   "a": "mips",
+   "n": "two"
+  },
+  {
+   "a": "s390",
+   "n": "hdr"
   }
  ]
 }

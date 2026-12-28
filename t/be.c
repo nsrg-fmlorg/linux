@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
+#include <sys/types.h>
 #include <sys/ioctl.h>
 #include <stdlib.h>
 #include <string.h>
@@ -203,6 +204,33 @@ static void nocase2(const char *opt)
 	printf("## umount: %s\n", say(umount("/m")));
 }
 
+/* A symlink with a long target, changed and looked at through readdir() after a new mount. */
+static void longlink(void)
+{
+	char t[201];
+	struct dirent *e;
+	struct stat st;
+	int type = -1;
+	DIR *d;
+
+	memset(t, 'a', 200);
+	t[200] = 0;
+	printf("## mount: %s\n", say(mount("/dev/vda", "/m", "ntfs3", 0, "")));
+	printf("## symlink of 200 bytes: %s\n", say(symlink(t, "/m/ll")));
+	printf("## utimensat: %s\n", say(utimensat(AT_FDCWD, "/m/ll", NULL, AT_SYMLINK_NOFOLLOW)));
+	printf("## umount: %s\n", say(umount("/m")));
+	printf("## mount: %s\n", say(mount("/dev/vda", "/m", "ntfs3", 0, "")));
+	d = opendir("/m");
+	while (d && (e = readdir(d)))
+		if (!strcmp(e->d_name, "ll"))
+			type = e->d_type;
+	if (d)
+		closedir(d);
+	printf("## d_type of the long symlink %d, lstat %s\n", type, lstat("/m/ll", &st) ? strerror(errno) : S_ISLNK(st.st_mode) ? "symlink" : "other");
+	chk("readdir says DT_LNK for a long symlink after utimensat and a new mount", type == DT_LNK);
+	printf("## unlink: %s, umount: %s\n", say(unlink("/m/ll")), say(umount("/m")));
+}
+
 int main(void)
 {
 	mkdir("/dev", 0755);
@@ -239,6 +267,7 @@ int main(void)
 	printf("## umount: %s\n", say(umount("/m")));
 	nocase2("ads,nocase,iocharset=utf8");
 	nocase2("nocase,iocharset=utf8");
+	longlink();
 	printf("## end\n");
 	reboot(RB_POWER_OFF);
 	return 0;

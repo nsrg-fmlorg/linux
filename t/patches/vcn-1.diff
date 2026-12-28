@@ -1,3 +1,30 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Showta Ishizaki <zakinko@snowrabbit.org>
+Date: Mon, 21 Dec 2026 18:45:54 +0900
+Subject: [PATCH] fs/ntfs3: do not skip the checks for a resident attribute at
+ a nonzero vcn
+
+ntfs_read_mft() leaves an attribute alone when its list entry has a
+nonzero vcn, since that is a later segment of a non-resident attribute,
+and only $MFT needs those at mount.  A resident attribute has a single
+segment at vcn 0, but nothing stops a crafted list from giving one a
+nonzero vcn, and it then skips the checks in the switch below.
+
+ni_find_attr() finds it all the same.  For $FILE_NAME that means a
+name_len that does not fit the resident data is never checked, and
+ni_update_parent(), ni_fname_name() and ni_remove_name() read the name
+past the end of the record.
+
+Treat a resident attribute at a nonzero vcn as corrupt.  ni_find_attr()
+already refuses one when a nonzero vcn is asked for.
+
+Fixes: 82cae269cfa9 ("fs/ntfs3: Add initialization of super block")
+Cc: stable@vger.kernel.org
+Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
+---
+ fs/ntfs3/inode.c | 7 +++++++
+ 1 file changed, 7 insertions(+)
+
 diff --git a/fs/ntfs3/inode.c b/fs/ntfs3/inode.c
 index 3bb3271222c..88fec4e236a 100644
 --- a/fs/ntfs3/inode.c
@@ -18,3 +45,6 @@ index 3bb3271222c..88fec4e236a 100644
  			goto next_attr;
 
 base-commit: 3399c2334823973959d41809a8a1b1d467f75ff9
+-- 
+2.54.0 (Apple Git-157)
+

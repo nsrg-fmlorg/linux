@@ -1,3 +1,36 @@
+From 0000000000000000000000000000000000000000 Mon Sep 17 00:00:00 2001
+From: Showta Ishizaki <zakinko@snowrabbit.org>
+Date: Wed, 25 Nov 2026 23:00:50 +0900
+Subject: [PATCH v2] fs/ntfs3: keep the reparse tag of a long symlink in the
+ parent
+
+readdir() returns DT_REG for a symlink with a long target once the
+symlink itself has been changed:
+
+  # ln -s $(printf 'a%.0s' $(seq 200)) l
+  # touch -h l
+
+After a remount l is a symlink for lstat() and a regular file for
+readdir().  ntfs3 keeps the reparse data of such a symlink non-resident,
+and ni_update_parent() takes the tag only from resident data, so it
+writes 0 over the tag in the parent.
+
+Read the tag from disk when the data is non-resident.
+
+I tried targets of 10, 100, 200, 500 and 1000 bytes.  Without the patch
+touch -h made the last three DT_REG, and with it all five stay DT_LNK,
+also after chown -h and a rename.
+
+Fixes: 8df35e16a92c ("fs/ntfs3: fix symlinks cannot be handled correctly")
+Cc: stable@vger.kernel.org
+Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
+---
+v2: add the Fixes: and Cc: stable tags.  No change in the code.
+v1: https://lore.kernel.org/r/20261125-ntfs3-02-v1@snowrabbit.org
+
+ fs/ntfs3/frecord.c | 45 ++++++++++++++++++++++++++++++++++++---------
+ 1 file changed, 36 insertions(+), 9 deletions(-)
+
 diff --git a/fs/ntfs3/frecord.c b/fs/ntfs3/frecord.c
 index e0a1aa6b6d2..fe7667142f6 100644
 --- a/fs/ntfs3/frecord.c
@@ -63,3 +96,6 @@ index e0a1aa6b6d2..fe7667142f6 100644
  				    NULL);
 
 base-commit: 3399c2334823973959d41809a8a1b1d467f75ff9
+-- 
+2.54.0 (Apple Git-157)
+
