@@ -465,9 +465,12 @@ def s_collrace():
 			e = err(lambda: fn(r)); k = (name, e if isinstance(e, str) else 'ok'); cnt[k] = cnt.get(k, 0) + 1
 	th = [threading.Thread(target=loop, args=a) for a in (('collapse', fa(d.COLLAPSE)), ('insert', fa(0x20)), ('punch', fa(d.KEEP | d.PUNCH)), ('write', wr), ('write 2', wr), ('read', lambda r: len(open(p, 'rb').read())))]
 	[t.start() for t in th]; [t.join() for t in th]
-	a = err(lambda: len(open(p, 'rb').read())); err(os.sync); um(); st = d.st(); m = meta(); s1 = err(lambda: [x[:2] for x in segs('f')]); mnt('sparse,force'); b = err(lambda: len(open(p, 'rb').read())); um()
+	a = err(lambda: len(open(p, 'rb').read())); err(os.sync); um(); note('  before the checks: %s' % sorted(cnt.items())); st = d.st(); m = meta(); s1 = err(lambda: [x[:2] for x in segs('f')]); mnt('sparse,force'); b = err(lambda: len(open(p, 'rb').read())); um()
 	note('  %s90 s: %s' % ('BAD ' if not st.startswith(CLEAN) or m or a != b or isinstance(a, str) else '', sorted(cnt.items())))
 	note('  segments %d -> %s; read %s bytes, after a new mount %s; %s; %s' % (len(s0), len(s1) if isinstance(s1, list) else s1, a, b, st, m or 'boot sector and $MFT right')); dmesg(BADMSG, 12)
+
+for _i in range(1, 9):
+	globals()['s_collrace%d' % _i] = s_collrace
 
 CL = ''
 def fresh(size='128M'):

@@ -1,0 +1,1372 @@
+diff --git a/fs/ntfs3/Kconfig b/fs/ntfs3/Kconfig
+index 876dbc613..b6aa1f02a 100644
+--- a/fs/ntfs3/Kconfig
++++ b/fs/ntfs3/Kconfig
+@@ -3,6 +3,7 @@ config NTFS3_FS
+ 	tristate "NTFS Read-Write file system support"
+ 	depends on !NTFS_FS || m
+ 	select BUFFER_HEAD
++	select CRYPTO_LIB_SHA256
+ 	select NLS
+ 	select LEGACY_DIRECT_IO
+ 	help
+diff --git a/fs/ntfs3/attrib.c b/fs/ntfs3/attrib.c
+index fc13a1a54..e3548d388 100644
+--- a/fs/ntfs3/attrib.c
++++ b/fs/ntfs3/attrib.c
+@@ -422,6 +422,8 @@ again:
+ 			      &mi_b);
+ 	if (!attr_b) {
+ 		err = -ENOENT;
++		if (ni->ads_removed)
++			return err; /* The volume is not corrupted. */
+ 		goto bad_inode;
+ 	}
+ 
+@@ -2846,7 +2848,8 @@ int attr_force_nonresident(struct ntfs_inode *ni)
+ 	attr = ni_find_attr(ni, NULL, &le, ATTR_DATA, ni->file.ads.name,
+ 			    ni->file.ads.len, NULL, &mi);
+ 	if (!attr) {
+-		_ntfs_bad_inode(&ni->vfs_inode);
++		if (!ni->ads_removed)
++			_ntfs_bad_inode(&ni->vfs_inode);
+ 		return -ENOENT;
+ 	}
+ 
+diff --git a/fs/ntfs3/file.c b/fs/ntfs3/file.c
+index 2e37acc6f..9d45b4e28 100644
+--- a/fs/ntfs3/file.c
++++ b/fs/ntfs3/file.c
+@@ -119,7 +119,7 @@ int ntfs_fileattr_get(struct dentry *dentry, struct file_kattr *fa)
+ 	if (is_encrypted(ni))
+ 		flags |= FS_ENCRYPT_FL;
+ 
+-	if (ni->nodump)
++	if (ni->base->nodump)
+ 		flags |= FS_NODUMP_FL;
+ 
+ 	fileattr_fill_flags(fa, flags);
+@@ -148,6 +148,11 @@ int ntfs_fileattr_set(const struct mnt_idmap *idmap, struct dentry *dentry,
+ 	if (flags & ~(FS_IMMUTABLE_FL | FS_APPEND_FL | FS_NODUMP_FL))
+ 		return -EOPNOTSUPP;
+ 
++	if (!is_ni_base(ni)) {
++		/* The flags belong to the file. Change them there. */
++		return -EOPNOTSUPP;
++	}
++
+ 	if (flags & FS_IMMUTABLE_FL)
+ 		new_fl |= S_IMMUTABLE;
+ 
+@@ -155,6 +160,7 @@ int ntfs_fileattr_set(const struct mnt_idmap *idmap, struct dentry *dentry,
+ 		new_fl |= S_APPEND;
+ 
+ 	inode_set_flags(inode, new_fl, S_IMMUTABLE | S_APPEND);
++	ntfs_share_perm(inode);
+ 
+ 	/* Save nodump flag to return in ntfs_getattr. */
+ 	if (flags & FS_NODUMP_FL)
+@@ -289,7 +295,7 @@ int ntfs_getattr(const struct mnt_idmap *idmap, const struct path *path,
+ 	if (inode->i_flags & S_APPEND)
+ 		stat->attributes |= STATX_ATTR_APPEND;
+ 
+-	if (ni->nodump)
++	if (ni->base->nodump)
+ 		stat->attributes |= STATX_ATTR_NODUMP;
+ 
+ 	if (is_compressed(ni)) {
+@@ -579,8 +585,8 @@ static long ntfs_fallocate(struct file *file, int mode, loff_t vbo, loff_t len)
+ 				goto out;
+ 		}
+ 
+-		/* Zero tail of punch. */
+-		if (vbo < end_a && end_a < end) {
++		/* Zero tail of punch. The head has it if both are in one frame. */
++		if (vbo <= end_a && end_a < end) {
+ 			err = iomap_zero_range(inode, end_a, end - end_a, NULL,
+ 					       ntfs_iomap_next,
+ 					       &ntfs_iomap_folio_ops, NULL);
+@@ -759,6 +765,13 @@ int ntfs_setattr(const struct mnt_idmap *idmap, struct dentry *dentry,
+ 	if (unlikely(ntfs3_forced_shutdown(inode->i_sb)))
+ 		return -EIO;
+ 
++	if (!is_ni_base(ni) &&
++	    (ia_valid & (ATTR_UID | ATTR_GID | ATTR_MODE))) {
++		/* They belong to the file. Change them there. */
++		ntfs_share_perm(&ni->base->vfs_inode);
++		return -EOPNOTSUPP;
++	}
++
+ 	err = setattr_prepare(idmap, dentry, attr);
+ 	if (err)
+ 		goto out;
+@@ -791,6 +804,8 @@ int ntfs_setattr(const struct mnt_idmap *idmap, struct dentry *dentry,
+ 	}
+ 
+ 	setattr_copy(idmap, inode, attr);
++	if (ia_valid & (ATTR_UID | ATTR_GID | ATTR_MODE))
++		ntfs_share_perm(inode);
+ 
+ 	if (!is_ni_base(ni)) {
+ 		ia_valid &= ~ATTR_SIZE;
+@@ -1617,7 +1632,7 @@ const struct inode_operations ntfs_file_inode_operations = {
+ 	.getattr	= ntfs_getattr,
+ 	.setattr	= ntfs_setattr,
+ 	.listxattr	= ntfs_listxattr,
+-	.get_acl	= ntfs_get_acl,
++	.get_inode_acl	= ntfs_get_acl,
+ 	.set_acl	= ntfs_set_acl,
+ 	.fiemap		= ntfs_fiemap,
+ 	.fileattr_get	= ntfs_fileattr_get,
+diff --git a/fs/ntfs3/frecord.c b/fs/ntfs3/frecord.c
+index e0a1aa6b6..8f69eb27e 100644
+--- a/fs/ntfs3/frecord.c
++++ b/fs/ntfs3/frecord.c
+@@ -138,6 +138,9 @@ void ni_clear(struct ntfs_inode *ni)
+ 	}
+ 
+ 	if (ni->base && ni->base != ni) {
++		spin_lock(&ni->base->vfs_inode.i_lock);
++		list_del_init(&ni->ads_list);
++		spin_unlock(&ni->base->vfs_inode.i_lock);
+ 		iput(&ni->base->vfs_inode);
+ 		ni->base = NULL;
+ 	}
+@@ -207,6 +210,10 @@ struct ATTRIB *ni_find_attr(struct ntfs_inode *ni, struct ATTRIB *attr,
+ 	struct ATTR_LIST_ENTRY *le;
+ 	struct mft_inode *m;
+ 
++	/* A new stream may have the name of the removed one. */
++	if (type == ATTR_DATA && ni->ads_removed)
++		return NULL;
++
+ 	ni = ni->base;
+ 	if (!ni->attr_list.size ||
+ 	    (!name_len && (type == ATTR_LIST || type == ATTR_STD))) {
+@@ -2689,7 +2696,8 @@ int ni_remove_name(struct ntfs_inode *dir_ni, struct ntfs_inode *ni,
+ 	if (!fname)
+ 		return -ENOENT;
+ 
+-	memcpy(&de_name->dup, &fname->dup, sizeof(struct NTFS_DUP_INFO));
++	/* Keep all of the name, its type too, for ni_remove_name_undo(). */
++	memcpy(de_name, fname, de_key_size);
+ 	name_type = paired_name(fname->type);
+ 
+ 	/* Mark ntfs as dirty. It will be cleared at umount. */
+@@ -2739,6 +2747,8 @@ bool ni_remove_name_undo(struct ntfs_inode *dir_ni, struct ntfs_inode *ni,
+ {
+ 	struct ntfs_sb_info *sbi = ni->mi.sbi;
+ 	struct ATTRIB *attr;
++	struct ATTR_LIST_ENTRY *le;
++	struct mft_inode *mi;
+ 	u16 de_key_size;
+ 
+ 	ni = ni->base;
+@@ -2746,7 +2756,7 @@ bool ni_remove_name_undo(struct ntfs_inode *dir_ni, struct ntfs_inode *ni,
+ 	case 4:
+ 		de_key_size = le16_to_cpu(de2->key_size);
+ 		if (ni_insert_resident(ni, de_key_size, ATTR_NAME, NULL, 0,
+-				       &attr, NULL, NULL))
++				       &attr, &mi, &le))
+ 			return false;
+ 		memcpy(Add2Ptr(attr, SIZEOF_RESIDENT), de2 + 1, de_key_size);
+ 
+@@ -2756,22 +2766,27 @@ bool ni_remove_name_undo(struct ntfs_inode *dir_ni, struct ntfs_inode *ni,
+ 		de2->flags = 0;
+ 		de2->res = 0;
+ 
+-		if (indx_insert_entry(&dir_ni->dir, dir_ni, de2, sbi, NULL, 1))
++		if (indx_insert_entry(&dir_ni->dir, dir_ni, de2, sbi, NULL,
++				      1)) {
++			ni_remove_attr_le(ni, attr, mi, le);
+ 			return false;
++		}
+ 		fallthrough;
+ 
+ 	case 2:
+ 		de_key_size = le16_to_cpu(de->key_size);
+ 
+ 		if (ni_insert_resident(ni, de_key_size, ATTR_NAME, NULL, 0,
+-				       &attr, NULL, NULL))
++				       &attr, &mi, &le))
+ 			return false;
+ 
+ 		memcpy(Add2Ptr(attr, SIZEOF_RESIDENT), de + 1, de_key_size);
+ 		mi_get_ref(&ni->mi, &de->ref);
+ 
+-		if (indx_insert_entry(&dir_ni->dir, dir_ni, de, sbi, NULL, 1))
++		if (indx_insert_entry(&dir_ni->dir, dir_ni, de, sbi, NULL, 1)) {
++			ni_remove_attr_le(ni, attr, mi, le);
+ 			return false;
++		}
+ 	}
+ 
+ 	return true;
+@@ -3013,6 +3028,36 @@ int ni_write_parents(struct ntfs_inode *ni, int sync)
+ 	return err;
+ }
+ 
++/*
++ * ni_reparse_tag - Return the tag of the reparse point in @attr.
++ *
++ * The tag is the first field of the reparse data (MS-FSCC 2.1.2.2).
++ * ntfs_create_inode() keeps the reparse data of a long symlink
++ * non-resident, so it may have to be read from disk.  Returns 0 if it
++ * cannot be read.
++ */
++static __le32 ni_reparse_tag(struct ntfs_inode *ni, struct ATTRIB *attr)
++{
++	const struct REPARSE_POINT *rp;
++	struct runs_tree run;
++	__le32 tag;
++
++	if (!attr->non_res) {
++		rp = resident_data_ex(attr, sizeof(struct REPARSE_POINT));
++		return rp ? rp->ReparseTag : 0;
++	}
++
++	if (le64_to_cpu(attr->nres.data_size) < sizeof(tag))
++		return 0;
++
++	run_init(&run);
++	if (attr_load_runs_vcn(ni, ATTR_REPARSE, NULL, 0, &run, 0) ||
++	    ntfs_read_run_nb(ni->mi.sbi, &run, 0, &tag, sizeof(tag), NULL))
++		tag = 0;
++	run_close(&run);
++	return tag;
++}
++
+ /*
+  * ni_update_parent
+  *
+@@ -3072,15 +3117,12 @@ static bool ni_update_parent(struct ntfs_inode *ni, struct NTFS_DUP_INFO *dup,
+ 		attr = ni_find_attr(ni, NULL, NULL, ATTR_REPARSE, NULL, 0, NULL,
+ 				    NULL);
+ 
+-		if (attr) {
+-			const struct REPARSE_POINT *rp;
+-
+-			rp = resident_data_ex(attr,
+-					      sizeof(struct REPARSE_POINT));
+-			/* If ATTR_REPARSE exists 'rp' can't be NULL. */
+-			if (rp)
+-				dup->extend_data = rp->ReparseTag;
+-		}
++		/*
++		 * Reading only resident data here used to leave extend_data 0
++		 * for a long symlink, and readdir then reported it as DT_REG.
++		 */
++		if (attr)
++			dup->extend_data = ni_reparse_tag(ni, attr);
+ 	} else if (ni->ni_flags & NI_FLAG_EA) {
+ 		attr = ni_find_attr(ni, attr, &le, ATTR_EA_INFO, NULL, 0, NULL,
+ 				    NULL);
+diff --git a/fs/ntfs3/index.c b/fs/ntfs3/index.c
+index 520e5a9ca..d28846fcf 100644
+--- a/fs/ntfs3/index.c
++++ b/fs/ntfs3/index.c
+@@ -1677,6 +1677,8 @@ static int indx_insert_into_root(struct ntfs_index *indx, struct ntfs_inode *ni,
+ 		hdr->total = cpu_to_le32(hdr_total + ds_root);
+ 		e = hdr_insert_de(indx, hdr, new_de, root_de, ctx, cmp);
+ 		WARN_ON(!e);
++		/* mi_resize_attr() does nothing if the size is the same. */
++		mi->dirty = true;
+ 		fnd_clear(fnd);
+ 		fnd->root_de = e;
+ 
+@@ -1781,6 +1783,8 @@ static int indx_insert_into_root(struct ntfs_index *indx, struct ntfs_inode *ni,
+ 	/* Now we can create/format the new buffer and copy the entries into. */
+ 	n = indx_new(indx, ni, new_vbn, sub_vbn);
+ 	if (IS_ERR(n)) {
++		/* The entries of the root are lost. */
++		ntfs_set_state(sbi, NTFS_DIRTY_ERROR);
+ 		err = PTR_ERR(n);
+ 		goto out_free_re;
+ 	}
+@@ -2379,6 +2383,61 @@ out:
+ 	return err;
+ }
+ 
++/*
++ * indx_undo_replace - Put back what indx_delete_entry() took out.
++ *
++ * @fnd:	path to the deleted entry.
++ * @level:	its level, 0 for the root.
++ * @vbn:	its node, if it was not in the root.
++ * @used:	bytes in use there without the deleted entry.
++ * @old_de:	the deleted entry, with its sub_vcn.
++ * @re:		the entry that was taken from below to replace it.
++ */
++static bool indx_undo_replace(struct ntfs_index *indx, struct ntfs_inode *ni,
++			      struct ntfs_fnd *fnd, int level, __le64 vbn,
++			      u32 used,
++			      const struct NTFS_DE *old_de, struct NTFS_DE *re,
++			      const void *ctx, NTFS_CMP_FUNC cmp)
++{
++	struct INDEX_ROOT *root;
++	struct INDEX_HDR *hdr;
++	struct mft_inode *mi;
++	struct indx_node *n = NULL;
++
++	if (level) {
++		/* The failed insert can have cleared or refilled fnd. */
++		if (fnd->level < level)
++			return false;
++		n = fnd->nodes[level - 1];
++		if (n->index->vbn != vbn)
++			return false;
++		hdr = &n->index->ihdr;
++	} else {
++		root = indx_get_root(indx, ni, NULL, &mi);
++		if (!root)
++			return false;
++		hdr = &root->ihdr;
++	}
++
++	/* The entries can be in another node now. */
++	if (le32_to_cpu(hdr->used) != used)
++		return false;
++
++	if (!hdr_insert_de(indx, hdr, old_de, NULL, ctx, cmp))
++		return false;
++
++	if (level)
++		indx_write(indx, ni, n, 0);
++	else
++		mi->dirty = true;
++
++	/* Back to the leaf, where no sub_vcn is needed. */
++	re->flags &= ~NTFS_IE_HAS_SUBNODES;
++	le16_sub_cpu(&re->size, sizeof(u64));
++
++	return !indx_insert_entry(indx, ni, re, ctx, NULL, 1);
++}
++
+ /*
+  * indx_delete_entry - Delete an entry from the index.
+  */
+@@ -2390,13 +2449,13 @@ int indx_delete_entry(struct ntfs_index *indx, struct ntfs_inode *ni,
+ 	struct INDEX_HDR *hdr;
+ 	struct ntfs_fnd *fnd, *fnd2;
+ 	struct INDEX_BUFFER *ib;
+-	struct NTFS_DE *e, *re, *next, *prev, *me;
++	struct NTFS_DE *e, *re, *next, *prev, *me, *old_de;
+ 	struct indx_node *n, *n2d = NULL;
+-	__le64 sub_vbn;
++	__le64 sub_vbn, vbn;
+ 	int level, level2;
+ 	struct ATTRIB *attr;
+ 	struct mft_inode *mi;
+-	u32 e_size, root_size, new_root_size;
++	u32 e_size, root_size, new_root_size, used;
+ 	size_t trim_bit;
+ 	const struct INDEX_NAMES *in;
+ 	NTFS_CMP_FUNC cmp;
+@@ -2483,13 +2542,31 @@ int indx_delete_entry(struct ntfs_index *indx, struct ntfs_inode *ni,
+ 		 */
+ 		next = de_get_next(e);
+ 
++		/* The replacement can be longer. Keep a copy for undo. */
++		old_de = kmemdup(e, e_size, GFP_NOFS);
++		if (!old_de) {
++			err = -ENOMEM;
++			goto out;
++		}
++
+ 		err = indx_get_entry_to_replace(indx, ni, next, &re, fnd2);
+-		if (err)
++		if (err) {
++			kfree(old_de);
+ 			goto out;
++		}
+ 
+ 		if (re) {
+ 			de_set_vbn_le(re, de_get_vbn_le(e));
+-			hdr_delete_de(hdr, e);
++			if (!hdr_delete_de(hdr, e)) {
++				/* The header is corrupt. */
++				ntfs_set_state(ni->mi.sbi, NTFS_DIRTY_ERROR);
++				kfree(re);
++				kfree(old_de);
++				err = -EINVAL;
++				goto out;
++			}
++			used = le32_to_cpu(hdr->used);
++			vbn = level ? ib->vbn : 0;
+ 
+ 			err = level ? indx_insert_into_buffer(indx, ni, root,
+ 							      re, ctx,
+@@ -2497,11 +2574,18 @@ int indx_delete_entry(struct ntfs_index *indx, struct ntfs_inode *ni,
+ 							      fnd, cmp) :
+ 				      indx_insert_into_root(indx, ni, re, e,
+ 							    ctx, fnd, 0, cmp);
++			if (err && !indx_undo_replace(indx, ni, fnd, level,
++						      vbn, used, old_de, re,
++						      ctx, cmp))
++				ntfs_set_state(ni->mi.sbi, NTFS_DIRTY_ERROR);
+ 			kfree(re);
++			kfree(old_de);
+ 
+ 			if (err)
+ 				goto out;
+ 		} else {
++			kfree(old_de);
++
+ 			/*
+ 			 * There is no replacement for the current entry.
+ 			 * This means that the subtree rooted at its node
+diff --git a/fs/ntfs3/inode.c b/fs/ntfs3/inode.c
+index 3bb327122..45efb10bc 100644
+--- a/fs/ntfs3/inode.c
++++ b/fs/ntfs3/inode.c
+@@ -10,6 +10,7 @@
+ #include <linux/mpage.h>
+ #include <linux/namei.h>
+ #include <linux/nls.h>
++#include <linux/posix_acl.h>
+ #include <linux/uio.h>
+ #include <linux/writeback.h>
+ #include <linux/iomap.h>
+@@ -132,6 +133,13 @@ next_attr:
+ 		goto end_enum;
+ 
+ 	if (le && le->vcn) {
++		/*
++		 * A resident attribute has one segment, at vcn 0.  The checks
++		 * below are skipped for the others, so do not let one through.
++		 */
++		if (!attr->non_res)
++			goto out;
++
+ 		/* This is non primary attribute segment. Ignore if not MFT. */
+ 		if (ino != MFT_REC_MFT)
+ 			goto next_attr;
+@@ -520,6 +528,33 @@ out:
+ 	return err;
+ }
+ 
++static void ntfs_copy_perm(struct inode *ads, const struct inode *base)
++{
++	ads->i_mode = base->i_mode & ~(S_ISUID | S_ISGID);
++	ads->i_uid = base->i_uid;
++	ads->i_gid = base->i_gid;
++	/* Without setuid and capabilities a write has nothing to remove. */
++	inode_set_flags(ads,
++			(base->i_flags & (S_IMMUTABLE | S_APPEND)) | S_NOSEC,
++			S_IMMUTABLE | S_APPEND | S_NOSEC);
++}
++
++/*
++ * ntfs_share_perm - Copy the permissions of a base inode to its ADS inodes.
++ *
++ * The owner, the mode and the flags belong to the file. The VFS reads them
++ * from the inode it has, so each ADS inode needs a copy.
++ */
++void ntfs_share_perm(struct inode *inode)
++{
++	struct ntfs_inode *ads;
++
++	spin_lock(&inode->i_lock);
++	list_for_each_entry(ads, &ntfs_i(inode)->ads_list, ads_list)
++		ntfs_copy_perm(&ads->vfs_inode, inode);
++	spin_unlock(&inode->i_lock);
++}
++
+ /*
+  * ntfs_init_ads_node
+  *
+@@ -538,9 +573,6 @@ static int ntfs_init_ads_node(struct inode *inode, const __le16 *ads_name,
+ 	u16 roff, asize;
+ 	u64 svcn;
+ 
+-	if (nb->ni_flags & NI_FLAG_DIR)
+-		return -EINVAL; /* no ADS for directories. */
+-
+ 	ni->mi.sbi = sbi;
+ 	ni->mi.rno = inode->i_ino;
+ 
+@@ -621,12 +653,6 @@ static int ntfs_init_ads_node(struct inode *inode, const __le16 *ads_name,
+ 	}
+ 
+ ok:
+-	/* Keep ADS name (little endian). */
+-	ni->file.ads.name = kmemdup(ads_name, ads_len * sizeof(u16), GFP_NOFS);
+-	if (!ni->file.ads.name)
+-		return -ENOMEM;
+-	ni->file.ads.len = ads_len;
+-
+ 	set_nlink(inode, 1);
+ 
+ 	init_rwsem(&ni->file.run_lock);
+@@ -635,11 +661,13 @@ ok:
+ 	inode->i_fop = nb->vfs_inode.i_fop;
+ 	inode->i_mapping->a_ops = nb->vfs_inode.i_mapping->a_ops;
+ 	inode->i_flags = nb->vfs_inode.i_flags;
+-	inode->i_mode = nb->vfs_inode.i_mode;
+-	inode->i_uid = nb->vfs_inode.i_uid;
+-	inode->i_gid = nb->vfs_inode.i_gid;
+ 	inode->i_generation = nb->vfs_inode.i_generation;
+ 
++	spin_lock(&nb->vfs_inode.i_lock);
++	ntfs_copy_perm(inode, &nb->vfs_inode);
++	list_add(&ni->ads_list, &nb->ads_list);
++	spin_unlock(&nb->vfs_inode.i_lock);
++
+ 	return 0;
+ }
+ 
+@@ -670,7 +698,8 @@ static int ntfs_test_inode(struct inode *inode, void *data)
+ 			/* default file (not ads) match. */
+ 			return 1;
+ 		}
+-	} else if (ni->file.ads.len == name->ads_len &&
++	} else if (!READ_ONCE(ni->ads_removed) &&
++		   ni->file.ads.len == name->ads_len &&
+ 		   !memcmp(ni->file.ads.name, &name->name[name->len + 1],
+ 			   name->ads_len * sizeof(u16))) {
+ 		/* ads name match. */
+@@ -683,8 +712,21 @@ static int ntfs_test_inode(struct inode *inode, void *data)
+ static int ntfs_set_inode(struct inode *inode, void *data)
+ {
+ 	const struct IGET5_PARAM *ig5 = data;
++	struct ntfs_inode *ni = ntfs_i(inode);
++	const struct cpu_str *name = ig5->name;
+ 
+ 	inode->i_ino = ino_get(ig5->ref);
++
++	if (name && name->ads_len) {
++		/* Keep ADS name (little endian). ntfs_test_inode() needs it. */
++		ni->file.ads.name = kmemdup(&name->name[name->len + 1],
++					    name->ads_len * sizeof(u16),
++					    GFP_ATOMIC);
++		if (!ni->file.ads.name)
++			return -ENOMEM;
++		ni->file.ads.len = name->ads_len;
++	}
++
+ 	return 0;
+ }
+ 
+@@ -709,6 +751,11 @@ struct inode *ntfs_iget5_flags(struct super_block *sb,
+ 		base = ntfs_iget5_flags(sb, ref, NULL, 0);
+ 		if (IS_ERR(base))
+ 			return base;
++		if (ntfs_i(base)->ni_flags & NI_FLAG_DIR) {
++			/* No ads for directories. */
++			iput(base);
++			return ERR_PTR(-EINVAL);
++		}
+ 	}
+ 
+ 	inode = iget5_locked(sb, ino, ntfs_test_inode, ntfs_set_inode, &ig5);
+@@ -1441,6 +1488,7 @@ int ntfs_create_inode(const struct mnt_idmap *idmap, struct inode *dir,
+ 	struct INDEX_ROOT *root, *dir_root;
+ 	struct NTFS_DE *e, *new_de = NULL;
+ 	struct REPARSE_DATA_BUFFER *rp = NULL;
++	struct posix_acl *default_acl, *acl;
+ 	bool rp_inserted = false;
+ 
+ 	/* New file will be resident or non resident. */
+@@ -1448,6 +1496,11 @@ int ntfs_create_inode(const struct mnt_idmap *idmap, struct inode *dir,
+ 
+ 	trace_ntfs3_create_inode(dir, dentry);
+ 
++	/* This can read the default ACL of @dir, which needs its ni_lock. */
++	err = posix_acl_create(dir, &mode, &default_acl, &acl);
++	if (err)
++		return err;
++
+ 	if (!fnd)
+ 		ni_lock_dir(dir_ni);
+ 
+@@ -1864,7 +1917,7 @@ int ntfs_create_inode(const struct mnt_idmap *idmap, struct inode *dir,
+ 
+ #ifdef CONFIG_NTFS3_FS_POSIX_ACL
+ 	if (!S_ISLNK(mode) && (sb->s_flags & SB_POSIXACL)) {
+-		err = ntfs_init_acl(idmap, inode, dir);
++		err = ntfs_init_acl(idmap, inode, default_acl, acl);
+ 		if (err)
+ 			goto out5;
+ 	} else
+@@ -1959,6 +2012,9 @@ out1:
+ 	if (!fnd)
+ 		ni_unlock(dir_ni);
+ 
++	posix_acl_release(default_acl);
++	posix_acl_release(acl);
++
+ 	return err;
+ }
+ 
+diff --git a/fs/ntfs3/namei.c b/fs/ntfs3/namei.c
+index 41a19b0e5..3f4645a41 100644
+--- a/fs/ntfs3/namei.c
++++ b/fs/ntfs3/namei.c
+@@ -43,12 +43,24 @@ int fill_name_de(struct ntfs_sb_info *sbi, void *buf, const struct qstr *name,
+ 		fname->name_len = uni->len;
+ 
+ 	} else {
+-		/* Convert input string to unicode. */
+-		err = ntfs_nls_to_utf16(sbi, name->name, name->len,
+-					(struct cpu_str *)&fname->name_len,
+-					NTFS_NAME_LEN, UTF16_LITTLE_ENDIAN);
++		struct cpu_str *cpu = (struct cpu_str *)&fname->name_len;
++		int i;
++
++		/*
++		 * Convert input string to unicode. The colon of an ADS is
++		 * found in the host byte order only.
++		 */
++		err = ntfs_nls_to_utf16(sbi, name->name, name->len, cpu,
++					NTFS_NAME_LEN, UTF16_HOST_ENDIAN);
+ 		if (err < 0)
+ 			return err;
++
++		/* The name of an ADS is not a name for a directory entry. */
++		if (cpu->ads_len)
++			return -EINVAL;
++
++		for (i = 0; i < err; i++)
++			fname->name[i] = cpu_to_le16(cpu->name[i]);
+ 	}
+ 
+ 	fname->type = FILE_NAME_POSIX;
+@@ -67,6 +79,113 @@ int fill_name_de(struct ntfs_sb_info *sbi, void *buf, const struct qstr *name,
+ 	return 0;
+ }
+ 
++/*
++ * ntfs_is_ads_name - Is the name of @dentry made from the one of @file?
++ *
++ * "f:s" is, for "f". The caller holds d_lock of @dentry.
++ */
++static bool ntfs_is_ads_name(const struct dentry *dentry,
++			     const struct dentry *file)
++{
++	const char *name = dentry->d_name.name;
++	const char *colon;
++	size_t len;
++
++	/* A colon in front belongs to the name of the file. */
++	colon = memchr(name + 1, ':', dentry->d_name.len - 1);
++	if (!colon)
++		return false;
++
++	len = colon - name;
++	if (dentry->d_flags & DCACHE_OP_COMPARE)
++		return !dentry->d_op->d_compare(dentry, len, name,
++						&file->d_name);
++
++	return len == file->d_name.len && !memcmp(name, file->d_name.name, len);
++}
++
++/*
++ * ntfs_forget_names - Drop the names of an ADS inode from the dcache.
++ *
++ * @file: name of the base file that goes away, or NULL for all names.
++ *
++ * With @file, this takes all names in its directory. If "g" is a link to "f"
++ * there, "g:s" is only looked up again. But d_invalidate() detaches what is
++ * mounted on a name, so leave a mount on "g:s" alone.
++ */
++static void ntfs_forget_names(struct inode *inode, const struct dentry *file)
++{
++	struct dentry *alias, *prev = NULL;
++	bool drop;
++
++	spin_lock(&inode->i_lock);
++	for_each_alias(alias, inode) {
++		spin_lock(&alias->d_lock);
++		drop = !d_unhashed(alias) &&
++		       (!file || (alias->d_parent == file->d_parent &&
++				  (!d_mountpoint(alias) ||
++				   ntfs_is_ads_name(alias, file))));
++		/* One that stays is only taken to drop the lock. */
++		if (!drop && !need_resched()) {
++			spin_unlock(&alias->d_lock);
++			continue;
++		}
++		dget_dlock(alias);
++		spin_unlock(&alias->d_lock);
++		spin_unlock(&inode->i_lock);
++
++		if (drop)
++			d_invalidate(alias);
++		/* The list goes on from @alias, so keep it until the next. */
++		dput(prev);
++		prev = alias;
++		cond_resched();
++
++		spin_lock(&inode->i_lock);
++	}
++	spin_unlock(&inode->i_lock);
++	dput(prev);
++}
++
++/*
++ * ntfs_drop_ads_names - Forget the names of the streams of a file.
++ *
++ * "f:s" is a dentry of its own beside "f". When "f" goes away, "f:s" has to go
++ * too, or it still leads to the old file after another one gets the name "f".
++ * The caller holds i_rwsem of the directory, so they cannot come back.
++ */
++static void ntfs_drop_ads_names(struct inode *inode, const struct dentry *file)
++{
++	struct ntfs_inode *ni;
++	struct inode *ads, *prev = NULL;
++
++	spin_lock(&inode->i_lock);
++	list_for_each_entry(ni, &ntfs_i(inode)->ads_list, ads_list) {
++		ads = &ni->vfs_inode;
++
++		spin_lock_nested(&ads->i_lock, SINGLE_DEPTH_NESTING);
++		/* One without a name is only taken to drop the lock. */
++		if ((inode_state_read(ads) & (I_NEW | I_FREEING | I_WILL_FREE)) ||
++		    (hlist_empty(&ads->i_dentry) && !need_resched())) {
++			spin_unlock(&ads->i_lock);
++			continue;
++		}
++		__iget(ads);
++		spin_unlock(&ads->i_lock);
++		spin_unlock(&inode->i_lock);
++
++		ntfs_forget_names(ads, file);
++		/* The list goes on from @ads, so keep it until the next. */
++		iput(prev);
++		prev = ads;
++		cond_resched();
++
++		spin_lock(&inode->i_lock);
++	}
++	spin_unlock(&inode->i_lock);
++	iput(prev);
++}
++
+ /*
+  * ntfs_lookup - inode_operations::lookup
+  */
+@@ -76,6 +195,8 @@ static struct dentry *ntfs_lookup(struct inode *dir, struct dentry *dentry,
+ 	struct ntfs_inode *ni = ntfs_i(dir);
+ 	struct cpu_str *uni = kmalloc(PATH_MAX, GFP_KERNEL);
+ 	struct inode *inode;
++	struct dentry *alias;
++	bool ads;
+ 	int err;
+ 
+ 	trace_ntfs3_lookup(dir, dentry);
+@@ -96,6 +217,7 @@ static struct dentry *ntfs_lookup(struct inode *dir, struct dentry *dentry,
+ 	inode = dir_search_flags(dir, uni, NULL, flags);
+ 	ni_unlock(ni);
+ 
++	ads = uni->ads_len;
+ 	kfree(uni);
+ 
+ 	/*
+@@ -108,7 +230,24 @@ static struct dentry *ntfs_lookup(struct inode *dir, struct dentry *dentry,
+ 		return ERR_PTR(-EINVAL);
+ 	}
+ 
+-	return d_splice_alias(inode, dentry);
++	/*
++	 * Do not hash the name of a missing stream. It can get one without a
++	 * change of this name, by a rename or through another link of the file.
++	 */
++	if (!inode && ads)
++		return NULL;
++
++	alias = d_splice_alias(inode, dentry);
++
++	/*
++	 * The stream can have been removed through another link of the file
++	 * after dir_search_flags(). See ntfs_forget_names().
++	 */
++	if (!IS_ERR_OR_NULL(inode) && ads && !IS_ERR(alias) &&
++	    READ_ONCE(ntfs_i(inode)->ads_removed))
++		d_drop(alias ?: dentry);
++
++	return alias;
+ }
+ 
+ /*
+@@ -143,6 +282,11 @@ static int ntfs_link(struct dentry *ode, struct inode *dir, struct dentry *de)
+ 	if (S_ISDIR(inode->i_mode))
+ 		return -EPERM;
+ 
++	if (!is_ni_base(ni)) {
++		/* No link for ADS. */
++		return -EOPNOTSUPP;
++	}
++
+ 	if (inode->i_nlink >= NTFS_LINK_MAX)
+ 		return -EMLINK;
+ 
+@@ -195,15 +339,25 @@ static int ntfs_unlink(struct inode *dir, struct dentry *dentry)
+ 		/* Remove general file/dir. */
+ 		err = ntfs_unlink_inode(dir, dentry);
+ 		ni_unlock(dir_ni);
++
++		if (!err)
++			ntfs_drop_ads_names(inode, dentry);
+ 	} else {
+ 		ni_lock(ni);
+ 		/* Remove ADS. */
+-		err = ni_remove_attr(ni, ATTR_DATA, ni->file.ads.name,
+-				     ni->file.ads.len, false, NULL);
++		if (ni->ads_removed)
++			err = -ENOENT; /* By another name. */
++		else
++			err = ni_remove_attr(ni, ATTR_DATA, ni->file.ads.name,
++					     ni->file.ads.len, false, NULL);
++		if (!err)
++			WRITE_ONCE(ni->ads_removed, 1);
+ 		ni_unlock(ni);
+ 
+-		if (!err)
++		if (!err) {
+ 			drop_nlink(inode);
++			ntfs_forget_names(inode, NULL);
++		}
+ 	}
+ 
+ 	return err;
+@@ -263,6 +417,38 @@ static int ntfs_rmdir(struct inode *dir, struct dentry *dentry)
+ 	return err;
+ }
+ 
++/*
++ * ntfs_remove_target - Take the name of the target of a rename away.
++ *
++ * @de is a buffer of PATH_MAX bytes. ni_remove_name_undo() needs it, @de2 and
++ * @undo_step to put the name back. The caller changes i_nlink once the rename
++ * has succeeded.
++ */
++static int ntfs_remove_target(struct ntfs_inode *dir_ni, struct ntfs_inode *ni,
++			      const struct qstr *name, struct NTFS_DE *de,
++			      struct NTFS_DE **de2, int *undo_step)
++{
++	struct ntfs_sb_info *sbi = ni->mi.sbi;
++	struct inode *inode = &ni->vfs_inode;
++	int err;
++
++	if (ntfs_is_meta_file(sbi, ni->mi.rno))
++		return -EINVAL;
++
++	if (S_ISDIR(inode->i_mode) && !dir_is_empty(inode))
++		return -ENOTEMPTY;
++
++	err = fill_name_de(sbi, de, name, NULL);
++	if (err < 0)
++		return err;
++
++	err = ni_remove_name(dir_ni, ni, de, de2, undo_step);
++	if (err && !ni_remove_name_undo(dir_ni, ni, de, *de2, *undo_step))
++		_ntfs_bad_inode(inode);
++
++	return err;
++}
++
+ /*
+  * ntfs_rename - inode_operations::rename
+  */
+@@ -278,7 +464,10 @@ static int ntfs_rename(const struct mnt_idmap *idmap, struct inode *dir,
+ 	struct inode *inode = d_inode(dentry);
+ 	struct ntfs_inode *ni = ntfs_i(inode);
+ 	struct inode *new_inode = d_inode(new_dentry);
++	struct ntfs_inode *new_ni = new_inode ? ntfs_i(new_inode) : NULL;
+ 	struct NTFS_DE *de, *new_de;
++	struct NTFS_DE *target_de = NULL, *target_de2 = NULL;
++	int undo_step = 0;
+ 	bool is_same;
+ 	/*
+ 	 * de		- memory of PATH_MAX bytes:
+@@ -297,7 +486,7 @@ static int ntfs_rename(const struct mnt_idmap *idmap, struct inode *dir,
+ 	}
+ 
+ 	/* Avoid any operation if inode is bad. */
+-	if (unlikely(is_bad_ni(ni)))
++	if (unlikely(is_bad_ni(ni) || (new_ni && is_bad_ni(new_ni))))
+ 		return -EINVAL;
+ 
+ 	if (unlikely(ntfs3_forced_shutdown(sb)))
+@@ -322,17 +511,6 @@ static int ntfs_rename(const struct mnt_idmap *idmap, struct inode *dir,
+ 		return -EINVAL;
+ 	}
+ 
+-	if (new_inode) {
+-		/* Target name exists. Unlink it. */
+-		dget(new_dentry);
+-		ni_lock_dir(new_dir_ni);
+-		err = ntfs_unlink_inode(new_dir, new_dentry);
+-		ni_unlock(new_dir_ni);
+-		dput(new_dentry);
+-		if (err)
+-			return err;
+-	}
+-
+ 	de = kmalloc(PATH_MAX, GFP_KERNEL);
+ 	if (!de)
+ 		return -ENOMEM;
+@@ -353,14 +531,50 @@ static int ntfs_rename(const struct mnt_idmap *idmap, struct inode *dir,
+ 			goto out;
+ 	}
+ 
++	if (new_ni) {
++		/*
++		 * A stream is not a target. While "f:s" is open, its name
++		 * outlives a remount without "ads", and the stream shares
++		 * the ni_lock of its file, which may be @ni.
++		 */
++		if (!is_ni_base(new_ni)) {
++			err = -EINVAL;
++			goto out;
++		}
++
++		target_de = kzalloc(PATH_MAX, GFP_KERNEL);
++		if (!target_de) {
++			err = -ENOMEM;
++			goto out;
++		}
++	}
++
+ 	ni_lock_dir(dir_ni);
+ 	ni_lock(ni);
+ 	if (dir_ni != new_dir_ni)
+ 		ni_lock_dir2(new_dir_ni);
+ 
++	if (new_ni) {
++		/*
++		 * Target name exists. Remove it, and keep the target locked
++		 * until the new name is in place or the old one is back.
++		 */
++		ni_lock_target(new_ni);
++		err = ntfs_remove_target(new_dir_ni, new_ni,
++					 &new_dentry->d_name, target_de,
++					 &target_de2, &undo_step);
++		if (err)
++			goto out_unlock;
++	}
++
+ 	err = ni_rename(dir_ni, new_dir_ni, ni, de, new_de);
+ 	if (!err) {
+ 		simple_rename_timestamp(dir, dentry, new_dir, new_dentry);
++		if (new_inode) {
++			drop_nlink(new_inode);
++			if (new_inode->i_nlink)
++				mark_inode_dirty(new_inode);
++		}
+ 		mark_inode_dirty(inode);
+ 		mark_inode_dirty(dir);
+ 		if (dir != new_dir)
+@@ -371,13 +585,32 @@ static int ntfs_rename(const struct mnt_idmap *idmap, struct inode *dir,
+ 
+ 		if (IS_DIRSYNC(new_dir))
+ 			ntfs_sync_inode(new_dir);
++	} else if (new_ni && !ni_remove_name_undo(new_dir_ni, new_ni, target_de,
++						  target_de2, undo_step)) {
++		/* The target must survive a rename that failed. */
++		_ntfs_bad_inode(new_inode);
+ 	}
+ 
++out_unlock:
++	if (new_ni) {
++		if (err && ni_is_dirty(new_inode))
++			mark_inode_dirty(new_inode);
++		if (err && ni_is_dirty(new_dir))
++			mark_inode_dirty(new_dir);
++		ni_unlock(new_ni);
++	}
+ 	if (dir_ni != new_dir_ni)
+ 		ni_unlock(new_dir_ni);
+ 	ni_unlock(ni);
+ 	ni_unlock(dir_ni);
++
++	if (!err) {
++		if (new_inode)
++			ntfs_drop_ads_names(new_inode, new_dentry);
++		ntfs_drop_ads_names(inode, dentry);
++	}
+ out:
++	kfree(target_de);
+ 	kfree(de);
+ 	return err;
+ }
+@@ -542,7 +775,7 @@ const struct inode_operations ntfs_dir_inode_operations = {
+ 	.rmdir		= ntfs_rmdir,
+ 	.mknod		= ntfs_mknod,
+ 	.rename		= ntfs_rename,
+-	.get_acl	= ntfs_get_acl,
++	.get_inode_acl	= ntfs_get_acl,
+ 	.set_acl	= ntfs_set_acl,
+ 	.setattr	= ntfs_setattr,
+ 	.getattr	= ntfs_getattr,
+@@ -556,7 +789,7 @@ const struct inode_operations ntfs_special_inode_operations = {
+ 	.setattr	= ntfs_setattr,
+ 	.getattr	= ntfs_getattr,
+ 	.listxattr	= ntfs_listxattr,
+-	.get_acl	= ntfs_get_acl,
++	.get_inode_acl	= ntfs_get_acl,
+ 	.set_acl	= ntfs_set_acl,
+ 	.fileattr_get	= ntfs_fileattr_get,
+ 	.fileattr_set	= ntfs_fileattr_set,
+diff --git a/fs/ntfs3/ntfs_fs.h b/fs/ntfs3/ntfs_fs.h
+index be069febe..97e877f97 100644
+--- a/fs/ntfs3/ntfs_fs.h
++++ b/fs/ntfs3/ntfs_fs.h
+@@ -350,6 +350,7 @@ struct mft_inode {
+ 
+ /* Nested class for ntfs_inode::ni_lock. */
+ enum ntfs_inode_mutex_lock_class {
++	NTFS_INODE_MUTEX_TARGET = 0, /* of a rename, taken last */
+ 	NTFS_INODE_MUTEX_DIRTY = 1,
+ 	NTFS_INODE_MUTEX_SECURITY,
+ 	NTFS_INODE_MUTEX_OBJID,
+@@ -403,6 +404,9 @@ struct ntfs_inode {
+ 	/* Keep track of FS_NODUMP_FL. */
+ 	u8 nodump;
+ 
++	/* ADS: the stream was removed, but the inode may still be open. */
++	u8 ads_removed;
++
+ 	/* true when delalloc should be disabled. */
+ 	u8 disable_delalloc;
+ 
+@@ -446,6 +450,9 @@ struct ntfs_inode {
+ 	size_t ni_flags; // NI_FLAG_XXX
+ 	struct ntfs_inode *base; /* ADS: points to base inode. Other: this. */
+ 
++	/* Base: list of its ADS inodes. ADS: entry. Uses i_lock of the base. */
++	struct list_head ads_list;
++
+ 	struct inode vfs_inode;
+ };
+ 
+@@ -828,6 +835,7 @@ int ntfs_create_inode(const struct mnt_idmap *idmap, struct inode *dir,
+ 		      struct dentry *dentry, const struct cpu_str *uni,
+ 		      umode_t mode, dev_t dev, const char *symname, u32 size,
+ 		      struct ntfs_fnd *fnd);
++void ntfs_share_perm(struct inode *inode);
+ int ntfs_link_inode(struct inode *inode, struct dentry *dentry);
+ int ntfs_unlink_inode(struct inode *dir, const struct dentry *dentry);
+ void ntfs_evict_inode(struct inode *inode);
+@@ -984,12 +992,11 @@ unsigned long ntfs_names_hash(const u16 *name, size_t len, const u16 *upcase,
+ 
+ /* globals from xattr.c */
+ #ifdef CONFIG_NTFS3_FS_POSIX_ACL
+-struct posix_acl *ntfs_get_acl(const struct mnt_idmap *idmap,
+-			       struct dentry *dentry, int type);
++struct posix_acl *ntfs_get_acl(struct inode *inode, int type, bool rcu);
+ int ntfs_set_acl(const struct mnt_idmap *idmap, struct dentry *dentry,
+ 		 struct posix_acl *acl, int type);
+ int ntfs_init_acl(const struct mnt_idmap *idmap, struct inode *inode,
+-		  struct inode *dir);
++		  struct posix_acl *default_acl, struct posix_acl *acl);
+ #else
+ #define ntfs_get_acl NULL
+ #define ntfs_set_acl NULL
+@@ -1278,6 +1285,12 @@ static inline void ni_lock_dir2(struct ntfs_inode *ni)
+ 	mutex_lock_nested(&ni->base->ni_lock, NTFS_INODE_MUTEX_PARENT2);
+ }
+ 
++/* Lock the target of a rename, after the directories and the source. */
++static inline void ni_lock_target(struct ntfs_inode *ni)
++{
++	mutex_lock_nested(&ni->base->ni_lock, NTFS_INODE_MUTEX_TARGET);
++}
++
+ static inline void ni_unlock(struct ntfs_inode *ni)
+ {
+ 	mutex_unlock(&ni->base->ni_lock);
+diff --git a/fs/ntfs3/super.c b/fs/ntfs3/super.c
+index 506409d12..6ebb65cbe 100644
+--- a/fs/ntfs3/super.c
++++ b/fs/ntfs3/super.c
+@@ -71,6 +71,8 @@
+ #include <linux/seq_file.h>
+ #include <linux/statfs.h>
+ 
++#include <crypto/sha2.h>
++
+ #include "debug.h"
+ #include "ntfs.h"
+ #include "ntfs_fs.h"
+@@ -680,6 +682,7 @@ static struct inode *ntfs_alloc_inode(struct super_block *sb)
+ 
+ 	memset(ni, 0, offsetof(struct ntfs_inode, vfs_inode));
+ 	mutex_init(&ni->ni_lock);
++	INIT_LIST_HEAD(&ni->ads_list);
+ 	return &ni->vfs_inode;
+ }
+ 
+@@ -919,6 +922,48 @@ static const struct super_operations ntfs_sops = {
+ 	.write_inode = ntfs3_write_inode,
+ };
+ 
++/*
++ * File handle of an ADS. The ADS cannot be found by it, so this type is not
++ * known to generic_fh_to_dentry(), and decoding it gives ESTALE.
++ */
++#define NTFS_FILEID_ADS 0xa1
++
++struct ntfs_ads_fid {
++	u32 ino;
++	u32 generation;
++	u8 name_hash[16]; /* first half of the SHA-256 of the name */
++};
++
++/*
++ * ntfs_encode_fh - export_operations::encode_fh
++ */
++static int ntfs_encode_fh(struct inode *inode, u32 *fh, int *max_len,
++			  struct inode *parent)
++{
++	const struct ntfs_inode *ni = ntfs_i(inode);
++	struct ntfs_ads_fid *fid = (struct ntfs_ads_fid *)fh;
++	const int len = sizeof(*fid) / sizeof(u32);
++	u8 hash[SHA256_DIGEST_SIZE];
++
++	if (is_ni_base(ni))
++		return generic_encode_ino32_fh(inode, fh, max_len, parent);
++
++	if (*max_len < len) {
++		*max_len = len;
++		return FILEID_INVALID;
++	}
++
++	sha256((const u8 *)ni->file.ads.name, ni->file.ads.len * sizeof(u16),
++	       hash);
++
++	fid->ino = inode->i_ino;
++	fid->generation = inode->i_generation;
++	memcpy(fid->name_hash, hash, sizeof(fid->name_hash));
++	*max_len = len;
++
++	return NTFS_FILEID_ADS;
++}
++
+ static struct inode *ntfs_export_get_inode(struct super_block *sb, u64 ino,
+ 					   u32 generation)
+ {
+@@ -963,7 +1008,7 @@ static int ntfs_nfs_commit_metadata(struct inode *inode)
+ }
+ 
+ static const struct export_operations ntfs_export_ops = {
+-	.encode_fh = generic_encode_ino32_fh,
++	.encode_fh = ntfs_encode_fh,
+ 	.fh_to_dentry = ntfs_fh_to_dentry,
+ 	.fh_to_parent = ntfs_fh_to_parent,
+ 	.get_parent = ntfs3_get_parent,
+diff --git a/fs/ntfs3/xattr.c b/fs/ntfs3/xattr.c
+index f5e18ddf8..6c60c6644 100644
+--- a/fs/ntfs3/xattr.c
++++ b/fs/ntfs3/xattr.c
+@@ -186,6 +186,18 @@ out:
+ 	return err;
+ }
+ 
++/*
++ * ntfs_is_file_cap - Are these the capabilities of the file of an ADS?
++ *
++ * They are for the program in the file, not for what is in the ADS.
++ */
++static bool ntfs_is_file_cap(const struct ntfs_inode *ni, const char *name,
++			     size_t name_len)
++{
++	return !is_ni_base(ni) && name_len == sizeof(XATTR_NAME_CAPS) - 1 &&
++	       !memcmp(name, XATTR_NAME_CAPS, name_len);
++}
++
+ /*
+  * ntfs_list_ea
+  *
+@@ -231,6 +243,12 @@ static ssize_t ntfs_list_ea(struct ntfs_inode *ni, char *buffer,
+ 			break;
+ 		}
+ 
++		if (off + ea_size <= size &&
++		    ntfs_is_file_cap(ni, ea->name, name_len)) {
++			off += ea_size;
++			continue;
++		}
++
+ 		if (buffer) {
+ 			/* Check if we can use field ea->name */
+ 			if (off + ea_size > size)
+@@ -544,12 +562,10 @@ out:
+ #ifdef CONFIG_NTFS3_FS_POSIX_ACL
+ 
+ /*
+- * ntfs_get_acl - inode_operations::get_acl
++ * ntfs_get_acl - inode_operations::get_inode_acl
+  */
+-struct posix_acl *ntfs_get_acl(const struct mnt_idmap *idmap,
+-			       struct dentry *dentry, int type)
++struct posix_acl *ntfs_get_acl(struct inode *inode, int type, bool rcu)
+ {
+-	struct inode *inode = d_inode(dentry);
+ 	struct ntfs_inode *ni = ntfs_i(inode);
+ 	const char *name;
+ 	size_t name_len;
+@@ -558,10 +574,21 @@ struct posix_acl *ntfs_get_acl(const struct mnt_idmap *idmap,
+ 	int err;
+ 	void *buf;
+ 
++	if (rcu)
++		return ERR_PTR(-ECHILD);
++
+ 	/* Avoid any operation if inode is bad. */
+ 	if (unlikely(is_bad_ni(ni)))
+ 		return ERR_PTR(-EINVAL);
+ 
++	if (unlikely(ntfs3_forced_shutdown(inode->i_sb)))
++		return ERR_PTR(-EIO);
++
++	if (!is_ni_base(ni)) {
++		/* The ACL belongs to the file. */
++		return get_inode_acl(&ni->base->vfs_inode, type);
++	}
++
+ 	buf = kmalloc(PATH_MAX, GFP_KERNEL);
+ 	if (!buf)
+ 		return ERR_PTR(-ENOMEM);
+@@ -578,6 +605,13 @@ struct posix_acl *ntfs_get_acl(const struct mnt_idmap *idmap,
+ 	ni_lock(ni);
+ 
+ 	err = ntfs_get_ea(inode, name, name_len, buf, PATH_MAX, &req);
++	if (err == -ERANGE) {
++		/* One of more than 500 entries. */
++		kfree(buf);
++		buf = kvmalloc(req, GFP_NOFS);
++		err = buf ? ntfs_get_ea(inode, name, name_len, buf, req, &req) :
++			    -ENOMEM;
++	}
+ 
+ 	ni_unlock(ni);
+ 
+@@ -590,14 +624,26 @@ struct posix_acl *ntfs_get_acl(const struct mnt_idmap *idmap,
+ 		acl = ERR_PTR(err);
+ 	}
+ 
+-	if (!IS_ERR(acl))
+-		set_cached_acl(inode, type, acl);
+-
+-	kfree(buf);
++	kvfree(buf);
+ 
+ 	return acl;
+ }
+ 
++/*
++ * ntfs_forget_ads_acl - Drop the cached ACLs of the ADS inodes of a file.
++ *
++ * They are read from the base inode again.
++ */
++static void ntfs_forget_ads_acl(struct inode *inode, int type)
++{
++	struct ntfs_inode *ads;
++
++	spin_lock(&inode->i_lock);
++	list_for_each_entry(ads, &ntfs_i(inode)->ads_list, ads_list)
++		forget_cached_acl(&ads->vfs_inode, type);
++	spin_unlock(&inode->i_lock);
++}
++
+ static noinline int ntfs_set_acl_ex(const struct mnt_idmap *idmap,
+ 				    struct inode *inode, struct posix_acl *acl,
+ 				    int type, bool init_acl)
+@@ -666,8 +712,10 @@ static noinline int ntfs_set_acl_ex(const struct mnt_idmap *idmap,
+ 			inode->i_mode = old_mode;
+ 			goto out;
+ 		}
++		ntfs_share_perm(inode);
+ 	}
+ 	set_cached_acl(inode, type, acl);
++	ntfs_forget_ads_acl(inode, type);
+ 	inode_set_ctime_current(inode);
+ 	mark_inode_dirty(inode);
+ 
+@@ -683,6 +731,11 @@ out:
+ int ntfs_set_acl(const struct mnt_idmap *idmap, struct dentry *dentry,
+ 		 struct posix_acl *acl, int type)
+ {
++	if (!is_ni_base(ntfs_i(d_inode(dentry)))) {
++		/* The ACL belongs to the file. Change it there. */
++		return -EOPNOTSUPP;
++	}
++
+ 	return ntfs_set_acl_ex(idmap, d_inode(dentry), acl, type, false);
+ }
+ 
+@@ -692,19 +745,13 @@ int ntfs_set_acl(const struct mnt_idmap *idmap, struct dentry *dentry,
+  * Called from ntfs_create_inode().
+  */
+ int ntfs_init_acl(const struct mnt_idmap *idmap, struct inode *inode,
+-		  struct inode *dir)
++		  struct posix_acl *default_acl, struct posix_acl *acl)
+ {
+-	struct posix_acl *default_acl, *acl;
+-	int err;
+-
+-	err = posix_acl_create(dir, &inode->i_mode, &default_acl, &acl);
+-	if (err)
+-		return err;
++	int err = 0;
+ 
+ 	if (default_acl) {
+ 		err = ntfs_set_acl_ex(idmap, inode, default_acl,
+ 				      ACL_TYPE_DEFAULT, true);
+-		posix_acl_release(default_acl);
+ 	} else {
+ 		inode->i_default_acl = NULL;
+ 	}
+@@ -713,7 +760,6 @@ int ntfs_init_acl(const struct mnt_idmap *idmap, struct inode *inode,
+ 		if (!err)
+ 			err = ntfs_set_acl_ex(idmap, inode, acl,
+ 					      ACL_TYPE_ACCESS, true);
+-		posix_acl_release(acl);
+ 	} else {
+ 		inode->i_acl = NULL;
+ 	}
+@@ -849,6 +895,11 @@ static int ntfs_getxattr(const struct xattr_handler *handler, struct dentry *de,
+ 		goto out;
+ 	}
+ 
++	if (ntfs_is_file_cap(ni, name, strlen(name))) {
++		err = -ENODATA;
++		goto out;
++	}
++
+ 	/* Deal with NTFS extended attribute. */
+ 	err = ntfs_get_ea(inode, name, strlen(name), buffer, size, NULL);
+ 
+@@ -875,6 +926,13 @@ static noinline int ntfs_setxattr(const struct xattr_handler *handler,
+ 	struct ntfs_inode *ni = ntfs_i(inode);
+ 	enum FILE_ATTRIBUTE new_fa;
+ 
++	if (!is_ni_base(ni)) {
++		/* The VFS may have changed i_flags. */
++		ntfs_share_perm(&ni->base->vfs_inode);
++		if (ntfs_is_file_cap(ni, name, strlen(name)))
++			return -EOPNOTSUPP;
++	}
++
+ 	/*
+ 	 * system.dos_attrib and system.ntfs_attrib affect file permissions
+ 	 * because the READONLY flag is mapped to write permission bits.
+@@ -889,6 +947,9 @@ static noinline int ntfs_setxattr(const struct xattr_handler *handler,
+ 	    !strcmp(name, SYSTEM_NTFS_SECURITY)) {
+ 		if (!inode_owner_or_capable(idmap, inode))
+ 			return -EPERM;
++		/* They belong to the file. Change them there. */
++		if (!is_ni_base(ni))
++			return -EOPNOTSUPP;
+ 	}
+ 
+ 	/* Dispatch request. */
+@@ -934,6 +995,7 @@ set_new_fa:
+ 				inode->i_mode &= ~0222;
+ 			else
+ 				inode->i_mode |= 0222;
++			ntfs_share_perm(inode);
+ 			/* Std attribute always in primary record. */
+ 			ni->mi.dirty = true;
+ 			mark_inode_dirty(inode);

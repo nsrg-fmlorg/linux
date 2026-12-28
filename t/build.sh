@@ -1,6 +1,6 @@
 # $1: the chain.  Kernels with KASAN and lockdep after the sets of the chain,
 # and the warnings of W=123 with sparse after each diff that is marked with w.
-K=none; . t/get.sh
+K=none; CHAIN=$1; . t/get.sh
 mk() { command make CC='ccache gcc' "$@"; }
 mk -s x86_64_defconfig kvm_guest.config
 scripts/config -e BLK_DEV_LOOP -e NTFS3_FS_POSIX_ACL -e FANOTIFY -e FHANDLE -e NLS_UTF8 -e NLS_ISO8859_1 -e VIRTIO_FS -e FUSE_FS -e OVERLAY_FS -e NET_9P -e NET_9P_VIRTIO -e 9P_FS -e TMPFS -e MAGIC_SYSRQ \
@@ -34,6 +34,8 @@ w() {
 }
 # After all that has been sent: does each set that has not been sent still compile there?
 cc() { n=$1; shift; s "$@"; r=0; mk -j$(nproc) W=1 fs/ntfs3/ > $HOME/x 2>&1 || r=$?; echo "== on-sent $n: exit $r, CC $(grep -c ' CC ' $HOME/x)"; grep -E 'error:|warning:' $HOME/x || true; git checkout -q .; }
+# wg <name> <diff>...: apply a set and show the warnings that are new with it.
+wg() { n=$1; shift; s "$@"; warn $n; echo "-- new warnings after $n"; comm -13 $HOME/ws-last $HOME/ws-now; echo "--"; cp $HOME/ws-now $HOME/ws-last; }
 all() { ls $P | grep -E "^$1-[0-9]+\.diff$"; }
 case $1 in
 # On the master of 2026-12-28.
@@ -54,6 +56,9 @@ a) s sent-all.diff zhl-1.diff; git add fs/ntfs3 Documentation/filesystems; git -
    cc reparse rp2-1.diff; cc nocase nc-1.diff nc5-2.diff nc5-3.diff nc5-4.diff; cc mapping $(all zmap); cc collapse $(all zmap) $(all zcol); cc streams $(all zmap) $(all zcol) $(all zstr)
    cc 01-v2 $(all z01); cc dirlink $(all dlv); cc frame zfrm-1.diff; cc header zhdr-1.diff
    s rp2-1.diff nc-1.diff nc5-2.diff nc5-3.diff nc5-4.diff $(all zmap) $(all zcol) $(all zstr) $(all z01) $(all dlv) zfrm-1.diff zhdr-1.diff; out nsallm;;	# the tree with all that is on the list, and the other sets on it
+mla) out mlplainm; s sentml-all.diff zhl-1.diff; out mlsentm; warn sent; cp $HOME/ws-now $HOME/ws-last
+   wg reparse rp2-1.diff; wg nocase nc-1.diff nc5-2.diff nc5-3.diff nc5-4.diff; wg mapping $(all zmap); wg collapse $(all zcol); wg streams $(all zstr)
+   wg 01-v2 $(all z01); wg dirlink $(all dlv); wg frame zfrm-1.diff; wg header zhdr-1.diff; out mlallm;;	# the mainline with all that is on the list, and the other sets on it
 *) exit 1;;
 esac
 git diff --stat | tail -3; ccache -s | head -8
