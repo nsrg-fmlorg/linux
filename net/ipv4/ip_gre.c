@@ -789,6 +789,18 @@ free_skb:
 	return NETDEV_TX_OK;
 }
 
+/* tunnel->hlen has grown by len. */
+static void ipgre_hlen_changed(struct net_device *dev, int len, bool set_mtu)
+{
+	if (dev->header_ops == &ipgre_header_ops)
+		dev->hard_header_len += len;
+	else
+		dev->needed_headroom += len;
+
+	if (set_mtu)
+		WRITE_ONCE(dev->mtu, max_t(int, dev->mtu - len, 68));
+}
+
 static void ipgre_link_update(struct net_device *dev, bool set_mtu)
 {
 	struct ip_tunnel *tunnel = netdev_priv(dev);
@@ -799,13 +811,7 @@ static void ipgre_link_update(struct net_device *dev, bool set_mtu)
 	len = tunnel->tun_hlen - len;
 	tunnel->hlen = tunnel->hlen + len;
 
-	if (dev->header_ops == &ipgre_header_ops)
-		dev->hard_header_len += len;
-	else
-		dev->needed_headroom += len;
-
-	if (set_mtu)
-		WRITE_ONCE(dev->mtu, max_t(int, dev->mtu - len, 68));
+	ipgre_hlen_changed(dev, len, set_mtu);
 
 	if (test_bit(IP_TUNNEL_SEQ_BIT, tunnel->parms.o_flags) ||
 	    (test_bit(IP_TUNNEL_CSUM_BIT, tunnel->parms.o_flags) &&
@@ -1460,6 +1466,7 @@ static int ipgre_changelink(struct net_device *dev, struct nlattr *tb[],
 	struct ip_tunnel *t = netdev_priv(dev);
 	struct ip_tunnel_parm_kern p;
 	__u32 fwmark = t->fwmark;
+	int hlen = t->hlen;
 	int err;
 
 	if (!rtnl_dev_link_net_capable(dev, t->net))
@@ -1474,6 +1481,11 @@ static int ipgre_changelink(struct net_device *dev, struct nlattr *tb[],
 	err = ipgre_newlink_encap_setup(dev, data);
 	if (err)
 		return err;
+
+	/* The device follows only where ip_tunnel_changelink() binds it
+	 * to another link, and never in its hard_header_len.
+	 */
+	ipgre_hlen_changed(dev, t->hlen - hlen, !tb[IFLA_MTU]);
 
 	err = ipgre_netlink_parms(dev, data, tb, &p, &fwmark);
 	if (err < 0)
