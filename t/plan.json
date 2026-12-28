@@ -1,25 +1,13 @@
 {
  "c": [
-  "m",
+  "a",
   "mla"
  ],
  "w": false,
  "x": [
   {
-   "c": "m",
-   "k": "nplainm",
-   "t": "k7",
-   "s": "collrace1 collrace2 collrace3 collrace4 collrace5 collrace6 collrace7 collrace8"
-  },
-  {
-   "c": "m",
-   "k": "nsnm",
-   "t": "k7",
-   "s": "collrace1 collrace2 collrace3 collrace4 collrace5 collrace6 collrace7 collrace8"
-  },
-  {
-   "c": "m",
-   "k": "nscm",
+   "c": "a",
+   "k": "nsallm",
    "t": "k7",
    "s": "collrace1 collrace2 collrace3 collrace4 collrace5 collrace6 collrace7 collrace8"
   },
@@ -27,31 +15,13 @@
    "c": "mla",
    "k": "mlallm",
    "t": "k7",
-   "s": "ncase6 ncase8 ncase9"
-  },
-  {
-   "c": "mla",
-   "k": "mlallm",
-   "t": "k7",
-   "s": "coll collsp shole collrace"
-  },
-  {
-   "c": "mla",
-   "k": "mlallm",
-   "t": "k7",
-   "s": "nameu dlink ncolon ncase2 ncase"
+   "s": "collrace1 collrace2 collrace3 collrace4 collrace5 collrace6 collrace7 collrace8"
   },
   {
    "c": "mla",
    "k": "mlplainm",
    "t": "k7",
-   "s": "coll ncase8"
-  },
-  {
-   "c": "mla",
-   "k": "mlsentm",
-   "t": "k7",
-   "s": "coll dlink"
+   "s": "collrace1 collrace2 collrace3 collrace4 collrace5 collrace6 collrace7 collrace8"
   }
  ],
  "b": []
