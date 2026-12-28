@@ -1,34 +1,10 @@
 {
  "x": [
   {
-   "c": "a",
-   "k": "plainm",
-   "t": "k7",
-   "s": "sholeg"
-  },
-  {
    "c": "f",
-   "k": "l2m",
+   "k": "lcs1m",
    "t": "k7",
-   "s": "sholeg sholest"
-  },
-  {
-   "c": "f",
-   "k": "lcm",
-   "t": "k7",
-   "s": "sholeg"
-  },
-  {
-   "c": "f",
-   "k": "lcsm",
-   "t": "k7",
-   "s": "sholeg collss sholest"
-  },
-  {
-   "c": "f",
-   "k": "lcsdm",
-   "t": "k7",
-   "s": "collss"
+   "s": "collss collst"
   }
  ],
  "b": []
