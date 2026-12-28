@@ -59,11 +59,11 @@ def collapse(kind, opt, nm):
 			sparse_stream()
 		g3() if by3g else mnt(opt); p = M + '/' + nm; err(lambda: open(M + '/f', 'x').close())
 		with open(p, 'wb', 0) as f, open(M + '/g', 'wb', 0) as g:
-			for i in range(900):
+			for i in range(900)[::-1] if kind == 'sparse stream' else range(900):		# from the end: each cluster is a run of its own
 				b = A[(i * C + 7) % (1 << 19):][:C]
 				for h in (f, g):
-					h.write(b); by3g or os.fsync(h.fileno())
-				want += b
+					os.pwrite(h.fileno(), b, i * C); by3g or os.fsync(h.fileno())
+			want = b''.join(A[(i * C + 7) % (1 << 19):][:C] for i in range(900))
 		os.sync(); g3um() if by3g else um(); s0 = segs('f')
 		if nm != 'f' and what == WHAT[0]:
 			note('  flags of the stream: %s' % sflags('f'))
@@ -97,11 +97,11 @@ def shole(kind, nm):
 	for off, l in ((-40, 20), (-20, 40), (20, 20), (-3, 1), (0, 1), (100, 10)):
 		fresh('128M'); kind == 'stream' and sparse_stream(); mnt('ads,sparse'); p = M + '/' + nm; want = bytearray(); err(lambda: open(M + '/f', 'x').close())
 		with open(p, 'wb', 0) as f, open(M + '/g', 'wb', 0) as g:
-			for i in range(900):
+			for i in range(900)[::-1] if kind == 'stream' else range(900):
 				b = A[(i * C + 7) % (1 << 19):][:C]
 				for h in (f, g):
-					h.write(b); os.fsync(h.fileno())
-				want += b
+					os.pwrite(h.fileno(), b, i * C); os.fsync(h.fileno())
+			want += b''.join(A[(i * C + 7) % (1 << 19):][:C] for i in range(900))
 		os.sync(); um(); s0 = segs('f'); res = []; fl = sflags('f')
 		def chk():
 			a = err(lambda: open(p, 'rb').read() == bytes(want)); os.sync(); um(); mnt('ads,sparse,force'); return '%s, after a new mount %s' % (a, err(lambda: open(p, 'rb').read() == bytes(want)))
