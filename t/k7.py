@@ -90,6 +90,8 @@ def collapse(kind, opt, nm):
 		n = s0[0][1] + 1; n2 = s0[1][1] + 1
 		o, l = {'all of the first': (0, n), 'the first and 10 more': (0, n + 10), 'all but one of the first': (0, n - 1), '10 around the border': (n - 5, 10), 'the first two': (0, n2), 'the first two and 10 more': (0, n2 + 10),
 			'all but 5 of the first and the second': (5, n2 - 5), 'all but 5 of the first, the second and 5': (5, n2), 'the second': (n, n2 - n), 'all but the last cluster': (0, 899), 'insert at 0': (0, 3), 'insert at the border': (n, 3)}[what]
+		if kind == 'sparse stream':		# ntfs-3g gave it frames of 16 clusters, and ranges have to keep to them
+			o, l = o // 16 * 16, max(16, l // 16 * 16)
 		ins = 'insert' in what; mnt(opt); fd = os.open(p, os.O_RDWR); r = err(lambda: d.falloc(fd, 0x20 if ins else d.COLLAPSE, o * C, l * C)); os.close(fd)
 		if r in ('ok', None, 0):
 			want = want[:o * C] + bytes(l * C) + want[o * C:] if ins else want[:o * C] + want[(o + l) * C:]
@@ -113,16 +115,28 @@ def s_collss(): collapse('sparse stream', 'ads,sparse', 'f:s')
 def shole(kind, nm):
 	"""Punch holes into a stream or file with many segments and write into them, each time followed by a new mount."""
 	for off, l in ((-40, 20), (-20, 40), (20, 20), (-3, 1), (0, 1), (100, 10)):
-		(fragfree(), sparse_stream()) if kind == 'stream' else fresh('128M'); mnt('ads,sparse'); p = M + '/' + nm; want = bytearray(); err(lambda: open(M + '/f', 'x').close())
+		if kind == 'stream':
+			fragfree(); sparse_stream()
+		elif kind == 'file of ntfs-3g':		# the same without a stream: a sparse file of ntfs-3g on the same volume
+			fragfree(); g3(); fd = os.open(M + '/f', os.O_WRONLY | os.O_CREAT); os.pwrite(fd, b'x', 8 << 20); os.close(fd); g3um(); mnt(); os.truncate(M + '/f', 0); os.sync(); um()
+		else:
+			fresh('128M')
+		mnt('ads,sparse'); p = M + '/' + nm; want = bytearray(); err(lambda: open(M + '/f', 'x').close())
 		with open(p, 'wb', 0) as f, open(M + '/g', 'wb', 0) as g:
-			for i in range(900)[::-1] if kind == 'stream' else range(900):
+			for i in range(900)[::-1] if kind != 'file' else range(900):
 				b = A[(i * C + 7) % (1 << 19):][:C]
 				for h in (f, g):
 					os.pwrite(h.fileno(), b, i * C); os.fsync(h.fileno())
 			want += b''.join(A[(i * C + 7) % (1 << 19):][:C] for i in range(900))
 		os.sync(); um(); s0 = segs('f'); res = []; fl = sflags('f')
 		def chk():
-			a = err(lambda: open(p, 'rb').read() == bytes(want)); os.sync(); um(); mnt('ads,sparse,force'); return '%s, after a new mount %s' % (a, err(lambda: open(p, 'rb').read() == bytes(want)))
+			a = err(lambda: open(p, 'rb').read() == bytes(want)); os.sync(); um(); st = d.st()
+			if not st.startswith(CLEAN):
+				note('    after %s and umount: %s' % (res[-1:] or 'the fill', st))
+			r = sh('mount -t ntfs3 -o loop,ads,sparse,force %s %s' % (IMG, M), True)
+			if r.returncode:
+				note('    BAD mount fails after %d steps: %s; segments %s' % (len(res), r.stderr.strip()[:80], [q[:2] for q in segs('f')])); dmesg(BADMSG, 12); raise SystemExit('mount')
+			return '%s, after a new mount %s' % (a, err(lambda: open(p, 'rb').read() == bytes(want)))
 		mnt('ads,sparse')
 		for q in s0[1:]:
 			o = q[0] + off; fd = os.open(p, os.O_WRONLY); r = err(lambda: d.falloc(fd, d.KEEP | d.PUNCH, o * C, l * C)); os.close(fd)
@@ -139,6 +153,7 @@ def shole(kind, nm):
 
 def s_shole(): shole('file', 'f')
 def s_sholest(): shole('stream', 'f:s')
+def s_sholeg(): shole('file of ntfs-3g', 'f')
 
 def run(c):
 	"""Without the options that sh() adds."""
