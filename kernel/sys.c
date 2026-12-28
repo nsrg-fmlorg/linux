@@ -66,6 +66,7 @@
 #include <linux/uidgid.h>
 #include <linux/cred.h>
 
+#include <linux/nfs4_sid.h>
 #include <linux/nospec.h>
 
 #include <linux/kmsg_dump.h>
@@ -2909,6 +2910,9 @@ SYSCALL_DEFINE5(prctl, int, option, unsigned long, arg2, unsigned long, arg3,
 			break;
 		if (arg3 & PR_CFI_LOCK && !(arg3 & PR_CFI_DISABLE))
 			error = arch_prctl_lock_branch_landing_pad_state(me);
+		break;
+	case PR_SET_NFS4_SIDS:
+		error = nfs4_set_sids(arg2, (void __user *)arg3, arg4, arg5);
 		break;
 	default:
 		trace_task_prctl_unknown(option, arg2, arg3, arg4, arg5);

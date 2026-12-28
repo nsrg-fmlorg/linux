@@ -14,6 +14,7 @@
 #include <linux/sched/coredump.h>
 #include <linux/key.h>
 #include <linux/keyctl.h>
+#include <linux/nfs4_sid.h>
 #include <linux/init_task.h>
 #include <linux/security.h>
 #include <linux/binfmts.h>
@@ -55,6 +56,9 @@ static void put_cred_rcu(struct rcu_head *rcu)
 	key_put(cred->request_key_auth);
 	if (cred->group_info)
 		put_group_info(cred->group_info);
+#ifdef CONFIG_FS_NFS4_SID
+	nfs4_sid_list_put(cred->nfs4_sids);
+#endif
 	free_uid(cred->user);
 	if (cred->ucounts)
 		put_ucounts(cred->ucounts);
@@ -194,6 +198,9 @@ struct cred *prepare_creds(void)
 	new->non_rcu = 0;
 	atomic_long_set(&new->usage, 1);
 	get_group_info(new->group_info);
+#ifdef CONFIG_FS_NFS4_SID
+	nfs4_sid_list_get(new->nfs4_sids);
+#endif
 	get_uid(new->user);
 	get_user_ns(new->user_ns);
 
@@ -579,6 +586,9 @@ struct cred *prepare_kernel_cred(struct task_struct *daemon)
 	get_uid(new->user);
 	get_user_ns(new->user_ns);
 	get_group_info(new->group_info);
+#ifdef CONFIG_FS_NFS4_SID
+	nfs4_sid_list_get(new->nfs4_sids);
+#endif
 
 #ifdef CONFIG_KEYS
 	new->session_keyring = NULL;

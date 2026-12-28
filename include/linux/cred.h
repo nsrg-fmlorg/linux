@@ -143,6 +143,9 @@ struct cred {
 	struct user_namespace *user_ns; /* user_ns the caps and keyrings are relative to. */
 	struct ucounts *ucounts;
 	struct group_info *group_info;	/* supplementary groups for euid/fsgid */
+#ifdef CONFIG_FS_NFS4_SID
+	struct nfs4_sid_list *nfs4_sids; /* Windows SIDs, NULL if unknown */
+#endif
 	/* RCU deletion */
 	union {
 		int non_rcu;			/* Can we skip RCU deletion? */

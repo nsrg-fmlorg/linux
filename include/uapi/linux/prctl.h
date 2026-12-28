@@ -416,4 +416,10 @@ struct prctl_mm_map {
 # define PR_CFI_DISABLE		_BITUL(1)
 # define PR_CFI_LOCK		_BITUL(2)
 
+/*
+ * Set the Windows SIDs that this thread acts with: the uid they belong to, an
+ * array of struct nfs4_sid, its length and NFS4_SIDS_* flags.
+ */
+#define PR_SET_NFS4_SIDS	82
+
 #endif /* _LINUX_PRCTL_H */

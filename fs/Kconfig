@@ -108,6 +108,16 @@ config FS_POSIX_ACL
 config FS_NFS4_ACL
 	def_bool n
 
+config FS_NFS4_SID
+	bool "Windows security identifiers in NFSv4 ACLs"
+	depends on FS_NFS4_ACL
+	help
+	  This lets an NFSv4 ACL that the VFS evaluates name users and groups
+	  of a Windows domain by their SID, also those without a local id.  A
+	  server such as Samba tells the kernel which SIDs a user has.
+
+	  If unsure, say N.
+
 config EXPORTFS
 	tristate
 
