@@ -40,15 +40,14 @@ def collect(s):
     got = []
     while select.select([s], [], [], 1.0)[0]:
         f, a = s.recvfrom(65535)
-        if a[2] == 4 and len(f) > 34 and f[23] == 47:   # PACKET_OUTGOING
+        if a[2] == 4 and len(f) > 34 and f[23] in (47, 17):   # PACKET_OUTGOING
             got.append(f)
     return got
 
 
-def judge_seg(f, v6):
+def judge_seg(f, v6, gre=14 + 20):
     """One frame on the underlay: the TCP payload length, or why it is
     wrong."""
-    gre = 14 + 20
     if f[gre + 2:gre + 4] != struct.pack("!H", 0x86dd if v6 else 0x0800):
         return "GRE protocol %s" % f[gre + 2:gre + 4].hex()
     nh = gre + 4
@@ -69,9 +68,9 @@ def judge_seg(f, v6):
 
 
 def one(res, cap, dev, cid, desc, v6, paylen, proto, want_drop=False,
-        start_off=0):
+        start_off=0, extra=b""):
     p = ippkt(v6, 6, paylen=paylen)
-    p.prepend(tmpl(0x86dd if v6 else 0x0800))
+    p.prepend(tmpl(0x86dd if v6 else 0x0800) + extra)
     h = vh(F_NEEDS_CSUM, GSO_TCPV6 if v6 else GSO_TCPV4, MSS,
            p.th + start_off, p.co, p.th + 20)
     s = socket.socket(socket.AF_PACKET, socket.SOCK_RAW, socket.htons(proto))
@@ -84,7 +83,7 @@ def one(res, cap, dev, cid, desc, v6, paylen, proto, want_drop=False,
     except OSError as e:
         err = errname(e)
     s.close()
-    got = [judge_seg(f, v6) for f in collect(cap)]
+    got = [judge_seg(f, v6, 14 + 20 + len(extra)) for f in collect(cap)]
     n = -(-paylen // MSS)
     if want_drop:
         res.line(err == "EINVAL", cid, desc, "send: EINVAL",
@@ -128,6 +127,34 @@ def stacked(res, cap, kind):
     sh("ip link set gn up")
 
 
+def mtu(dev):
+    return int(open("/sys/class/net/%s/mtu" % dev).read())
+
+
+def fou(res, cap):
+    """FOU added by changelink: ipgre_header() pushes and ipgre_xmit()
+    pulls the 8 bytes of its UDP header too, and hard_header_len and the
+    MTU have to follow."""
+    m0 = mtu("gn")
+    rc, m = sh("ip link change gn type gre encap fou encap-sport 5555 "
+               "encap-dport 5555")
+    res.line(not rc, "fou-add", "FOU added to the NBMA device", "done",
+             m[-80:] if rc else "done")
+    if rc:
+        return
+    res.line(mtu("gn") == m0 - 8, "fou-mtu", "MTU with FOU added",
+             str(m0 - 8), str(mtu("gn")))
+    one(res, cap, "gn", "fou-gso-tcp4", "GSO_TCPV4 behind 32 bytes of "
+        "header", False, 3000, 0x0800, extra=bytes(8))
+    one(res, cap, "gn", "fou-gso-tcp4-24", "GSO_TCPV4 behind 24 bytes of "
+        "header", False, 3000, 0x0800, want_drop=True)
+    rc, m = sh("ip link change gn type gre encap none")
+    res.line(not rc and mtu("gn") == m0, "fou-off-mtu", "MTU with FOU "
+             "taken away", str(m0), m[-80:] if rc else str(mtu("gn")))
+    one(res, cap, "gn", "fou-off-gso-tcp4", "GSO_TCPV4 behind 24 bytes of "
+        "header, FOU taken away", False, 3000, 0x0800)
+
+
 def main():
     res = Results("llgso")
     print("# kernel", os.uname().release, flush=True)
@@ -147,6 +174,7 @@ def main():
         one(res, cap, "gn", "gso-tcp4-proto6", "GSO_TCPV4 and an IPv4 "
             "packet, socket protocol IPv6", False, 3000, 0x86dd,
             want_drop=True)
+        fou(res, cap)
         stacked(res, cap, "bond")
         stacked(res, cap, "team")
     cap.close()
