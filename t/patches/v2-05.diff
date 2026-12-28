@@ -1,8 +1,8 @@
 diff --git a/fs/ntfs3/namei.c b/fs/ntfs3/namei.c
-index a2c5993..97d75a2 100644
+index 219f50d..77371d4 100644
 --- a/fs/ntfs3/namei.c
 +++ b/fs/ntfs3/namei.c
-@@ -147,6 +147,11 @@ static int ntfs_link(struct dentry *ode, struct inode *dir, struct dentry *de)
+@@ -155,6 +155,11 @@ static int ntfs_link(struct dentry *ode, struct inode *dir, struct dentry *de)
  	if (S_ISDIR(inode->i_mode))
  		return -EPERM;
  

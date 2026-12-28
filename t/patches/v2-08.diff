@@ -51,10 +51,10 @@ index 503b4e5..68874f4 100644
  			   name->ads_len * sizeof(u16))) {
  		/* ads name match. */
 diff --git a/fs/ntfs3/namei.c b/fs/ntfs3/namei.c
-index 9034d36..9655723 100644
+index 2b1ca2b..bcf6037 100644
 --- a/fs/ntfs3/namei.c
 +++ b/fs/ntfs3/namei.c
-@@ -187,6 +187,7 @@ static struct dentry *ntfs_lookup(struct inode *dir, struct dentry *dentry,
+@@ -195,6 +195,7 @@ static struct dentry *ntfs_lookup(struct inode *dir, struct dentry *dentry,
  	struct ntfs_inode *ni = ntfs_i(dir);
  	struct cpu_str *uni = kmalloc(PATH_MAX, GFP_KERNEL);
  	struct inode *inode;
@@ -62,7 +62,7 @@ index 9034d36..9655723 100644
  	bool ads;
  	int err;
  
-@@ -228,7 +229,17 @@ static struct dentry *ntfs_lookup(struct inode *dir, struct dentry *dentry,
+@@ -236,7 +237,17 @@ static struct dentry *ntfs_lookup(struct inode *dir, struct dentry *dentry,
  	if (!inode && ads)
  		return NULL;
  
@@ -81,7 +81,7 @@ index 9034d36..9655723 100644
  }
  
  /*
-@@ -326,8 +337,13 @@ static int ntfs_unlink(struct inode *dir, struct dentry *dentry)
+@@ -334,8 +345,13 @@ static int ntfs_unlink(struct inode *dir, struct dentry *dentry)
  	} else {
  		ni_lock(ni);
  		/* Remove ADS. */

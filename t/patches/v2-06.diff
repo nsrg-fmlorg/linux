@@ -28,10 +28,10 @@ index f8d37db..81e7802 100644
  }
  
 diff --git a/fs/ntfs3/namei.c b/fs/ntfs3/namei.c
-index 97d75a2..9034d36 100644
+index 77371d4..2b1ca2b 100644
 --- a/fs/ntfs3/namei.c
 +++ b/fs/ntfs3/namei.c
-@@ -71,6 +71,113 @@ int fill_name_de(struct ntfs_sb_info *sbi, void *buf, const struct qstr *name,
+@@ -79,6 +79,113 @@ int fill_name_de(struct ntfs_sb_info *sbi, void *buf, const struct qstr *name,
  	return 0;
  }
  
@@ -145,7 +145,7 @@ index 97d75a2..9034d36 100644
  /*
   * ntfs_lookup - inode_operations::lookup
   */
-@@ -80,6 +187,7 @@ static struct dentry *ntfs_lookup(struct inode *dir, struct dentry *dentry,
+@@ -88,6 +195,7 @@ static struct dentry *ntfs_lookup(struct inode *dir, struct dentry *dentry,
  	struct ntfs_inode *ni = ntfs_i(dir);
  	struct cpu_str *uni = kmalloc(PATH_MAX, GFP_KERNEL);
  	struct inode *inode;
@@ -153,7 +153,7 @@ index 97d75a2..9034d36 100644
  	int err;
  
  	trace_ntfs3_lookup(dir, dentry);
-@@ -100,6 +208,7 @@ static struct dentry *ntfs_lookup(struct inode *dir, struct dentry *dentry,
+@@ -108,6 +216,7 @@ static struct dentry *ntfs_lookup(struct inode *dir, struct dentry *dentry,
  	inode = dir_search_flags(dir, uni, NULL, flags);
  	ni_unlock(ni);
  
@@ -161,7 +161,7 @@ index 97d75a2..9034d36 100644
  	kfree(uni);
  
  	/*
-@@ -112,6 +221,13 @@ static struct dentry *ntfs_lookup(struct inode *dir, struct dentry *dentry,
+@@ -120,6 +229,13 @@ static struct dentry *ntfs_lookup(struct inode *dir, struct dentry *dentry,
  		return ERR_PTR(-EINVAL);
  	}
  
@@ -175,7 +175,7 @@ index 97d75a2..9034d36 100644
  	return d_splice_alias(inode, dentry);
  }
  
-@@ -204,6 +320,9 @@ static int ntfs_unlink(struct inode *dir, struct dentry *dentry)
+@@ -212,6 +328,9 @@ static int ntfs_unlink(struct inode *dir, struct dentry *dentry)
  		/* Remove general file/dir. */
  		err = ntfs_unlink_inode(dir, dentry);
  		ni_unlock(dir_ni);
@@ -185,7 +185,7 @@ index 97d75a2..9034d36 100644
  	} else {
  		ni_lock(ni);
  		/* Remove ADS. */
-@@ -211,8 +330,10 @@ static int ntfs_unlink(struct inode *dir, struct dentry *dentry)
+@@ -219,8 +338,10 @@ static int ntfs_unlink(struct inode *dir, struct dentry *dentry)
  				     ni->file.ads.len, false, NULL);
  		ni_unlock(ni);
  
@@ -197,7 +197,7 @@ index 97d75a2..9034d36 100644
  	}
  
  	return err;
-@@ -448,6 +569,12 @@ out_unlock:
+@@ -456,6 +577,12 @@ out_unlock:
  		ni_unlock(new_dir_ni);
  	ni_unlock(ni);
  	ni_unlock(dir_ni);

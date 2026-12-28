@@ -63,10 +63,10 @@ index 68874f4..f354fe8 100644
  }
  
 diff --git a/fs/ntfs3/namei.c b/fs/ntfs3/namei.c
-index 9655723..e904626 100644
+index bcf6037..4b326c7 100644
 --- a/fs/ntfs3/namei.c
 +++ b/fs/ntfs3/namei.c
-@@ -757,7 +757,7 @@ const struct inode_operations ntfs_dir_inode_operations = {
+@@ -765,7 +765,7 @@ const struct inode_operations ntfs_dir_inode_operations = {
  	.rmdir		= ntfs_rmdir,
  	.mknod		= ntfs_mknod,
  	.rename		= ntfs_rename,
@@ -75,7 +75,7 @@ index 9655723..e904626 100644
  	.set_acl	= ntfs_set_acl,
  	.setattr	= ntfs_setattr,
  	.getattr	= ntfs_getattr,
-@@ -771,7 +771,7 @@ const struct inode_operations ntfs_special_inode_operations = {
+@@ -779,7 +779,7 @@ const struct inode_operations ntfs_special_inode_operations = {
  	.setattr	= ntfs_setattr,
  	.getattr	= ntfs_getattr,
  	.listxattr	= ntfs_listxattr,

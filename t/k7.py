@@ -7,6 +7,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import ads, k5
 from k5 import *
 from ntfspoke import Vol, attrs, fname
+from ads import pw
 OUT = ads.out; LIST = kname[0] == 'l'; CLEAN = 'in use but free 0, marked but unused 0, owned twice 0'
 C = 4096
 
@@ -119,14 +120,21 @@ def s_gone():
 			g3um(); mnt(); p = M + '/f:s'; f0 = os.statvfs(M).f_bfree; fds = [os.open(p, os.O_RDONLY if j else os.O_WRONLY) for j in range({'closed': 0, 'open in two places': 2}.get(how, 1))]
 			r = err(lambda: os.unlink(p)); w = err(lambda: os.pwrite(fds[0], B[:8192], 4096)) if 'written' in how else '-'; see = err(lambda: os.stat(p).st_size); f1 = os.statvfs(M).f_bfree; [os.close(q) for q in fds]
 			os.sync(); f2 = os.statvfs(M).f_bfree; again = err(lambda: put(p, B[:300])); os.sync(); um(); x = cat(IMG, 'f', 's'); k = cat(IMG, 'k', 's'); pd = ads.pads(IMG, 'f') if pads else 0; st1 = d.st()
-			mnt('force'); r2 = err(lambda: os.unlink(p)); r3 = err(lambda: os.unlink(M + '/f')); os.sync(); um(); st2 = d.st(); need = -(-size // C)
+			mnt('force'); r2 = err(lambda: os.unlink(p)); r3 = err(lambda: os.unlink(M + '/f')); os.sync(); um(); st2 = d.st(); need = -(-min(size, len(A)) // C)
 			bad = f2 - f0 < need or not st1.startswith(CLEAN) or not st2.startswith(CLEAN) or x != B[:300] or k != B[:size] or pd != pads or r != 'ok'
 			note('  %s%d bytes, %d other streams, %s: unlink %s, write %s, stat of the name %s; free clusters %+d while open, %+d after close and sync (the stream had %d); a new f:s: %s, reads %s; k:s %s; other streams right %d; %s; then unlink f:s %s, f %s; %s' % (
 			     'BAD ' if bad else '', size, pads, how, r, w, see, f1 - f0, f2 - f0, need, again, diff(B[:300], x), diff(B[:size], k), pd, st1, r2, r3, st2)); dmesg(BADMSG, 6)
 
 def s_samelen():
 	"""Three streams with many segments and names of one length: unlink one after the other."""
-	fresh('128M'); g3(); put(M + '/f', b'base'); g3um(); d.frag(M + '/f:s', M + '/f:u', 600); d.frag(M + '/f:t', M + '/g', 400)
+	def frag(p, q, n):
+		if not LIST:		# ntfs3 without the patches for lists cannot write such streams; ntfs-3g gives them one segment each
+			return d.frag(p, q, n)
+		mnt(); a = os.open(p, os.O_WRONLY | os.O_CREAT); b = os.open(q, os.O_WRONLY | os.O_CREAT)
+		for i in range(n):
+			o = i * C % (1 << 20); pw(a, A[o:o + C], i * C); os.fsync(a); pw(b, B[o:o + C], i * C); os.fsync(b)
+		os.close(a); os.close(b); um()
+	fresh('128M'); g3(); put(M + '/f', b'base'); g3um(); frag(M + '/f:s', M + '/f:u', 600); frag(M + '/f:t', M + '/g', 400)
 	want = {'s': d.want_frag(A, 600), 'u': d.want_frag(B, 600), 't': d.want_frag(A, 400)}; g = d.want_frag(B, 400)
 	note('  segments of the streams of f: %d; %s' % (len(segs('f')), d.st()))
 	for n in 'tus':
@@ -134,6 +142,15 @@ def s_samelen():
 		got = {q: diff(want[q], cat(IMG, 'f', q)) for q in want}; st = d.st(); bad = any(v != 'ok' for v in got.values()) or not st.startswith(CLEAN) or cat(IMG, 'g', '') != g or f1 - f0 < (400 if n == 't' else 600) or r != 'ok'
 		note('  %sunlink f:%s: %s, free clusters %+d; before umount %s; after %s; g %s; segments left %d; %s' % ('BAD ' if bad else '', n, r, f1 - f0, live, got, diff(g, cat(IMG, 'g', '')), len(segs('f')), st)); dmesg(BADMSG, 6)
 	mnt('force'); r = err(lambda: os.unlink(M + '/f')); os.sync(); um(); note('  unlink f: %s; %s' % (r, d.st()))
+
+def s_newst():
+	"""Is a new stream, and one made after the unlink of another, on the disk after umount?"""
+	for first in (None, 300, 110060):
+		fresh('64M'); g3(); put(M + '/f', b'base'); first and put(M + '/f:s', A[:first]); g3um(); mnt(); r = '-'
+		if first:
+			r = err(lambda: os.unlink(M + '/f:s'))
+		w = err(lambda: put(M + '/f:s', B[:300])); w2 = err(lambda: put(M + '/f:t', B[:200])); os.sync(); um(); x, y = cat(IMG, 'f', 's'), cat(IMG, 'f', 't')
+		note('  %sf:s of %s bytes first: unlink %s, create f:s %s and f:t %s; after umount f:s %s, f:t %s; %s' % ('BAD ' if (x, y) != (B[:300], B[:200]) else '', first, r, w, w2, diff(B[:300], x), diff(B[:200], y), d.st())); dmesg(BADMSG, 4)
 
 def s_meta():
 	"""Streams of the files that the driver keeps for itself."""

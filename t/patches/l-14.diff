@@ -1,47 +1,37 @@
-diff --git a/fs/ntfs3/dir.c b/fs/ntfs3/dir.c
-index 02337e2..61130d7 100644
---- a/fs/ntfs3/dir.c
-+++ b/fs/ntfs3/dir.c
-@@ -194,6 +194,7 @@ int ntfs_nls_to_utf16(struct ntfs_sb_info *sbi, const u8 *name, u32 name_len,
- 	struct nls_table *nls;
- 	bool ads;
- 	u16 *uname = uni->name;
-+	u16 colon = ':';
- 
- 	static_assert(sizeof(wchar_t) == sizeof(u16));
- 
-@@ -245,9 +246,14 @@ int ntfs_nls_to_utf16(struct ntfs_sb_info *sbi, const u8 *name, u32 name_len,
- 	uni->ads_len = 0;
- 	if (ret > 0 && ads) {
- 		uname = uni->name;
-+		/* The name has the byte order of @endian already. */
-+		if (endian == UTF16_LITTLE_ENDIAN)
-+			__cpu_to_le16s(&colon);
-+		else if (endian == UTF16_BIG_ENDIAN)
-+			__cpu_to_be16s(&colon);
- 		/* Find delimiter in range [1 : ret-2). */
- 		for (i = 1; i + 1 < ret; i++) {
--			if (uname[i] == ':') {
-+			if (uname[i] == colon) {
- 				uni->ads_len = ret - i - 1;
- 				uni->len = i;
- 				uname[i] = 0;
 diff --git a/fs/ntfs3/namei.c b/fs/ntfs3/namei.c
-index eaa8865..a9385dc 100644
+index 41a19b0..2e0d49b 100644
 --- a/fs/ntfs3/namei.c
 +++ b/fs/ntfs3/namei.c
-@@ -49,6 +49,10 @@ int fill_name_de(struct ntfs_sb_info *sbi, void *buf, const struct qstr *name,
- 					NTFS_NAME_LEN, UTF16_LITTLE_ENDIAN);
+@@ -43,12 +43,24 @@ int fill_name_de(struct ntfs_sb_info *sbi, void *buf, const struct qstr *name,
+ 		fname->name_len = uni->len;
+ 
+ 	} else {
+-		/* Convert input string to unicode. */
+-		err = ntfs_nls_to_utf16(sbi, name->name, name->len,
+-					(struct cpu_str *)&fname->name_len,
+-					NTFS_NAME_LEN, UTF16_LITTLE_ENDIAN);
++		struct cpu_str *cpu = (struct cpu_str *)&fname->name_len;
++		int i;
++
++		/*
++		 * Convert input string to unicode. The colon of an ADS is
++		 * found in the host byte order only.
++		 */
++		err = ntfs_nls_to_utf16(sbi, name->name, name->len, cpu,
++					NTFS_NAME_LEN, UTF16_HOST_ENDIAN);
  		if (err < 0)
  			return err;
 +
 +		/* The name of an ADS is not a name for a directory entry. */
-+		if (((struct cpu_str *)&fname->name_len)->ads_len)
++		if (cpu->ads_len)
 +			return -EINVAL;
++
++		for (i = 0; i < err; i++)
++			fname->name[i] = cpu_to_le16(cpu->name[i]);
  	}
  
  	fname->type = FILE_NAME_POSIX;
-@@ -324,17 +328,6 @@ static int ntfs_rename(const struct mnt_idmap *idmap, struct inode *dir,
+@@ -322,17 +334,6 @@ static int ntfs_rename(const struct mnt_idmap *idmap, struct inode *dir,
  		return -EINVAL;
  	}
  
@@ -59,7 +49,7 @@ index eaa8865..a9385dc 100644
  	de = kmalloc(PATH_MAX, GFP_KERNEL);
  	if (!de)
  		return -ENOMEM;
-@@ -355,6 +348,17 @@ static int ntfs_rename(const struct mnt_idmap *idmap, struct inode *dir,
+@@ -353,6 +354,17 @@ static int ntfs_rename(const struct mnt_idmap *idmap, struct inode *dir,
  			goto out;
  	}
  

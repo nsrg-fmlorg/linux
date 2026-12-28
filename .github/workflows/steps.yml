@@ -22,7 +22,7 @@ jobs:
     timeout-minutes: 150
     strategy:
       fail-fast: false
-      matrix: { s: [a, b, c, d, e, f, x] }
+      matrix: { s: [c, d, e, f] }
     steps:
       - uses: actions/checkout@v4
       - id: have

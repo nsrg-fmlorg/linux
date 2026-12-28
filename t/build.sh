@@ -40,7 +40,7 @@ x) w $(all coll) $(all str);;	# the same with LCNs of 64 bits, warnings only
 c) w $(all s01) s02-1.diff vcn-1.diff $(all lbl) $(all dl); out fivem;;
 d) s $(all v2); out v2m; w $(all lbl) dl-1.diff dla-2.diff; out v2fm;;
 e) s $(all v2); w $(all del); out v2dm;;
-f) s $(all l); out l2m; s $(all coll) $(all str); out lcsm; s $(all dell); out lcsdm;;
+f) s $(all l); out l2m; s $(all coll); out lcm; s $(all str); out lcsm; s $(all dell); out lcsdm;;
 *) exit 1;;
 esac
 git diff --stat | tail -3; ccache -s | head -8

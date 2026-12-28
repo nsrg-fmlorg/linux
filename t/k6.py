@@ -7,6 +7,7 @@ import copy, ctypes, os, random, struct, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import ads, k5
 from k5 import *
+from k4 import who
 
 NONE = 'No such file or directory'
 libc = d.libc; ACL = 'system.posix_acl_access'
@@ -121,7 +122,7 @@ def s_p13():
 		r = err(act); chk(what, r == 'ok' and same(), '%s; f %s, f:s %s, g:s %s' % (r, pst(f), *map(pst, s)))
 	for bit, n in ((IMM, '+i'), (APP, '+a'), (NOD, '+d')):
 		flags(f, bit); x = [flags(p) & bit for p in s]; flags(f, 0); y = [flags(p) & bit for p in s]; chk('chattr %s f and back' % n, x == [bit] * 2 and y == [0] * 2, '%s, %s' % (x, y))
-	was = pst(f), flags(f); r = [err(q) for q in (lambda: os.chmod(s[0], 0o666), lambda: os.chown(s[1], 5, 5), lambda: flags(s[0], NOD), lambda: os.setxattr(s[1], 'system.dos_attrib', b'\0'), lambda: os.setxattr(s[0], 'security.capability', CAP))]; os.close(h); remount(); chk('changes through a stream', r == ['Operation not supported'] * 5 and (pst(f), flags(f)) == was, '%s; f %s, new mount %s' % (r, was, (pst(f), flags(f)))); um()
+	os.setxattr(f, 'system.dos_attrib', b'\x20'); was = pst(f), flags(f); r = [err(q) for q in (lambda: os.chmod(s[0], 0o666), lambda: os.chown(s[1], 5, 5), lambda: flags(s[0], NOD), lambda: os.setxattr(s[1], 'system.dos_attrib', b'\0'), lambda: os.setxattr(s[0], 'security.capability', CAP))]; os.close(h); remount(); chk('changes through a stream', r == ['Operation not supported'] * 5 and (pst(f), flags(f)) == was, '%s; f %s, new mount %s' % (r, was, (pst(f), flags(f)))); um()
 	prog = rights(); os.chmod(W, 0o755)
 	for what, mode, cap in (('nothing', 0o777, 0), ('setuid root', 0o4777, 0), ('setgid root', 0o2777, 0), ('cap_net_raw', 0o777, 1)):
 		fresh('64M'); g3(); put(f, prog); put(s[0], prog); g3um(); mnt(); os.chmod(M, 0o777); os.chown(f, 0, 0); os.chmod(f, mode); cap and os.setxattr(f, 'security.capability', CAP); x, y = run(f), run(s[0]); c = err(lambda: len(os.getxattr(s[0], 'security.capability'))); wr = user(lambda: os.pwrite(os.open(s[0], os.O_WRONLY), b'x', 0) and None, 1001); z = pst(f)[:4].split()[0], err(lambda: len(os.getxattr(f, 'security.capability'))); um()
@@ -242,8 +243,8 @@ def s_model2(): model(40, 100, 1)
 
 def base_model():
 	"""f with links in two directories and streams, and another file."""
-	fresh('64M'); mnt(); os.umask(0o022); os.chmod(M, 0o755); os.mkdir(M + '/d'); o, x = Obj(b'the a'), Obj(b'the b'); o.s = {'s': b's of a'}; x.s = {'s': b's of b' * 1500}; o.a = 4, 6; o.o, o.r = 6, 0
-	put(M + '/a', o.v); put(M + '/a:s', o.s['s']); put(M + '/b', x.v); put(M + '/b:s', x.s['s']); os.link(M + '/a', M + '/d/a'); os.setxattr(M + '/a', ACL, acl((1, 6, U32), (2, 4, 1000), (4, 4, U32), (16, 6, U32), (32, 0, U32))); os.sync(); um(); keep(); return {'a': o, 'd/a': o, 'b': x}
+	fresh('64M'); g3(); os.mkdir(M + '/d'); o, x = Obj(b'the a'), Obj(b'the b'); o.s = {'s': b's of a'}; x.s = {'s': b's of b' * 1500}; o.a = 4, 6; o.o, o.r = 6, 0
+	put(M + '/a', o.v); put(M + '/a:s', o.s['s']); put(M + '/b', x.v); put(M + '/b:s', x.s['s']); g3um(); mnt(); os.umask(0o022); [os.chmod(M + '/' + n, m) for n, m in (('', 0o755), ('d', 0o755), ('a', 0o644), ('b', 0o644))]; os.link(M + '/a', M + '/d/a'); os.setxattr(M + '/a', ACL, acl((1, 6, U32), (2, 4, 1000), (4, 4, U32), (16, 6, U32), (32, 0, U32))); os.sync(); um(); keep(); return {'a': o, 'd/a': o, 'b': x}
 
 def s_err():
 	"""Each allocation of an operation fails in turn.  Either all of it is done or nothing, also after a new mount."""
@@ -289,14 +290,71 @@ def s_storm():
 			pids.append(pid)
 		[os.waitpid(q, 0) for q in pids]; v = view_disk(); by = {}
 		for n in NAMES:
-			if v[n]:
+			if isinstance(v[n], tuple):
 				by.setdefault(os.stat(M + '/' + n).st_ino, []).append(n)
-		w = []
+		w = ['%s: %s' % (p, x) for p, x in v.items() if isinstance(x, str)]
 		for l in by.values():
 			for n in l:
-				w += ['%s and %s: %s' % (l[0], n, s) for s in ('', ':s', ':t') if v[n + s] != v[l[0] + s]] + ['%s:%s has %s, the file %s' % (n, s, v[n + ':' + s][1:4], v[n][1:4]) for s in ST if v[n + ':' + s] and (v[n + ':' + s][1] != '%o' % (int(v[n][1], 8) & 0o777) or v[n + ':' + s][2:4] != v[n][2:4])]
+				w += ['%s and %s: %s' % (l[0], n, s) for s in ('', ':s', ':t') if v[n + s] != v[l[0] + s]] + ['%s:%s has %s, the file %s' % (n, s, v[n + ':' + s][1:4], v[n][1:4]) for s in ST if isinstance(v[n + ':' + s], tuple) and (v[n + ':' + s][1] != '%o' % (int(v[n][1], 8) & 0o777) or v[n + ':' + s][2:4] != v[n][2:4])]
 		remount('force'); x = view_disk(); um(); y = differ(v, x); bad += bool(w); bad2 += bool(y); (w or y) and note('    seed %d: %s; new mount: %s; %s' % (seed, w[:4], y, d.st())); dmesg('locking|deadlock|KASAN|BUG|NULL|refcount|WARNING', 8)
 	chk('the names of a file agree', not bad, '%d of 8 rounds are wrong' % bad); chk('a new mount shows the same', not bad2, '%d of 8 rounds differ' % bad2)
+
+def s_undo():
+	"""From some allocation on, all of them fail: the target of a rename is gone and cannot be put back."""
+	fresh('64M'); g3(); put(M + '/x', b'the x'); put(M + '/aux', b'the aux'); put(M + '/aux:s', b's of aux'); g3um(); keep(); failinit(); F = '/sys/kernel/debug/failslab/'; res = {}; worst = []
+	for k, v in (('probability', '100'), ('interval', '1'), ('task-filter', 'Y'), ('times', '-1')):
+		open(F + k, 'w').write(v)
+	mk = os.open('/proc/self/make-it-fail', os.O_RDWR); sp = os.open(F + 'space', os.O_WRONLY); a, b = (M + '/x').encode(), (M + '/aux').encode(); look = lambda: (rd(M + '/x'), rd(M + '/aux'), rd(M + '/aux:s'))
+	old, new = ('the x', 'the aux', 's of aux'), (NONE, 'the x', NONE)
+	for space in range(0, 60000, 64):
+		again(); err(lambda: os.stat(M + '/aux')); err(lambda: os.stat(M + '/x')); os.write(sp, b'%d' % space); os.pwrite(mk, b'1', 0); r = libc.rename(a, b); e = os.strerror(ctypes.get_errno()) if r else 'ok'; os.pwrite(mk, b'0', 0); v = look(); n = err(lambda: os.stat(M + '/aux').st_nlink); os.sync(); um(); mnt('force'); w = look(); um(); st = d.st(); t = lambda q: 'old' if q == old else 'new' if q == new else repr(q)
+		k = '%s: %s, links of aux %s; new mount %s; %s' % (e, t(v), n, t(w), st); res.setdefault(k, []).append(space); dmesg('KASAN|BUG:|NULL', 4)
+		if v == new:
+			break
+	for k, l in res.items():
+		note('  space %d to %d, %d times: %s' % (l[0], l[-1], len(l), k))
+	bad = [k for k in res if not ('new mount old' in k or 'new mount new' in k or 'volume dirty' in k)]
+	chk('a rename that fails is undone, or the volume is dirty', not bad, bad); os.close(mk); os.close(sp); open(F + 'probability', 'w').write('0')
+
+def s_ovlc():
+	"""Overlayfs above ntfs3: what it returns for a stream after a change in the lower layer, and ntfs3 as the upper layer."""
+	O, X = W + '/o', W + '/x'; ov = lambda lo, up: (sh('mkdir -p %s %s/u %s/w' % (O, up, up)), sh('mount -t overlay -o lowerdir=%s,upperdir=%s/u,workdir=%s/w ovl %s' % (lo, up, up, O), True))[1]
+	fresh('64M'); g3(); [(put(M + '/' + n, n.encode()), put(M + '/%s:s' % n, b's of ' + n.encode())) for n in 'abf']; g3um(); mnt(); r = ov(M, X); note('  ntfs3 below: rc %d %s' % (r.returncode, r.stderr.strip()[-80:])); see = lambda: [(p, rd(O + '/' + p)) for p in ('b', 'b:s', 'f:s')]
+	note('  before: %s' % see()); os.rename(M + '/a', M + '/b'); os.unlink(M + '/f:s'); note('  after mv a b; rm f:s below: overlay %s; ntfs3 %s' % (see(), [rd(M + '/' + p) for p in ('b', 'b:s', 'f:s')])); drop('2'); note('  caches dropped: %s' % see()); sh('umount ' + O, True); um()
+	fresh('64M'); mnt(); L = W + '/l'; sh('rm -rf %s %s; mkdir -p %s' % (X, L, L)); put(L + '/f:s', b'a file with a colon'); put(L + '/g', b'g'); r = ov(L, M); note('  ntfs3 above: rc %d %s' % (r.returncode, r.stderr.strip()[-80:]))
+	if not r.returncode:
+		x = err(lambda: open(O + '/f:s', 'ab').write(b'+') and None), err(lambda: open(O + '/g', 'ab').write(b'+') and None); n = sorted(os.listdir(M + '/u')); chk('copy up of a file "f:s" to ntfs3 makes no file "f"', 'f' not in n, 'f:s %s, g %s; the upper directory %s; read %s' % (*x, n, (rd(O + '/f:s'), rd(O + '/g'))))
+	sh('umount ' + O, True); um(); dmesg(BADMSG, 6)
+
+def s_mlock():
+	"""A mount on f:s that another user namespace may not remove, and a rename of f there."""
+	fresh('64M'); g3(); put(M + '/f', b'f'); put(M + '/f:s', b's'); put(M + '/g', b'g'); g3um(); mnt(); os.chmod(M, 0o777); [os.chown(M + '/' + n, 1000, 1000) for n in 'fg']; open(W + '/over', 'w').write('over'); os.chmod(W, 0o755)
+	c = 'setpriv --reuid 1000 --regid 1000 --clear-groups unshare -Urm sh -c \'umount %s 2>&1 | head -1; mv %s %s 2>&1; grep -c " %s" /proc/self/mounts; cat %s 2>&1\''
+	for on, a, b, q in (('f:s', 'f', 'h', 'h:s'), ('g', 'g', 'i', 'i')):
+		p = M + '/' + on; sh('mount --bind %s/over %s' % (W, p)); r = sh(c % (p, M + '/' + a, M + '/' + b, p, M + '/' + q), True); n = sh('grep -c " %s" /proc/self/mounts' % p, True).stdout.strip(); note('  a mount on %s; in the namespace: umount, mv %s %s, mounts there, %s: %s; mounts outside after it: %s; names %s' % (on, a, b, q, r.stdout.strip().split('\n') + [r.stderr.strip()[-100:]], n, names_in())); sh('umount ' + p, True)
+	um(); dmesg(BADMSG, 6)
+
+def s_dirty():
+	"""Remove a stream with dirty pages, then write another file: nothing of it is damaged."""
+	bad = 0
+	for i in range(24):
+		fresh('64M'); g3(); put(M + '/f', b'f'); put(M + '/f:s', b'o' * 70000); g3um(); mnt(); h = os.open(M + '/f:s', os.O_RDWR); os.pwrite(h, b's' * (4 << 20), 0); i & 1 or os.close(h); os.unlink(M + ('/f:s' if i & 2 else '/f')); big = bytes([65 + i]) * (16 << 20); put(M + '/big', big); i & 4 and os.sync(); i & 1 and (os.pwrite(h, b'z' * 9000, 5000), os.close(h)); os.sync(); drop(); a = open(M + '/big', 'rb').read() == big; um(); st = d.st(); mnt('force'); b = open(M + '/big', 'rb').read() == big; um(); w = 'owned twice 0' not in st or not a or not b; bad += w; (w or i < 4) and note('    round %d: the big file %s, new mount %s; %s' % (i, a, b, st))
+	chk('a big file after rm f:s with dirty pages', not bad, '%d of 24 rounds are wrong' % bad); dmesg(BADMSG, 4)
+
+def s_manys():
+	"""The time of a chmod and of a new ACL with many streams in the cache."""
+	fresh('256M'); mnt(); f = M + '/f'; put(f, b'f'); n = 0; e = 'ok'
+	while n < 100000 and e == 'ok':
+		e = err(lambda: put('%s:%d' % (f, n), b's')); n += e == 'ok'
+		if n in (1, 1000) or n % 5000 == 0 or e != 'ok':
+			t = []
+			for act in (lambda i: os.chmod(f, 0o600 + i % 2 * 4), lambda i: os.setxattr(f, ACL, acl((1, 6, U32), (2, 4 + i % 2 * 2, 1000), (4, 4, U32), (16, 6, U32), (32, 0, U32)))):
+				l = []
+				for i in range(9):
+					t0 = time.perf_counter(); act(i); l.append(time.perf_counter() - t0)
+				t.append(sorted(l)[4] * 1e6)
+			os.removexattr(f, ACL); note('  %d streams (%s): chmod %d us, ACL %d us; the last stream %s, the file %s' % (n, e, *t, pst('%s:%d' % (f, n - 1)), pst(f)))
+	um(); dmesg(BADMSG, 4)
 
 if __name__ == '__main__':
 	cur = sys.argv[3]

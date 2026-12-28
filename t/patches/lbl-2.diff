@@ -1,8 +1,8 @@
 diff --git a/fs/ntfs3/namei.c b/fs/ntfs3/namei.c
-index 41a19b0e537..b8d4c7381a2 100644
+index 41a19b0..fd12c60 100644
 --- a/fs/ntfs3/namei.c
 +++ b/fs/ntfs3/namei.c
-@@ -404,6 +404,34 @@ struct dentry *ntfs3_get_parent(struct dentry *child)
+@@ -404,6 +404,33 @@ struct dentry *ntfs3_get_parent(struct dentry *child)
  	return ERR_PTR(-ENOENT);
  }
  
@@ -11,8 +11,10 @@ index 41a19b0e537..b8d4c7381a2 100644
 + * lookup.  A dentry name is the whole string, as the ASCII loops below treat
 + * it, so put the ':' back and count the stream name in.  Otherwise two names
 + * that differ only in non-ASCII letters of the stream name hash and compare
-+ * equal.  The stream name is left in host order whatever @endian was asked
-+ * for, so a little-endian name gets its byte order back here.
++ * equal.  The cut is made only where a ':' in host order was found, so writing
++ * one back gives the name as converted.  The stream name is left in host
++ * order whatever @endian was asked for, so a little-endian name gets its byte
++ * order back here.
 + */
 +static void ntfs_join_ads(struct cpu_str *uni, enum utf16_endian endian)
 +{
@@ -22,22 +24,19 @@ index 41a19b0e537..b8d4c7381a2 100644
 +	if (!n)
 +		return;
 +
++	*p = ':';
 +	uni->len += n + 1;
 +	uni->ads_len = 0;
-+	if (endian != UTF16_LITTLE_ENDIAN) {
-+		*p = ':';
-+		return;
++	if (endian == UTF16_LITTLE_ENDIAN) {
++		while (n--)
++			__cpu_to_le16s(++p);
 +	}
-+
-+	*p = (__force u16)cpu_to_le16(':');
-+	while (n--)
-+		__cpu_to_le16s(++p);
 +}
 +
  /*
   * dentry_operations::d_hash
   */
-@@ -452,6 +480,7 @@ static int ntfs_d_hash(const struct dentry *dentry, struct qstr *name)
+@@ -452,6 +479,7 @@ static int ntfs_d_hash(const struct dentry *dentry, struct qstr *name)
  		goto out;
  	}
  
@@ -45,7 +44,7 @@ index 41a19b0e537..b8d4c7381a2 100644
  	hash = ntfs_names_hash(uni->name, uni->len, sbi->upcase,
  			       init_name_hash(dentry));
  	name->hash = end_name_hash(hash);
-@@ -524,6 +553,8 @@ static int ntfs_d_compare(const struct dentry *dentry, unsigned int len1,
+@@ -524,6 +552,8 @@ static int ntfs_d_compare(const struct dentry *dentry, unsigned int len1,
  		goto out;
  	}
  

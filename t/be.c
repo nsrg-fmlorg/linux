@@ -4,6 +4,7 @@
 #include <errno.h>
 #include <fcntl.h>
 #include <stdio.h>
+#include <sys/ioctl.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/mount.h>
@@ -128,8 +129,47 @@ static void steps(void)
 	chk("U+3A00 is no colon", is("/m/\u3a00x", "u3a00 first") && is("/m/a\u3a00b", "u3a00 inside"));
 }
 
+#define GETLABEL _IOR(0x94, 49, char[256])	/* FS_IOC_GETFSLABEL */
+#define SETLABEL _IOW(0x94, 50, char[256])
+
+static void nocase(void)
+{
+	char b[100] = "", l[256] = "a:b", r[100];
+	struct stat x, y;
+	int fd, n;
+
+	put("/m/n", "file n");
+	put("/m/n:\u00e9", "e acute");
+	put("/m/n:\u00e8", "e grave");
+	chk("two streams whose names differ beyond ASCII", is("/m/n:\u00e9", "e acute") && is("/m/n:\u00e8", "e grave"));
+	chk("... have two inodes", !stat("/m/n:\u00e9", &x) && !stat("/m/n:\u00e8", &y) && is("/m/n:\u00e9", "e acute") && is("/m/n:\u00e8", "e grave"));
+	put("/m/\u00c9", "a file");
+	chk("the case of a file name", is("/m/\u00e9", "a file"));
+	put("/m/x", "file x");
+	unlink("/m/y"); unlink("/m/z");
+	errno = 0;
+	chk("rename x z:s with nocase", rename("/m/x", "/m/z:s") < 0 && errno == EINVAL && is("/m/x", "file x") && is("/m/z", NULL));
+	chk("symlink", !symlink("C:/dir/f", "/m/sl"));
+	fd = open("/m", O_RDONLY);
+	chk("set the label a:b", !ioctl(fd, SETLABEL, l));
+	ioctl(fd, GETLABEL, l);
+	close(fd);
+	umount("/m");
+	printf("## mount again: %s\n", mount("/dev/vda", "/m", "ntfs3", 0, "ads,nocase,iocharset=utf8") ? strerror(errno) : "ok");
+	n = readlink("/m/sl", b, 99);
+	printf("## the link is \"%.*s\", the label was \"%s\"", n < 0 ? 0 : n, b, l);
+	fd = open("/m", O_RDONLY);
+	l[0] = 0;
+	ioctl(fd, GETLABEL, l);
+	close(fd);
+	snprintf(r, sizeof(r), "%.*s", n < 0 ? 0 : n, b);
+	printf(" and is \"%s\"\n", l);
+	chk("the symlink after a new mount", strstr(r, "dir/f") != NULL);
+	chk("the label after a new mount", !strcmp(l, "a:b"));
+}
+
 /* Streams of one file and names that differ in case only, where d_hash and d_compare fold the case. */
-static void nocase(const char *opt)
+static void nocase2(const char *opt)
 {
 	int i;
 
@@ -141,11 +181,15 @@ static void nocase(const char *opt)
 	put("/m/n/\u00e9", "base 2");
 	put("/m/n/\u00e9:s", "data s");
 	put("/m/n/\u00e9:t", "data t");
+	put("/m/n/x\u3a00y", "3a00 y");
+	put("/m/n/x\u3a00z", "3a00 z");
 	for (i = 0; i < 2; i++) {
 		chk("car:p and car:q are two streams", is("/m/n/car:p", "data p") && is("/m/n/car:q", "data q"));
 		chk("in the other order", is("/m/n/car:q", "data q") && is("/m/n/car:p", "data p"));
 		chk("CAR:p and CAR:q", is("/m/n/CAR:p", "data p") && is("/m/n/CAR:q", "data q"));
 		chk("streams of a name in the other case", is("/m/n/\u00c9:s", "data s") && is("/m/n/\u00c9:t", "data t"));
+		chk("two names with U+3A00", is("/m/n/x\u3a00y", "3a00 y") && is("/m/n/x\u3a00z", "3a00 z"));
+		chk("... in the other case", is("/m/n/X\u3a00y", "3a00 y") && is("/m/n/X\u3a00z", "3a00 z"));
 		chk("no stream of that name", is("/m/n/car:r", NULL) && is("/m/n/CAR:r", NULL));
 		printf("## umount: %s\n", say(umount("/m")));
 		printf("## mount -o %s: %s\n", opt, say(mount("/dev/vda", "/m", "ntfs3", 0, opt)));
@@ -184,9 +228,12 @@ int main(void)
 	printf("## mount: %s\n", say(mount("/dev/vda", "/m", "ntfs3", 0, "ads,permissions,iocharset=utf8")));
 	look();
 	chk("after a new mount", is("/m/a\u3a00b", "u3a00 inside") && is("/m/\u3a00x", "u3a00 first") && is("/m/h", NULL) && is("/m/k", NULL) && is("/m/g", "file g") && is("/m/q", "file p"));
+	umount("/m");
+	printf("## mount nocase: %s\n", mount("/dev/vda", "/m", "ntfs3", 0, "ads,nocase,iocharset=utf8") ? strerror(errno) : "ok");
+	nocase();
 	printf("## umount: %s\n", say(umount("/m")));
-	nocase("ads,nocase,iocharset=utf8");
-	nocase("nocase,iocharset=utf8");
+	nocase2("ads,nocase,iocharset=utf8");
+	nocase2("nocase,iocharset=utf8");
 	printf("## end\n");
 	reboot(RB_POWER_OFF);
 	return 0;
