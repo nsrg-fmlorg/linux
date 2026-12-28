@@ -32,6 +32,22 @@ def segs(name):
 WHAT = ('all of the first', 'the first and 10 more', 'all but one of the first', '10 around the border', 'the first two', 'the first two and 10 more', 'all but 5 of the first and the second',
 	'all but 5 of the first, the second and 5', 'the second', 'all but the last cluster', 'insert at 0', 'insert at the border')
 
+FRAG = ads.W + '/frag.raw'
+def fragfree():
+	"""A volume whose free space is single clusters, so that whatever is written next has a run for each cluster."""
+	if not os.path.exists(FRAG):
+		fresh('128M'); g3()
+		for i in range(6000):
+			put(M + '/z%04d' % i, b'z' * C)
+		with open(M + '/fill', 'wb', 0) as f:
+			for n in (1 << 20, C):
+				while err(lambda: f.write(bytes(n))) == n:
+					pass
+		for i in range(0, 6000, 2):
+			os.unlink(M + '/z%04d' % i)
+		g3um(); sh('cp --sparse=always %s %s' % (IMG, FRAG))
+	sh('cp --sparse=always %s %s' % (FRAG, IMG))
+
 def sparse_stream():
 	"""f with a sparse f:s: ntfs-3g marks a stream sparse when it gets a hole.  ntfs3 empties it and keeps the flag."""
 	g3(); put(M + '/f', b''); fd = os.open(M + '/f:s', os.O_WRONLY | os.O_CREAT); os.pwrite(fd, b'x', 8 << 20); os.close(fd); g3um()
@@ -54,9 +70,11 @@ def sflags(name):
 def collapse(kind, opt, nm):
 	"""Collapse and insert ranges at the borders of the segments of a file, then grow and shrink it."""
 	for what in WHAT:
-		fresh('128M'); want = b''; by3g = nm != 'f' and not LIST		# ntfs3 without the patches for lists cannot write such a stream
+		want = b''; by3g = nm != 'f' and not LIST		# ntfs3 without the patches for lists cannot write such a stream
 		if 'sparse stream' == kind:
-			sparse_stream()
+			fragfree(); sparse_stream()
+		else:
+			fresh('128M')
 		g3() if by3g else mnt(opt); p = M + '/' + nm; err(lambda: open(M + '/f', 'x').close())
 		with open(p, 'wb', 0) as f, open(M + '/g', 'wb', 0) as g:
 			for i in range(900)[::-1] if kind == 'sparse stream' else range(900):		# from the end: each cluster is a run of its own
@@ -95,7 +113,7 @@ def s_collss(): collapse('sparse stream', 'ads,sparse', 'f:s')
 def shole(kind, nm):
 	"""Punch holes into a stream or file with many segments and write into them, each time followed by a new mount."""
 	for off, l in ((-40, 20), (-20, 40), (20, 20), (-3, 1), (0, 1), (100, 10)):
-		fresh('128M'); kind == 'stream' and sparse_stream(); mnt('ads,sparse'); p = M + '/' + nm; want = bytearray(); err(lambda: open(M + '/f', 'x').close())
+		(fragfree(), sparse_stream()) if kind == 'stream' else fresh('128M'); mnt('ads,sparse'); p = M + '/' + nm; want = bytearray(); err(lambda: open(M + '/f', 'x').close())
 		with open(p, 'wb', 0) as f, open(M + '/g', 'wb', 0) as g:
 			for i in range(900)[::-1] if kind == 'stream' else range(900):
 				b = A[(i * C + 7) % (1 << 19):][:C]
