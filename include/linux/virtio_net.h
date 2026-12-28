@@ -2,13 +2,16 @@
 #ifndef _LINUX_VIRTIO_NET_H
 #define _LINUX_VIRTIO_NET_H
 
+#include <linux/if_pppox.h>
 #include <linux/if_vlan.h>
 #include <linux/ip.h>
 #include <linux/ipv6.h>
 #include <linux/jump_label.h>
 #include <linux/netdevice.h>
+#include <linux/ppp_defs.h>
 #include <linux/seg6.h>
 #include <linux/udp.h>
+#include <linux/unaligned.h>
 #include <net/ip.h>
 #include <net/ip6_checksum.h>
 #include <net/ipv6.h>
@@ -147,6 +150,30 @@ virtio_net_nsh_l3_start(struct sk_buff *skb, int *nhoff, __be16 *proto)
 		*proto = tun_p_to_eth_p(nsh->np);
 		*nhoff += len;
 	}
+	return true;
+}
+
+/* Skip a PPPoE session header (RFC 2516 4) as pppoe_gso_segment() does,
+ * to the IP header behind it.  Other PPP protocols are not followed.
+ */
+static inline bool
+virtio_net_pppoe_l3_start(struct sk_buff *skb, int *nhoff, __be16 *proto)
+{
+	if (!pskb_may_pull(skb, *nhoff + PPPOE_SES_HLEN))
+		return false;
+
+	switch (get_unaligned_be16(skb->data + *nhoff +
+				   sizeof(struct pppoe_hdr))) {
+	case PPP_IP:
+		*proto = htons(ETH_P_IP);
+		break;
+	case PPP_IPV6:
+		*proto = htons(ETH_P_IPV6);
+		break;
+	default:
+		return false;
+	}
+	*nhoff += PPPOE_SES_HLEN;
 	return true;
 }
 
@@ -335,6 +362,9 @@ virtio_net_csum_partial_ok(struct sk_buff *skb, bool has_eth,
 	 */
 	if (proto == htons(ETH_P_NSH) &&
 	    !virtio_net_nsh_l3_start(skb, &nhoff, &proto))
+		return false;
+	if (proto == htons(ETH_P_PPP_SES) &&
+	    !virtio_net_pppoe_l3_start(skb, &nhoff, &proto))
 		return false;
 
 	return virtio_net_csum_partial_ok_at_offset(skb, hdr_gso_type, nhoff,
