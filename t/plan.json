@@ -6,22 +6,15 @@
  "x": [
   {
    "c": "nc",
-   "k": "nplainm",
-   "t": "k7",
-   "s": "ncase4"
-  },
-  {
-   "c": "nc",
-   "k": "nncfm",
-   "t": "k7",
-   "s": "ncase4"
-  },
-  {
-   "c": "nc",
    "k": "nnc2m",
    "t": "k7",
-   "s": "ncase4"
+   "s": "nameu dlink ncolon"
   }
  ],
- "b": []
+ "b": [
+  {
+   "a": "s390",
+   "n": "nc"
+  }
+ ]
 }
