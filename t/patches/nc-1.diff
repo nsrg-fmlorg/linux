@@ -1,0 +1,53 @@
+From 0dde845a368d0baa9f652db3922f2a788386e8a8 Mon Sep 17 00:00:00 2001
+From: Showta Ishizaki <zakinko@snowrabbit.org>
+Date: Mon, 28 Dec 2026 23:00:00 +0900
+Subject: [PATCH] fs/ntfs3: find a name in the other case with "nocase" after a
+ mount
+
+With "nocase", a file is found by its name in another case only while a
+dentry with the exact name is in the cache:
+
+  # mount -o nocase /dev/vdb /mnt
+  # echo data > /mnt/file
+  # cat /mnt/FILE
+  data
+  # umount /mnt; mount -o nocase /dev/vdb /mnt
+  # cat /mnt/FILE
+  cat: /mnt/FILE: No such file or directory
+
+The index is searched without regard to case and gives the entry, but
+ntfs_read_mft() then compares the name that was looked up with the names
+in the MFT record byte for byte, finds none, and fails with ENOENT.
+
+Compare with the upcase table there too when "nocase" is set.
+
+Fixes: a3a956c78efa ("fs/ntfs3: Add option "nocase"")
+Cc: stable@vger.kernel.org
+Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
+---
+ fs/ntfs3/inode.c | 5 ++++-
+ 1 file changed, 4 insertions(+), 1 deletion(-)
+
+diff --git a/fs/ntfs3/inode.c b/fs/ntfs3/inode.c
+index 3bb3271..2ffb2dc 100644
+--- a/fs/ntfs3/inode.c
++++ b/fs/ntfs3/inode.c
+@@ -223,9 +223,12 @@ static int ntfs_read_mft(struct inode *inode, const struct cpu_str *name,
+ 			goto next_attr;
+ 
+ 		links += 1;
++		/* With "nocase" the index gives the entry for any case. */
+ 		if (name && name->len == fname->name_len &&
+ 		    !ntfs_cmp_names_cpu(name, (struct le_str *)&fname->name_len,
+-					NULL, false))
++					sbi->options->nocase ? sbi->upcase :
++							       NULL,
++					false))
+ 			is_match = true;
+ 
+ 		goto next_attr;
+
+base-commit: 1d02cfd3728388f8a2faf25e251e4bb7ac664898
+-- 
+2.54.0 (Apple Git-157)
+

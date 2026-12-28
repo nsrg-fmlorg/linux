@@ -442,6 +442,43 @@ def s_coll16k():
 	global C, CL
 	C, CL = 16384, '-c 16384'; collapse('normal, clusters of 16384 bytes', '', 'f'); C, CL = 4096, ''
 
+def s_ncase():
+	"""Names in the other case with nocase, before and after a new mount. Without nocase they are not found."""
+	for opt in ('nocase', 'nocase,iocharset=utf8', 'iocharset=utf8'):
+		fresh('64M'); m = 'mount -t ntfs3 -o loop,%s %s %s' % (opt, IMG, M); run(m); os.mkdir(M + '/Dir')
+		for n in ('file', 'Mixed', '\u00e9t\u00e9', 'Dir/inner'):
+			put(M + '/' + n, n.encode())
+		os.link(M + '/file', M + '/Second')
+		names = ('file', 'FILE', 'File', 'mixed', 'MIXED', '\u00c9T\u00c9', 'DIR/inner', 'dir/INNER', 'SECOND')
+		look = lambda: ['%s: %s' % (n, err(lambda: open(M + '/' + n, 'rb').read().decode())) for n in names]
+		a = look(); run('umount ' + M); run(m); b = look(); c = err(lambda: os.close(os.open(M + '/FILE', os.O_CREAT | os.O_EXCL | os.O_WRONLY))); l = sorted(os.listdir(M)); run('umount ' + M)
+		bad = a != b or ('nocase' in opt and any('No such' in x for x in b))
+		note('  %s-o %s: %s; after a new mount %s; creating FILE with O_EXCL: %s; names %s' % ('BAD ' if bad else '', opt, a, 'the same' if a == b else b, c, l)); dmesg(BADMSG, 4)
+
+def s_punchal():
+	"""Holes that do not fill a frame, at the start of a frame and elsewhere: zero now and after a new mount?"""
+	for kind in ('made by ntfs3 with sparse', 'made sparse by ntfs-3g'):
+		u = C if 'ntfs3' in kind else 16 * C; size = 4 * u; data = (A[:u - 1] + b'\n') * 4; res = []
+		for off, ln in ((u, 100), (u, u - 1), (2 * u, 1), (u + 4, 100), (0, 100), (u - 100, 200), (u, u + 100), (u - 100, u + 200), (u, C) if u > C else (u, 2048), (u + C, C) if u > C else (u + 2048, 100)):
+			fresh('64M')
+			if 'ntfs3' in kind:
+				mnt('sparse'); put(M + '/f', data)
+			else:
+				g3(); put(M + '/f', data); fd = os.open(M + '/f', os.O_WRONLY); os.pwrite(fd, b'x', 8 << 20); os.close(fd); g3um(); mnt(); os.truncate(M + '/f', size)
+			os.sync(); um(); fl = sflags('f') if not res else fl; mnt('sparse'); fd = os.open(M + '/f', os.O_RDWR); r = err(lambda: d.falloc(fd, d.KEEP | d.PUNCH, off, ln)); os.close(fd)
+			want = data[:off] + bytes(ln) + data[off + ln:] if r == 'ok' else data
+			def state():
+				g = err(lambda: open(M + '/f', 'rb').read())
+				return g if not isinstance(g, bytes) else 'right' if g == want else 'the old data' if g == data else 'WRONG'
+			a = state(); os.sync(); um(); mnt('sparse'); b = state(); um(); bad = (a, b) != ('right', 'right')
+			res.append('%s%d bytes at %d: %s, read %s, after a new mount %s' % ('BAD ' if bad else '', ln, off, r, a, b))
+		note('  %s (flags %s), frame %d bytes:' % (kind, fl, u))
+		for x in res:
+			note('    ' + x)
+		dmesg(BADMSG, 6)
+	# as in the message of the patch
+	fresh('64M'); mnt('sparse'); r = sh("cd %s && yes | head -c 16384 > f && fallocate -p -o 4096 -l 100 f; echo fallocate $?; yes | head -c 16384 | cmp f - && echo same; od -c -j 4090 -N 16 f | head -2" % M, True); note('  yes | head -c 16384 > f; fallocate -p -o 4096 -l 100 f; cmp: %s %s' % (r.stdout.strip(), r.stderr.strip())); um()
+
 if __name__ == '__main__':
 	cur = sys.argv[3]
 	for k, v in list(vars(k5).items()) + list(vars(k5.k4).items()) + list(vars(rework).items()) + list(vars(d).items()) + list(globals().items()):

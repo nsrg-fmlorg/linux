@@ -1,0 +1,53 @@
+From 071d57041f0d6fd03b826296faa174294981e43c Mon Sep 17 00:00:00 2001
+From: Showta Ishizaki <zakinko@snowrabbit.org>
+Date: Mon, 28 Dec 2026 23:00:00 +0900
+Subject: [PATCH] fs/ntfs3: zero a hole that starts at a frame and ends inside
+ it
+
+FALLOC_FL_PUNCH_HOLE zeroes the parts of the range that do not fill a
+frame, before and behind the frames that it frees.  The part behind is
+skipped unless the range starts before the last frame border in it, so
+that a range inside one frame is not zeroed twice.  A range that starts
+exactly at a frame border and ends inside the same frame is then not
+zeroed at all: fallocate() returns 0 and the old data stays.
+
+In a sparse file that ntfs3 has made, a frame is a cluster:
+
+  # mount -o sparse /dev/vdb /mnt
+  # yes | head -c 16384 > /mnt/f
+  # fallocate -p -o 4096 -l 100 /mnt/f
+  # yes | head -c 16384 | cmp /mnt/f - && echo same
+  same
+
+In a sparse file from Windows or ntfs-3g, a frame is 16 clusters, and a
+hole of one cluster at the start of a frame is lost the same way.
+
+Take the part behind also when the range starts at the border.
+
+Fixes: 4342306f0f0d ("fs/ntfs3: Add file operations and implementation")
+Cc: stable@vger.kernel.org
+Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
+---
+ fs/ntfs3/file.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/fs/ntfs3/file.c b/fs/ntfs3/file.c
+index 2e37acc..612dfa4 100644
+--- a/fs/ntfs3/file.c
++++ b/fs/ntfs3/file.c
+@@ -579,8 +579,8 @@ static long ntfs_fallocate(struct file *file, int mode, loff_t vbo, loff_t len)
+ 				goto out;
+ 		}
+ 
+-		/* Zero tail of punch. */
+-		if (vbo < end_a && end_a < end) {
++		/* Zero tail of punch. The head has it if both are in one frame. */
++		if (vbo <= end_a && end_a < end) {
+ 			err = iomap_zero_range(inode, end_a, end - end_a, NULL,
+ 					       &ntfs_iomap_ops,
+ 					       &ntfs_iomap_folio_ops, NULL);
+
+base-commit: 1d02cfd3728388f8a2faf25e251e4bb7ac664898
+-- 
+2.54.0 (Apple Git-157)
+

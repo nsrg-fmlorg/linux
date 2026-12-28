@@ -4,6 +4,7 @@
 K=none; . t/get.sh
 case $N in v2*) for p in $P/v2-*.diff; do ap $p; done;; esac
 case $N in *lbl) for p in $P/lbl-*.diff; do ap $p; done;; two) ap $P/s02-1.diff; ap $P/vcn-1.diff;; hdr) ap $P/hdr-1.diff;;
+  nc) ap $P/nc-1.diff;;
   gall) for p in shao-1 frm-1 coll-1 coll-2 coll-3 coll-4 coll-5 str-1 str-2 str-3; do ap $P/$p.diff; done;; esac
 TO=900; B=be; case $N in g*) B=be2; TO=3000;; esac
 if [ $A = s390 ]; then X=s390x-linux-gnu-; D=defconfig; I=bzImage; else X=mips-linux-gnu-; D=malta_defconfig; I=vmlinux; fi
