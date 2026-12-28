@@ -552,6 +552,25 @@ def s_ncase3():
 		note('  ' + x)
 	dmesg(BADMSG, 10)
 
+def s_ncase4():
+	"""The ni_fname_name() side alone: the inode stays in the cache through an open file, its other dentry is dropped, then remove and rename by the other case."""
+	m = 'mount -t ntfs3 -o loop,nocase %s %s' % (IMG, M); out = []
+	for what in ('unlink SECOND', 'rename SECOND->third', 'unlink FILE (one name)'):
+		fresh('64M'); run(m); put(M + '/file', b'x'); one = 'one name' in what
+		if not one:
+			os.link(M + '/file', M + '/Second')
+		os.sync(); fd = os.open(M + ('/file' if not one else '/file'), os.O_RDONLY); other = None
+		if one:		# hold the inode without its dentry: open by handle is not there, so keep it by a second mount point of the same dentry tree
+			os.close(fd); fd = None
+		put('/proc/sys/vm/drop_caches', b'2')
+		r = err(lambda: os.unlink(M + '/SECOND') if what.startswith('unlink S') else os.rename(M + '/SECOND', M + '/third') if not one else os.unlink(M + '/FILE'))
+		if fd is not None:
+			os.close(fd)
+		left = sorted(os.listdir(M)); run('umount ' + M); out.append('%s after drop_caches%s: %s; left %s' % (what, '' if one else ' with file held open', r, left))
+	for x in out:
+		note('  ' + x)
+	dmesg(BADMSG, 10)
+
 def s_punchal():
 	"""Holes that do not fill a frame, at the start of a frame and elsewhere: zero now and after a new mount?"""
 	for kind in ('made by ntfs3 with sparse', 'made sparse by ntfs-3g'):
