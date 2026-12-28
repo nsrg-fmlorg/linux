@@ -1,0 +1,55 @@
+diff --git a/fs/ntfs3/index.c b/fs/ntfs3/index.c
+index b79d82bf4..e56128852 100644
+--- a/fs/ntfs3/index.c
++++ b/fs/ntfs3/index.c
+@@ -212,6 +212,19 @@ static inline NTFS_CMP_FUNC get_cmp_func(const struct INDEX_ROOT *root)
+ 	return NULL;
+ }
+ 
++/*
++ * get_order_func - The compare that gives an entry its place in the index.
++ *
++ * The order of the names in a directory does not depend on "nocase", and
++ * two names that differ only in case each have their place in it.
++ */
++static inline NTFS_CMP_FUNC get_order_func(const struct INDEX_ROOT *root)
++{
++	NTFS_CMP_FUNC cmp = get_cmp_func(root);
++
++	return cmp == &cmp_fnames ? &cmp_fnames_exact : cmp;
++}
++
+ struct bmp_buf {
+ 	struct ATTRIB *b;
+ 	struct mft_inode *mi;
+@@ -2143,7 +2156,7 @@ int indx_insert_entry(struct ntfs_index *indx, struct ntfs_inode *ni,
+ 		goto out;
+ 	}
+ 
+-	cmp = get_cmp_func(root);
++	cmp = get_order_func(root);
+ 	if (unlikely(!cmp)) {
+ 		WARN_ON_ONCE(1);
+ 		err = -EINVAL;
+@@ -2158,9 +2171,9 @@ int indx_insert_entry(struct ntfs_index *indx, struct ntfs_inode *ni,
+ 		 * Find the spot the tree where we want to
+ 		 * insert the new entry.
+ 		 */
+-		err = indx_find(indx, ni, root, new_de + 1,
+-				le16_to_cpu(new_de->key_size), ctx, &diff, &e,
+-				fnd);
++		err = indx_find_cmp(indx, ni, root, new_de + 1,
++				    le16_to_cpu(new_de->key_size), ctx, &diff,
++				    &e, fnd, cmp);
+ 		if (err)
+ 			goto out;
+ 
+@@ -2505,7 +2518,7 @@ int indx_delete_entry(struct ntfs_index *indx, struct ntfs_inode *ni,
+ 		goto out;
+ 	}
+ 
+-	cmp = get_cmp_func(root);
++	cmp = get_order_func(root);
+ 	if (unlikely(!cmp)) {
+ 		WARN_ON_ONCE(1);
+ 		err = -EINVAL;

@@ -630,6 +630,42 @@ def s_ncase7():
 			run('umount ' + M); run(plain); r = err(lambda: f(n)); run('umount ' + M)
 			note('  without nocase, files a, A, b, n; %s %s: %s; %s' % (what, n, r, after()))
 
+def s_ncase8():
+	"""With nocase: a rename over one of two files whose names differ only in case, and making the name a where only A is."""
+	import ctypes
+	plain = 'mount -t ntfs3 -o loop %s %s' % (IMG, M); m = 'mount -t ntfs3 -o loop,nocase %s %s' % (IMG, M)
+	rd = lambda n: err(lambda: open(M + '/' + n, 'rb').read().decode())
+	libc = ctypes.CDLL(None, use_errno=True)
+	def noreplace(a, b):
+		if libc.renameat2(-100, a.encode(), -100, b.encode(), 1):		# AT_FDCWD, RENAME_NOREPLACE
+			raise OSError(ctypes.get_errno(), os.strerror(ctypes.get_errno()))
+	def after():
+		dirty = ''
+		try:
+			run(plain)
+		except SystemExit:
+			dirty = 'volume dirty, mounted with force; '; run(plain.replace('loop', 'loop,force'))
+		o = {n: (rd(n) if not os.path.isdir(M + '/' + n) else 'a directory') if not os.path.islink(M + '/' + n) else 'a symlink' for n in sorted(os.listdir(M)) if n != 'System Volume Information'}; run('umount ' + M)
+		r = sh('ntfsfix -n %s' % IMG, True)
+		return '%swithout nocase %s; %s; ntfsfix -n: rc %d' % (dirty, o, d.st(), r.returncode)
+	for names in (('a', 'A', 'n'), ('A', 'a', 'n')):
+		for warm in ((), ('a',), ('A',)):
+			for t in ('a', 'A'):
+				fresh('64M'); run(plain)
+				for x in names:
+					put(M + '/' + x, b'the file ' + x.encode())
+				run('umount ' + M); run(m); w = [rd(x) for x in warm]; r = err(lambda: os.rename(M + '/n', M + '/' + t)); os.sync(); run('umount ' + M)
+				note('  files %s; %s, rename n over %s: %s; %s' % ('/'.join(names), 'after reading %s %s' % (warm[0], w) if warm else 'after a new mount with nocase', t, r, after())); dmesg(BADMSG, 6)
+	acts = (('create a with O_EXCL', lambda: os.close(os.open(M + '/a', os.O_WRONLY | os.O_CREAT | os.O_EXCL))), ('mkdir a', lambda: os.mkdir(M + '/a')),
+		('link n a', lambda: os.link(M + '/n', M + '/a')), ('symlink n a', lambda: os.symlink('n', M + '/a')),
+		('rename n a without replacing', lambda: noreplace(M + '/n', M + '/a')), ('rename n a', lambda: os.rename(M + '/n', M + '/a')),
+		('open a for writing with O_CREAT', lambda: os.close(os.open(M + '/a', os.O_WRONLY | os.O_CREAT))))
+	for opt, mn in (('nocase', m), ('no option', plain)):
+		for what, f in acts:
+			fresh('64M'); run(plain); put(M + '/A', b'the file A'); put(M + '/n', b'the file n'); run('umount ' + M)
+			run(mn); r = err(f); os.sync(); run('umount ' + M)
+			note('  files A and n; after a new mount with %s, %s: %s; %s' % (opt, what, r, after())); dmesg(BADMSG, 6)
+
 def s_ncase2():
 	"""After a new mount with nocase, a cold lookup by the other case, then unlink, rename and an overwriting rename; a hard-linked alias must keep its other name."""
 	m = 'mount -t ntfs3 -o loop,nocase %s %s' % (IMG, M)
