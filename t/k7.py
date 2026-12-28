@@ -494,6 +494,42 @@ def s_ncase():
 		bad = a != b or ('nocase' in opt and any('No such' in x for x in b))
 		note('  %s-o %s: %s; after a new mount %s; creating FILE with O_EXCL: %s; names %s' % ('BAD ' if bad else '', opt, a, 'the same' if a == b else b, c, l)); dmesg(BADMSG, 4)
 
+def s_ncase2():
+	"""After a new mount with nocase, a cold lookup by the other case, then unlink, rename and an overwriting rename; a hard-linked alias must keep its other name."""
+	m = 'mount -t ntfs3 -o loop,nocase %s %s' % (IMG, M)
+	ok = lambda v: 'ok' if isinstance(v, (bytes, bytearray)) else v
+	out = []
+	# unlink by the other case and by the on-disk name, after a cold lookup
+	fresh('64M'); run(m); put(M + '/file', b'x'); run('umount ' + M)
+	run(m)						# cold: the inode is not cached
+	look = err(lambda: open(M + '/FILE', 'rb').read())	# a cold lookup by the other case
+	rm_other = err(lambda: os.unlink(M + '/FILE'))		# unlink by the same (other) case
+	rm_disk = err(lambda: os.unlink(M + '/file'))		# unlink by the on-disk name
+	left = sorted(os.listdir(M)); run('umount ' + M)
+	out.append('cold open FILE %s; unlink FILE %s; then unlink file %s; left %s' % (ok(look), rm_other, rm_disk, left))
+	# rename by the other case
+	fresh('64M'); run(m); put(M + '/file', b'x'); run('umount ' + M); run(m)
+	look = err(lambda: open(M + '/FILE', 'rb').read())
+	mv = err(lambda: os.rename(M + '/FILE', M + '/other'))
+	left = sorted(os.listdir(M)); run('umount ' + M)
+	out.append('cold open FILE %s; rename FILE->other %s; left %s' % (ok(look), mv, left))
+	# an overwriting rename by the other case (both names are on disk)
+	fresh('64M'); run(m); put(M + '/file', b'x'); put(M + '/dest', b'z'); run('umount ' + M); run(m)
+	look = err(lambda: open(M + '/FILE', 'rb').read())
+	mv = err(lambda: os.rename(M + '/FILE', M + '/DEST'))
+	left = sorted(os.listdir(M)); run('umount ' + M)
+	out.append('cold open FILE %s; rename FILE->DEST (over dest) %s; left %s' % (ok(look), mv, left))
+	# a hard-linked alias: remove one name by the other case; the other name must stay
+	fresh('64M'); run(m); put(M + '/file', b'x'); os.link(M + '/file', M + '/Second'); run('umount ' + M); run(m)
+	look = err(lambda: open(M + '/SECOND', 'rb').read())	# cold lookup of the alias by the other case
+	rm = err(lambda: os.unlink(M + '/SECOND'))		# remove that alias
+	rest = err(lambda: open(M + '/file', 'rb').read())	# the first name must still open
+	left = sorted(os.listdir(M)); run('umount ' + M)
+	out.append('cold open SECOND %s; unlink SECOND %s; open file after %s; left %s' % (ok(look), rm, ok(rest), left))
+	for x in out:
+		note('  ' + x)
+	dmesg(BADMSG, 10)
+
 def s_punchal():
 	"""Holes that do not fill a frame, at the start of a frame and elsewhere: zero now and after a new mount?"""
 	for kind in ('made by ntfs3 with sparse', 'made sparse by ntfs-3g'):

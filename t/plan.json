@@ -1,85 +1,9 @@
 {
- "c": [
-  "n",
-  "p"
- ],
+ "c": ["u"],
  "w": false,
  "x": [
-  {
-   "c": "n",
-   "k": "nsnm",
-   "t": "ka",
-   "s": "colldirty"
-  },
-  {
-   "c": "n",
-   "k": "nsnm",
-   "t": "k7",
-   "s": "coll collsp shole"
-  },
-  {
-   "c": "n",
-   "k": "nsnm",
-   "t": "k7",
-   "s": "collrace"
-  },
-  {
-   "c": "n",
-   "k": "nsnm",
-   "t": "k7",
-   "s": "collfail"
-  },
-  {
-   "c": "n",
-   "k": "nscm",
-   "t": "ka",
-   "s": "colldirty"
-  },
-  {
-   "c": "n",
-   "k": "nscm",
-   "t": "k7",
-   "s": "coll collsp shole"
-  },
-  {
-   "c": "n",
-   "k": "nscm",
-   "t": "k7",
-   "s": "collrace"
-  },
-  {
-   "c": "p",
-   "k": "nplainm",
-   "t": "k7",
-   "s": "sminc"
-  },
-  {
-   "c": "p",
-   "k": "nshaom",
-   "t": "k7",
-   "s": "sminc"
-  },
-  {
-   "c": "p",
-   "k": "nshcm",
-   "t": "k7",
-   "s": "sminc"
-  },
-  {
-   "c": "p",
-   "k": "nshcfm",
-   "t": "k7",
-   "s": "sminc"
-  }
+  { "c": "u", "k": "nplainm", "t": "k7", "s": "ncase2" },
+  { "c": "u", "k": "nncm", "t": "k7", "s": "ncase2" }
  ],
- "b": [
-  {
-   "a": "s390",
-   "n": "gsn"
-  },
-  {
-   "a": "mips",
-   "n": "gsn"
-  }
- ]
+ "b": []
 }
