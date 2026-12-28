@@ -1,0 +1,114 @@
+diff --git a/fs/ntfs3/frecord.c b/fs/ntfs3/frecord.c
+index 029a3dc522b..07c5a618725 100644
+--- a/fs/ntfs3/frecord.c
++++ b/fs/ntfs3/frecord.c
+@@ -123,6 +123,9 @@ void ni_clear(struct ntfs_inode *ni)
+ 	if (ni->ni_flags & NI_FLAG_DIR)
+ 		indx_clear(&ni->dir);
+ 	else {
++		/* See ni_remove_stream(). */
++		if (ni->ads_removed)
++			run_deallocate(ni->mi.sbi, &ni->file.run, true);
+ 		run_close(&ni->file.run);
+ 		ntfs_sub_da(ni->mi.sbi, run_len(&ni->file.run_da));
+ 		run_close(&ni->file.run_da);
+@@ -423,6 +426,66 @@ next_le2:
+ 	}
+ }
+ 
++/*
++ * ni_remove_stream - Remove the attribute of a stream.
++ *
++ * The stream may be open, so its clusters stay in 'file.run' and are
++ * deallocated in ni_clear().
++ */
++int ni_remove_stream(struct ntfs_inode *ni)
++{
++	struct ntfs_sb_info *sbi = ni->mi.sbi;
++	const __le16 *name = ni->file.ads.name;
++	u8 name_len = ni->file.ads.len;
++	struct ATTR_LIST_ENTRY *le = NULL;
++	struct ATTRIB *attr = NULL;
++	struct runs_tree run;
++	bool found = false;
++	u16 roff;
++	int err;
++
++	run_init(&run);
++
++	/* All segments, found as ntfs_init_ads_node() finds the stream. */
++	while ((attr = ni_enum_attr_ex(ni, attr, &le, NULL))) {
++		if (attr->type != ATTR_DATA || attr->name_len != name_len ||
++		    memcmp(attr_name(attr), name, name_len * sizeof(u16)))
++			continue;
++
++		found = true;
++		if (!attr->non_res)
++			break;
++
++		roff = le16_to_cpu(attr->nres.run_off);
++		err = run_unpack_ex(&run, sbi, ni->mi.rno,
++				    le64_to_cpu(attr->nres.svcn),
++				    le64_to_cpu(attr->nres.evcn),
++				    le64_to_cpu(attr->nres.svcn),
++				    Add2Ptr(attr, roff),
++				    le32_to_cpu(attr->size) - roff);
++		/* Bad runs do not keep the stream, as in ni_delete_all(). */
++		if (err == -ENOMEM)
++			goto out;
++	}
++
++	if (!found) {
++		err = -ENOENT;
++		goto out;
++	}
++
++	err = ni_remove_attr(ni, ATTR_DATA, name, name_len, false, NULL);
++	if (err)
++		goto out;
++
++	down_write(&ni->file.run_lock);
++	swap(ni->file.run, run);
++	up_write(&ni->file.run_lock);
++
++out:
++	run_close(&run);
++	return err;
++}
++
+ /*
+  * ni_ins_new_attr - Insert the attribute into record.
+  *
+diff --git a/fs/ntfs3/namei.c b/fs/ntfs3/namei.c
+index e9046264081..c2d7c14a9c8 100644
+--- a/fs/ntfs3/namei.c
++++ b/fs/ntfs3/namei.c
+@@ -340,14 +340,14 @@ static int ntfs_unlink(struct inode *dir, struct dentry *dentry)
+ 		if (ni->ads_removed)
+ 			err = -ENOENT; /* By another name. */
+ 		else
+-			err = ni_remove_attr(ni, ATTR_DATA, ni->file.ads.name,
+-					     ni->file.ads.len, false, NULL);
++			err = ni_remove_stream(ni);
+ 		if (!err)
+ 			WRITE_ONCE(ni->ads_removed, 1);
+ 		ni_unlock(ni);
+ 
+ 		if (!err) {
+ 			drop_nlink(inode);
++			mark_inode_dirty(&ni->base->vfs_inode);
+ 			ntfs_forget_names(inode, NULL);
+ 		}
+ 	}
+diff --git a/fs/ntfs3/ntfs_fs.h b/fs/ntfs3/ntfs_fs.h
+index 97e877f97f7..75e84324f49 100644
+--- a/fs/ntfs3/ntfs_fs.h
++++ b/fs/ntfs3/ntfs_fs.h
+@@ -611,6 +611,7 @@ bool ni_add_subrecord(struct ntfs_inode *ni, CLST rno, struct mft_inode **mi);
+ int ni_remove_attr(struct ntfs_inode *ni, enum ATTR_TYPE type,
+ 		   const __le16 *name, u8 name_len, bool base_only,
+ 		   const __le16 *id);
++int ni_remove_stream(struct ntfs_inode *ni);
+ int ni_create_attr_list(struct ntfs_inode *ni);
+ int ni_expand_list(struct ntfs_inode *ni);
+ int ni_insert_nonresident(struct ntfs_inode *ni, enum ATTR_TYPE type,

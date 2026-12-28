@@ -1,0 +1,16 @@
+diff --git a/fs/ntfs3/inode.c b/fs/ntfs3/inode.c
+index df9def3..691e151 100644
+--- a/fs/ntfs3/inode.c
++++ b/fs/ntfs3/inode.c
+@@ -760,6 +760,11 @@ struct inode *ntfs_iget5_flags(struct super_block *sb,
+ 			iput(base);
+ 			return ERR_PTR(-EINVAL);
+ 		}
++		if (ntfs_is_meta_file(sb->s_fs_info, ino)) {
++			/* The driver itself changes the streams of these. */
++			iput(base);
++			return ERR_PTR(-EINVAL);
++		}
+ 		ig5.base = base;
+ 	}
+ 

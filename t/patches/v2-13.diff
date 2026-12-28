@@ -1,0 +1,217 @@
+diff --git a/fs/ntfs3/file.c b/fs/ntfs3/file.c
+index 6b6e62b..e88213e 100644
+--- a/fs/ntfs3/file.c
++++ b/fs/ntfs3/file.c
+@@ -119,7 +119,7 @@ int ntfs_fileattr_get(struct dentry *dentry, struct file_kattr *fa)
+ 	if (is_encrypted(ni))
+ 		flags |= FS_ENCRYPT_FL;
+ 
+-	if (ni->nodump)
++	if (ni->base->nodump)
+ 		flags |= FS_NODUMP_FL;
+ 
+ 	fileattr_fill_flags(fa, flags);
+@@ -148,6 +148,11 @@ int ntfs_fileattr_set(const struct mnt_idmap *idmap, struct dentry *dentry,
+ 	if (flags & ~(FS_IMMUTABLE_FL | FS_APPEND_FL | FS_NODUMP_FL))
+ 		return -EOPNOTSUPP;
+ 
++	if (!is_ni_base(ni)) {
++		/* The flags belong to the file. Change them there. */
++		return -EOPNOTSUPP;
++	}
++
+ 	if (flags & FS_IMMUTABLE_FL)
+ 		new_fl |= S_IMMUTABLE;
+ 
+@@ -155,6 +160,7 @@ int ntfs_fileattr_set(const struct mnt_idmap *idmap, struct dentry *dentry,
+ 		new_fl |= S_APPEND;
+ 
+ 	inode_set_flags(inode, new_fl, S_IMMUTABLE | S_APPEND);
++	ntfs_share_perm(inode);
+ 
+ 	/* Save nodump flag to return in ntfs_getattr. */
+ 	if (flags & FS_NODUMP_FL)
+@@ -289,7 +295,7 @@ int ntfs_getattr(const struct mnt_idmap *idmap, const struct path *path,
+ 	if (inode->i_flags & S_APPEND)
+ 		stat->attributes |= STATX_ATTR_APPEND;
+ 
+-	if (ni->nodump)
++	if (ni->base->nodump)
+ 		stat->attributes |= STATX_ATTR_NODUMP;
+ 
+ 	if (is_compressed(ni)) {
+@@ -759,6 +765,13 @@ int ntfs_setattr(const struct mnt_idmap *idmap, struct dentry *dentry,
+ 	if (unlikely(ntfs3_forced_shutdown(inode->i_sb)))
+ 		return -EIO;
+ 
++	if (!is_ni_base(ni) &&
++	    (ia_valid & (ATTR_UID | ATTR_GID | ATTR_MODE))) {
++		/* They belong to the file. Change them there. */
++		ntfs_share_perm(&ni->base->vfs_inode);
++		return -EOPNOTSUPP;
++	}
++
+ 	err = setattr_prepare(idmap, dentry, attr);
+ 	if (err)
+ 		goto out;
+@@ -791,6 +804,8 @@ int ntfs_setattr(const struct mnt_idmap *idmap, struct dentry *dentry,
+ 	}
+ 
+ 	setattr_copy(idmap, inode, attr);
++	if (ia_valid & (ATTR_UID | ATTR_GID | ATTR_MODE))
++		ntfs_share_perm(inode);
+ 
+ 	if (!is_ni_base(ni)) {
+ 		ia_valid &= ~ATTR_SIZE;
+diff --git a/fs/ntfs3/inode.c b/fs/ntfs3/inode.c
+index f354fe8..89b6165 100644
+--- a/fs/ntfs3/inode.c
++++ b/fs/ntfs3/inode.c
+@@ -521,6 +521,33 @@ out:
+ 	return err;
+ }
+ 
++static void ntfs_copy_perm(struct inode *ads, const struct inode *base)
++{
++	ads->i_mode = base->i_mode & ~(S_ISUID | S_ISGID);
++	ads->i_uid = base->i_uid;
++	ads->i_gid = base->i_gid;
++	/* Without setuid and capabilities a write has nothing to remove. */
++	inode_set_flags(ads,
++			(base->i_flags & (S_IMMUTABLE | S_APPEND)) | S_NOSEC,
++			S_IMMUTABLE | S_APPEND | S_NOSEC);
++}
++
++/*
++ * ntfs_share_perm - Copy the permissions of a base inode to its ADS inodes.
++ *
++ * The owner, the mode and the flags belong to the file. The VFS reads them
++ * from the inode it has, so each ADS inode needs a copy.
++ */
++void ntfs_share_perm(struct inode *inode)
++{
++	struct ntfs_inode *ads;
++
++	spin_lock(&inode->i_lock);
++	list_for_each_entry(ads, &ntfs_i(inode)->ads_list, ads_list)
++		ntfs_copy_perm(&ads->vfs_inode, inode);
++	spin_unlock(&inode->i_lock);
++}
++
+ /*
+  * ntfs_init_ads_node
+  *
+@@ -627,12 +654,10 @@ ok:
+ 	inode->i_fop = nb->vfs_inode.i_fop;
+ 	inode->i_mapping->a_ops = nb->vfs_inode.i_mapping->a_ops;
+ 	inode->i_flags = nb->vfs_inode.i_flags;
+-	inode->i_mode = nb->vfs_inode.i_mode;
+-	inode->i_uid = nb->vfs_inode.i_uid;
+-	inode->i_gid = nb->vfs_inode.i_gid;
+ 	inode->i_generation = nb->vfs_inode.i_generation;
+ 
+ 	spin_lock(&nb->vfs_inode.i_lock);
++	ntfs_copy_perm(inode, &nb->vfs_inode);
+ 	list_add(&ni->ads_list, &nb->ads_list);
+ 	spin_unlock(&nb->vfs_inode.i_lock);
+ 
+diff --git a/fs/ntfs3/ntfs_fs.h b/fs/ntfs3/ntfs_fs.h
+index 4a784f6..97e877f 100644
+--- a/fs/ntfs3/ntfs_fs.h
++++ b/fs/ntfs3/ntfs_fs.h
+@@ -835,6 +835,7 @@ int ntfs_create_inode(const struct mnt_idmap *idmap, struct inode *dir,
+ 		      struct dentry *dentry, const struct cpu_str *uni,
+ 		      umode_t mode, dev_t dev, const char *symname, u32 size,
+ 		      struct ntfs_fnd *fnd);
++void ntfs_share_perm(struct inode *inode);
+ int ntfs_link_inode(struct inode *inode, struct dentry *dentry);
+ int ntfs_unlink_inode(struct inode *dir, const struct dentry *dentry);
+ void ntfs_evict_inode(struct inode *inode);
+diff --git a/fs/ntfs3/xattr.c b/fs/ntfs3/xattr.c
+index b31ea93..6c60c66 100644
+--- a/fs/ntfs3/xattr.c
++++ b/fs/ntfs3/xattr.c
+@@ -186,6 +186,18 @@ out:
+ 	return err;
+ }
+ 
++/*
++ * ntfs_is_file_cap - Are these the capabilities of the file of an ADS?
++ *
++ * They are for the program in the file, not for what is in the ADS.
++ */
++static bool ntfs_is_file_cap(const struct ntfs_inode *ni, const char *name,
++			     size_t name_len)
++{
++	return !is_ni_base(ni) && name_len == sizeof(XATTR_NAME_CAPS) - 1 &&
++	       !memcmp(name, XATTR_NAME_CAPS, name_len);
++}
++
+ /*
+  * ntfs_list_ea
+  *
+@@ -231,6 +243,12 @@ static ssize_t ntfs_list_ea(struct ntfs_inode *ni, char *buffer,
+ 			break;
+ 		}
+ 
++		if (off + ea_size <= size &&
++		    ntfs_is_file_cap(ni, ea->name, name_len)) {
++			off += ea_size;
++			continue;
++		}
++
+ 		if (buffer) {
+ 			/* Check if we can use field ea->name */
+ 			if (off + ea_size > size)
+@@ -694,6 +712,7 @@ static noinline int ntfs_set_acl_ex(const struct mnt_idmap *idmap,
+ 			inode->i_mode = old_mode;
+ 			goto out;
+ 		}
++		ntfs_share_perm(inode);
+ 	}
+ 	set_cached_acl(inode, type, acl);
+ 	ntfs_forget_ads_acl(inode, type);
+@@ -876,6 +895,11 @@ static int ntfs_getxattr(const struct xattr_handler *handler, struct dentry *de,
+ 		goto out;
+ 	}
+ 
++	if (ntfs_is_file_cap(ni, name, strlen(name))) {
++		err = -ENODATA;
++		goto out;
++	}
++
+ 	/* Deal with NTFS extended attribute. */
+ 	err = ntfs_get_ea(inode, name, strlen(name), buffer, size, NULL);
+ 
+@@ -902,6 +926,13 @@ static noinline int ntfs_setxattr(const struct xattr_handler *handler,
+ 	struct ntfs_inode *ni = ntfs_i(inode);
+ 	enum FILE_ATTRIBUTE new_fa;
+ 
++	if (!is_ni_base(ni)) {
++		/* The VFS may have changed i_flags. */
++		ntfs_share_perm(&ni->base->vfs_inode);
++		if (ntfs_is_file_cap(ni, name, strlen(name)))
++			return -EOPNOTSUPP;
++	}
++
+ 	/*
+ 	 * system.dos_attrib and system.ntfs_attrib affect file permissions
+ 	 * because the READONLY flag is mapped to write permission bits.
+@@ -916,6 +947,9 @@ static noinline int ntfs_setxattr(const struct xattr_handler *handler,
+ 	    !strcmp(name, SYSTEM_NTFS_SECURITY)) {
+ 		if (!inode_owner_or_capable(idmap, inode))
+ 			return -EPERM;
++		/* They belong to the file. Change them there. */
++		if (!is_ni_base(ni))
++			return -EOPNOTSUPP;
+ 	}
+ 
+ 	/* Dispatch request. */
+@@ -961,6 +995,7 @@ set_new_fa:
+ 				inode->i_mode &= ~0222;
+ 			else
+ 				inode->i_mode |= 0222;
++			ntfs_share_perm(inode);
+ 			/* Std attribute always in primary record. */
+ 			ni->mi.dirty = true;
+ 			mark_inode_dirty(inode);

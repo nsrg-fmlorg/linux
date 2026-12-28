@@ -1,0 +1,113 @@
+diff --git a/fs/ntfs3/attrib.c b/fs/ntfs3/attrib.c
+index 9eea810..a904af8 100644
+--- a/fs/ntfs3/attrib.c
++++ b/fs/ntfs3/attrib.c
+@@ -422,6 +422,8 @@ again:
+ 			      &mi_b);
+ 	if (!attr_b) {
+ 		err = -ENOENT;
++		if (ni->ads_removed)
++			return err; /* The volume is not corrupted. */
+ 		goto bad_inode;
+ 	}
+ 
+@@ -2847,7 +2849,8 @@ int attr_force_nonresident(struct ntfs_inode *ni)
+ 	attr = ni_find_attr(ni, NULL, &le, ATTR_DATA, ni->file.ads.name,
+ 			    ni->file.ads.len, NULL, &mi);
+ 	if (!attr) {
+-		_ntfs_bad_inode(&ni->vfs_inode);
++		if (!ni->ads_removed)
++			_ntfs_bad_inode(&ni->vfs_inode);
+ 		return -ENOENT;
+ 	}
+ 
+diff --git a/fs/ntfs3/frecord.c b/fs/ntfs3/frecord.c
+index 1a1a837..38deb27 100644
+--- a/fs/ntfs3/frecord.c
++++ b/fs/ntfs3/frecord.c
+@@ -209,6 +209,10 @@ struct ATTRIB *ni_find_attr(struct ntfs_inode *ni, struct ATTRIB *attr,
+ 	struct ATTR_LIST_ENTRY *le;
+ 	struct mft_inode *m;
+ 
++	/* A new stream may have the name of the removed one. */
++	if (type == ATTR_DATA && ni->ads_removed)
++		return NULL;
++
+ 	ni = ni->base;
+ 	if (!ni->attr_list.size ||
+ 	    (!name_len && (type == ATTR_LIST || type == ATTR_STD))) {
+diff --git a/fs/ntfs3/inode.c b/fs/ntfs3/inode.c
+index 4c139a7..4756255 100644
+--- a/fs/ntfs3/inode.c
++++ b/fs/ntfs3/inode.c
+@@ -674,7 +674,8 @@ static int ntfs_test_inode(struct inode *inode, void *data)
+ 			/* default file (not ads) match. */
+ 			return 1;
+ 		}
+-	} else if (ni->file.ads.len == name->ads_len &&
++	} else if (!READ_ONCE(ni->ads_removed) &&
++		   ni->file.ads.len == name->ads_len &&
+ 		   !memcmp(ni->file.ads.name, &name->name[name->len + 1],
+ 			   name->ads_len * sizeof(u16))) {
+ 		/* ads name match. */
+diff --git a/fs/ntfs3/namei.c b/fs/ntfs3/namei.c
+index 5889df4..6cad686 100644
+--- a/fs/ntfs3/namei.c
++++ b/fs/ntfs3/namei.c
+@@ -187,6 +187,7 @@ static struct dentry *ntfs_lookup(struct inode *dir, struct dentry *dentry,
+ 	struct ntfs_inode *ni = ntfs_i(dir);
+ 	struct cpu_str *uni = kmalloc(PATH_MAX, GFP_KERNEL);
+ 	struct inode *inode;
++	struct dentry *alias;
+ 	bool ads;
+ 	int err;
+ 
+@@ -228,7 +229,17 @@ static struct dentry *ntfs_lookup(struct inode *dir, struct dentry *dentry,
+ 	if (!inode && ads)
+ 		return NULL;
+ 
+-	return d_splice_alias(inode, dentry);
++	alias = d_splice_alias(inode, dentry);
++
++	/*
++	 * The stream can have been removed through another link of the file
++	 * after dir_search_flags(). See ntfs_forget_names().
++	 */
++	if (!IS_ERR_OR_NULL(inode) && ads && !IS_ERR(alias) &&
++	    READ_ONCE(ntfs_i(inode)->ads_removed))
++		d_drop(alias ?: dentry);
++
++	return alias;
+ }
+ 
+ /*
+@@ -326,8 +337,13 @@ static int ntfs_unlink(struct inode *dir, struct dentry *dentry)
+ 	} else {
+ 		ni_lock(ni);
+ 		/* Remove ADS. */
+-		err = ni_remove_attr(ni, ATTR_DATA, ni->file.ads.name,
+-				     ni->file.ads.len, false, NULL);
++		if (ni->ads_removed)
++			err = -ENOENT; /* By another name. */
++		else
++			err = ni_remove_attr(ni, ATTR_DATA, ni->file.ads.name,
++					     ni->file.ads.len, false, NULL);
++		if (!err)
++			WRITE_ONCE(ni->ads_removed, 1);
+ 		ni_unlock(ni);
+ 
+ 		if (!err) {
+diff --git a/fs/ntfs3/ntfs_fs.h b/fs/ntfs3/ntfs_fs.h
+index 6594276..1465387 100644
+--- a/fs/ntfs3/ntfs_fs.h
++++ b/fs/ntfs3/ntfs_fs.h
+@@ -404,6 +404,9 @@ struct ntfs_inode {
+ 	/* Keep track of FS_NODUMP_FL. */
+ 	u8 nodump;
+ 
++	/* ADS: the stream was removed, but the inode may still be open. */
++	u8 ads_removed;
++
+ 	/* true when delalloc should be disabled. */
+ 	u8 disable_delalloc;
+ 

@@ -1,0 +1,149 @@
+diff --git a/fs/ntfs3/file.c b/fs/ntfs3/file.c
+index 2e37acc6fd6..198d7a530fa 100644
+--- a/fs/ntfs3/file.c
++++ b/fs/ntfs3/file.c
+@@ -170,7 +170,14 @@ int ntfs_fileattr_set(const struct mnt_idmap *idmap, struct dentry *dentry,
+ 
+ static int ntfs_ioctl_get_volume_label(struct ntfs_sb_info *sbi, u8 __user *buf)
+ {
+-	if (copy_to_user(buf, sbi->volume.label, FSLABEL_MAX))
++	u8 label[FSLABEL_MAX] = { 0 };
++	int err;
++
++	err = ntfs_get_label(sbi, label, sizeof(label));
++	if (err < 0)
++		return err;
++
++	if (copy_to_user(buf, label, sizeof(label)))
+ 		return -EFAULT;
+ 
+ 	return 0;
+diff --git a/fs/ntfs3/fsntfs.c b/fs/ntfs3/fsntfs.c
+index c4a6d922c7c..5eb22af4293 100644
+--- a/fs/ntfs3/fsntfs.c
++++ b/fs/ntfs3/fsntfs.c
+@@ -2709,6 +2709,30 @@ bool valid_windows_name(struct ntfs_sb_info *sbi, const struct le_str *fname)
+ 	       !is_reserved_name(sbi, fname);
+ }
+ 
++/*
++ * ntfs_get_label - converts the label in $Volume into @buf.
++ *
++ * Return: the length of the label in @buf, or a negative error.
++ */
++int ntfs_get_label(struct ntfs_sb_info *sbi, u8 *buf, int buf_len)
++{
++	int err = 0;
++	struct ATTRIB *attr;
++	struct ntfs_inode *ni = sbi->volume.ni;
++
++	buf[0] = 0;
++
++	ni_lock(ni);
++	attr = ni_find_attr(ni, NULL, NULL, ATTR_LABEL, NULL, 0, NULL, NULL);
++	if (attr && !attr->non_res && !is_attr_ext(attr))
++		err = ntfs_utf16_to_nls(sbi, resident_data(attr),
++					le32_to_cpu(attr->res.data_size) >> 1,
++					buf, buf_len);
++	ni_unlock(ni);
++
++	return err;
++}
++
+ /*
+  * ntfs_set_label - updates current ntfs label.
+  */
+@@ -2756,12 +2780,6 @@ int ntfs_set_label(struct ntfs_sb_info *sbi, u8 *label, int len)
+ 
+ 	/* write new label in on-disk struct. */
+ 	memcpy(resident_data(attr), uni->name, uni_bytes);
+-
+-	/* update cached value of current label. */
+-	if (len >= ARRAY_SIZE(sbi->volume.label))
+-		len = ARRAY_SIZE(sbi->volume.label) - 1;
+-	memcpy(sbi->volume.label, label, len);
+-	sbi->volume.label[len] = 0;
+ 	mark_inode_dirty_sync(&ni->vfs_inode);
+ 
+ unlock_out:
+diff --git a/fs/ntfs3/ntfs_fs.h b/fs/ntfs3/ntfs_fs.h
+index be069febe82..cc7edaf69d2 100644
+--- a/fs/ntfs3/ntfs_fs.h
++++ b/fs/ntfs3/ntfs_fs.h
+@@ -296,7 +296,6 @@ struct ntfs_sb_info {
+ 		__le16 flags; // Cached current VOLUME_INFO::flags, VOLUME_FLAG_DIRTY.
+ 		u8 major_ver;
+ 		u8 minor_ver;
+-		char label[FSLABEL_MAX];
+ 		bool real_dirty; // Real fs state.
+ 	} volume;
+ 
+@@ -763,6 +762,7 @@ void mark_as_free_ex(struct ntfs_sb_info *sbi, CLST lcn, CLST len, bool trim);
+ int run_deallocate(struct ntfs_sb_info *sbi, const struct runs_tree *run,
+ 		   bool trim);
+ bool valid_windows_name(struct ntfs_sb_info *sbi, const struct le_str *name);
++int ntfs_get_label(struct ntfs_sb_info *sbi, u8 *buf, int buf_len);
+ int ntfs_set_label(struct ntfs_sb_info *sbi, u8 *label, int len);
+ 
+ /* Globals from index.c */
+diff --git a/fs/ntfs3/super.c b/fs/ntfs3/super.c
+index 506409d1274..72a51c50205 100644
+--- a/fs/ntfs3/super.c
++++ b/fs/ntfs3/super.c
+@@ -553,10 +553,21 @@ static int ntfs3_label_show(struct seq_file *m, void *o)
+ {
+ 	struct super_block *sb = m->private;
+ 	struct ntfs_sb_info *sbi = sb->s_fs_info;
++	/* Room for the longest label $AttrDef allows, in any charset. */
++	int len = NTFS_LABEL_MAX_LENGTH * NLS_MAX_CHARSET_SIZE + 1;
++	u8 *label;
++	int err;
++
++	label = kmalloc(len, GFP_NOFS);
++	if (!label)
++		return -ENOMEM;
+ 
+-	seq_printf(m, "%s\n", sbi->volume.label);
++	err = ntfs_get_label(sbi, label, len);
++	if (err >= 0)
++		seq_printf(m, "%s\n", label);
+ 
+-	return 0;
++	kfree(label);
++	return err < 0 ? err : 0;
+ }
+ 
+ /* write /proc/fs/ntfs3/<dev>/label */
+@@ -1394,31 +1405,7 @@ static int ntfs_fill_super(struct super_block *sb, struct fs_context *fc)
+ 
+ 	ni = ntfs_i(inode);
+ 
+-	/* Load and save label (not necessary). */
+-	attr = ni_find_attr(ni, NULL, NULL, ATTR_LABEL, NULL, 0, NULL, NULL);
+-
+-	if (!attr) {
+-		/* It is ok if no ATTR_LABEL */
+-	} else if (!attr->non_res && !is_attr_ext(attr)) {
+-		/* $AttrDef allows labels to be up to 128 symbols. */
+-		err = utf16s_to_utf8s(resident_data(attr),
+-				      le32_to_cpu(attr->res.data_size) >> 1,
+-				      UTF16_LITTLE_ENDIAN, sbi->volume.label,
+-				      sizeof(sbi->volume.label));
+-		if (err < 0) {
+-			sbi->volume.label[0] = 0;
+-		} else if (err >= sizeof(sbi->volume.label)) {
+-			sbi->volume.label[sizeof(sbi->volume.label) - 1] = 0;
+-		} else {
+-			sbi->volume.label[err] = 0;
+-		}
+-	} else {
+-		/* Should we break mounting here? */
+-		//err = -EINVAL;
+-		//goto put_inode_out;
+-	}
+-
+-	attr = ni_find_attr(ni, attr, NULL, ATTR_VOL_INFO, NULL, 0, NULL, NULL);
++	attr = ni_find_attr(ni, NULL, NULL, ATTR_VOL_INFO, NULL, 0, NULL, NULL);
+ 	if (!attr || is_attr_ext(attr) ||
+ 	    !(info = resident_data_ex(attr, SIZEOF_ATTRIBUTE_VOLUME_INFO))) {
+ 		ntfs_err(sb, "$Volume is corrupted.");

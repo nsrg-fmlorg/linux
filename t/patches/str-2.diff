@@ -1,0 +1,22 @@
+diff --git a/fs/ntfs3/attrib.c b/fs/ntfs3/attrib.c
+index 044086dd314..348c397432d 100644
+--- a/fs/ntfs3/attrib.c
++++ b/fs/ntfs3/attrib.c
+@@ -2922,7 +2922,7 @@ int attr_insert_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
+ 	next_svcn = le64_to_cpu(attr->nres.evcn) + 1;
+ 
+ 	while ((attr = ni_enum_attr_ex(ni, attr, &le, &mi)) &&
+-	       attr->type == ATTR_DATA && !attr->name_len) {
++	       attr_is_file_data(ni, attr)) {
+ 		le64_add_cpu(&attr->nres.svcn, len);
+ 		le64_add_cpu(&attr->nres.evcn, len);
+ 		if (le) {
+@@ -3017,7 +3017,7 @@ undo_insert_range:
+ 		goto bad_inode;
+ 
+ 	while ((attr = ni_enum_attr_ex(ni, attr, &le, &mi)) &&
+-	       attr->type == ATTR_DATA && !attr->name_len) {
++	       attr_is_file_data(ni, attr)) {
+ 		le64_sub_cpu(&attr->nres.svcn, len);
+ 		le64_sub_cpu(&attr->nres.evcn, len);
+ 		if (le) {

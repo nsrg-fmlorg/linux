@@ -1,0 +1,20 @@
+diff --git a/fs/ntfs3/inode.c b/fs/ntfs3/inode.c
+index 3bb3271222c..88fec4e236a 100644
+--- a/fs/ntfs3/inode.c
++++ b/fs/ntfs3/inode.c
+@@ -132,6 +132,13 @@ next_attr:
+ 		goto end_enum;
+ 
+ 	if (le && le->vcn) {
++		/*
++		 * A resident attribute has one segment, at vcn 0.  The checks
++		 * below are skipped for the others, so do not let one through.
++		 */
++		if (!attr->non_res)
++			goto out;
++
+ 		/* This is non primary attribute segment. Ignore if not MFT. */
+ 		if (ino != MFT_REC_MFT)
+ 			goto next_attr;
+
+base-commit: 3399c2334823973959d41809a8a1b1d467f75ff9

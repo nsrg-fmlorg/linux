@@ -1,0 +1,84 @@
+name: ntfs3 other sets
+
+# ntfs3 master with KASAN and lockdep: without the diffs and after each set of them.
+on:
+  push:
+    branches: [ufsntfs-ntfs3-rest1]
+
+concurrency: { group: '${{ github.ref }}', cancel-in-progress: true }
+
+jobs:
+  plan:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    outputs: { x: '${{ steps.p.outputs.x }}', b: '${{ steps.p.outputs.b }}' }
+    steps:
+      - uses: actions/checkout@v4
+      - id: p
+        run: for x in x b; do echo "$x=$(jq -c .$x t/plan.json)" >> $GITHUB_OUTPUT; done; cat $GITHUB_OUTPUT
+
+  build:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix: { s: [a, b, c, d, e, f, x] }
+    steps:
+      - uses: actions/checkout@v4
+      - id: have
+        uses: actions/cache@v4
+        with: { path: ~/o, key: "ntfs3-rest1-o-${{ matrix.s }}-${{ hashFiles('t/patches/*', 't/build.sh', 't/get.sh') }}" }
+      - if: steps.have.outputs.cache-hit != 'true'
+        uses: actions/cache@v4
+        with: { path: ~/.cache/ccache, key: 'ntfs3-rest1-${{ matrix.s }}-${{ github.run_id }}', restore-keys: "ntfs3-rest1-${{ matrix.s }}-" }
+      - if: steps.have.outputs.cache-hit != 'true'
+        run: |
+          sudo apt-get -q update; sudo apt-get -qy install flex bison bc libelf-dev libssl-dev dwarves ccache libsqlite3-dev
+          set -o pipefail; bash -e t/build.sh ${{ matrix.s }} 2>&1 | tee ~/o-build.log; mkdir -p ~/o; cp ~/o-build.log ~/o/build-${{ matrix.s }}.log
+      - uses: actions/upload-artifact@v4
+        with: { name: 'kernel-${{ matrix.s }}', path: ~/o, retention-days: 3 }
+
+  be:
+    needs: plan
+    if: needs.plan.outputs.b != '[]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix: { include: '${{ fromJSON(needs.plan.outputs.b) }}' }
+    env: { A: '${{ matrix.a }}', N: '${{ matrix.n }}' }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with: { path: ~/.cache/ccache, key: 'ntfs3-rest1-be-${{ matrix.a }}-${{ matrix.n }}-${{ github.run_id }}', restore-keys: "ntfs3-rest1-be-${{ matrix.a }}-" }
+      - run: |
+          sudo apt-get -q update; sudo apt-get -qy install flex bison bc libelf-dev libssl-dev ccache gcc-s390x-linux-gnu libc6-dev-s390x-cross gcc-mips-linux-gnu libc6-dev-mips-cross qemu-system-s390x qemu-system-misc qemu-system-mips ntfs-3g cpio attr
+          bash -e t/be.sh
+
+  test:
+    needs: [plan, build]
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix: { include: '${{ fromJSON(needs.plan.outputs.x) }}' }
+    env: { K: '${{ matrix.k }}', S: '${{ matrix.s }}', T: '${{ matrix.t }}' }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: 'kernel-${{ matrix.c }}', path: k }
+      - run: |
+          sudo apt-get -q update
+          sudo apt-get -qy install virtme-ng qemu-system-x86 qemu-utils ntfs-3g attr acl psmisc dmsetup nfs-kernel-server nfs-common rpcbind iproute2
+          sudo chmod 666 /dev/kvm; mkdir -p out
+      - name: run
+        run: |
+          for s in $S; do
+            timeout 2400 vng --verbose --run $PWD/k/$K --user root --memory 6G --cpus 4 --rwdir=$PWD/out -- python3 -I $PWD/t/$T.py $PWD/out $K $s < /dev/null > out/console-$K-$s.log 2>&1 || echo "vng $s exit $?"
+          done
+          rm -f out/*.raw; echo "slug=$(echo "$K $S" | tr ' ' - | cut -c1-90)" >> $GITHUB_ENV
+          grep -E '^  (PASS|FAIL)|BAD|^END|STOPPED' out/*.txt | cut -c1-400 || true
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: { name: 'out-${{ env.slug }}', path: 'out/*.*', retention-days: 30 }

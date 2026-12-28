@@ -1,0 +1,34 @@
+diff --git a/fs/ntfs3/fsntfs.c b/fs/ntfs3/fsntfs.c
+index 4eca751f6b3..c4a6d922c7c 100644
+--- a/fs/ntfs3/fsntfs.c
++++ b/fs/ntfs3/fsntfs.c
+@@ -2723,8 +2723,16 @@ int ntfs_set_label(struct ntfs_sb_info *sbi, u8 *label, int len)
+ 	if (!uni)
+ 		return -ENOMEM;
+ 
+-	err = ntfs_nls_to_utf16(sbi, label, len, uni, (PATH_MAX - 2) / 2,
++	/*
++	 * The lengths in struct cpu_str are u8.  Convert no more than the
++	 * limit, so a longer label cannot wrap them.
++	 */
++	err = ntfs_nls_to_utf16(sbi, label, len, uni, NTFS_LABEL_MAX_LENGTH,
+ 				UTF16_LITTLE_ENDIAN);
++	if (err == -ENAMETOOLONG) {
++		ntfs_warn(sbi->sb, "new label is too long");
++		err = -EFBIG;
++	}
+ 	if (err < 0)
+ 		goto out;
+ 
+@@ -2735,11 +2743,6 @@ int ntfs_set_label(struct ntfs_sb_info *sbi, u8 *label, int len)
+ 	}
+ 
+ 	uni_bytes = uni->len * sizeof(u16);
+-	if (uni_bytes > NTFS_LABEL_MAX_LENGTH * sizeof(u16)) {
+-		ntfs_warn(sbi->sb, "new label is too long");
+-		err = -EFBIG;
+-		goto out;
+-	}
+ 
+ 	ni_lock(ni);
+ 

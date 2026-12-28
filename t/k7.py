@@ -1,0 +1,159 @@
+#!/usr/bin/env python3
+# Collapse of whole segments, symbolic links to directories, the clusters of
+# deleted streams, streams of metadata files.
+#   k7.py <out> <kernel name> <section>...
+import os, struct, subprocess, sys
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import ads, k5
+from k5 import *
+from ntfspoke import Vol, attrs, fname
+OUT = ads.out; LIST = kname[0] == 'l'; CLEAN = 'in use but free 0, marked but unused 0, owned twice 0'
+C = 4096
+
+def base_of(v, name):
+	"""The number of the base record of a file: ntfs-3g may move the name into another record."""
+	n, b = v.find(name); q = struct.unpack_from('<Q', b, 0x20)[0] & 0xffffffffffff
+	return (q, v.rec(q)) if q else (n, b)
+
+def segs(name):
+	"""(svcn, evcn, record) of the segments of $DATA, read without the kernel."""
+	v = Vol(IMG); n, _ = base_of(v, name); o = []
+	for r in range(24, 4000):
+		try:
+			q = v.rec(r)
+		except SystemExit:
+			break
+		if q[:4] == b'FILE' and q[0x16] & 1 and (r == n or struct.unpack_from('<Q', q, 0x20)[0] & 0xffffffffffff == n):
+			o += [struct.unpack_from('<QQ', t['raw'], 0x10) + (r,) for t in attrs(q) if t['type'] == 0x80 and t['nonres']]
+	v.f.close()
+	return sorted(o)
+
+WHAT = ('all of the first', 'the first and 10 more', 'all but one of the first', '10 around the border', 'the first two', 'the first two and 10 more', 'all but 5 of the first and the second',
+	'all but 5 of the first, the second and 5', 'the second', 'all but the last cluster', 'insert at 0', 'insert at the border')
+
+def collapse(kind, opt, nm):
+	"""Collapse and insert ranges at the borders of the segments of a file, then grow and shrink it."""
+	for what in WHAT:
+		fresh('128M'); want = b''; by3g = nm != 'f' and not LIST		# ntfs3 without the patches for lists cannot write such a stream
+		g3() if by3g else mnt(opt); p = M + '/' + nm; err(lambda: open(M + '/f', 'x').close())
+		with open(p, 'wb', 0) as f, open(M + '/g', 'wb', 0) as g:
+			for i in range(900):
+				b = A[(i * C + 7) % (1 << 19):][:C]
+				for h in (f, g):
+					h.write(b); by3g or os.fsync(h.fileno())
+				want += b
+		os.sync(); g3um() if by3g else um(); s0 = segs('f')
+		if len(s0) < 3:
+			note('  %s: only %s' % (kind, s0)); break
+		n = s0[0][1] + 1; n2 = s0[1][1] + 1
+		o, l = {'all of the first': (0, n), 'the first and 10 more': (0, n + 10), 'all but one of the first': (0, n - 1), '10 around the border': (n - 5, 10), 'the first two': (0, n2), 'the first two and 10 more': (0, n2 + 10),
+			'all but 5 of the first and the second': (5, n2 - 5), 'all but 5 of the first, the second and 5': (5, n2), 'the second': (n, n2 - n), 'all but the last cluster': (0, 899), 'insert at 0': (0, 3), 'insert at the border': (n, 3)}[what]
+		ins = 'insert' in what; mnt(opt); fd = os.open(p, os.O_RDWR); r = err(lambda: d.falloc(fd, 0x20 if ins else d.COLLAPSE, o * C, l * C)); os.close(fd)
+		if r in ('ok', None, 0):
+			want = want[:o * C] + bytes(l * C) + want[o * C:] if ins else want[:o * C] + want[(o + l) * C:]
+		rd = lambda: err(lambda: 'right' if open(p, 'rb').read() == want else 'WRONG, %d bytes for %d' % (os.stat(p).st_size, len(want)))
+		a = rd(); os.sync(); um(); s1 = segs('f'); st1 = d.st(); opt2 = opt + ',force' if opt else 'force'; mnt(opt2); b = rd(); z = os.stat(p) if b == 'right' else None
+		def more():
+			with open(p, 'ab', 0) as f:
+				for i in range(40):
+					f.write(B[i * C:][:C]); os.fsync(f.fileno())
+		e = err(more); want += B[:40 * C]; g1 = rd(); cut = len(want) // 2 + 100; e2 = err(lambda: os.truncate(p, cut)); want = want[:cut]; g2 = rd(); um(); mnt(opt2); g4 = rd(); um(); st2 = d.st()
+		bad = (a, b, g1, g2, g4) != ('right',) * 5 or not st1.startswith(CLEAN) or not st2.startswith(CLEAN)
+		note('  %s%s, %s (%d clusters at %d): %s; read %s, after a new mount %s, %s blocks; segments %s -> %s; %s; append %s %s, cut %s %s, after a new mount %s; %s' % ('BAD ' if bad else '', kind, what, l, o, r, a, b, z and z.st_blocks,
+		     [q[:2] for q in s0], [q[:2] for q in s1], st1, e, g1, e2, g2, g4, st2)); dmesg(BADMSG, 6)
+
+def s_coll(): collapse('normal', '', 'f')
+def s_collsp(): collapse('sparse', 'sparse', 'f')
+def s_collst(): collapse('stream', 'ads', 'f:s')
+
+def run(c):
+	"""Without the options that sh() adds."""
+	r = subprocess.run(c, shell=True, capture_output=True, text=True, stdin=subprocess.DEVNULL)
+	if r.returncode:
+		raise SystemExit('%s: %s' % (c, r.stderr))
+
+def fa(p):
+	return err(lambda: '%08x' % struct.unpack('<I', os.getxattr(p, 'system.ntfs_attrib', follow_symlinks=False))[0])
+
+def ondisk(names):
+	"""name -> 'directory' or 'file', from the flags of the record."""
+	v = Vol(IMG); o = {}
+	for r in range(24, 400):
+		try:
+			b = v.rec(r)
+		except SystemExit:
+			break
+		if b[:4] != b'FILE' or not b[0x16] & 1:
+			continue
+		for a in attrs(b):
+			if a['type'] == 0x30 and not a['nonres'] and fname(a)[0] in names:
+				o[fname(a)[0]] = 'directory' if b[0x16] & 2 else 'file'
+	v.f.close()
+	return o
+
+def s_dlink():
+	"""What a new symbolic link is made as, and whether that stays after a new mount, utimes() and rename()."""
+	T = ('d', 'd/e', 'd/f', 'd/', 'd/e/', './d', '../t/d', '..', 'd/..', '/x/y/', '/x/y', 'missing', 'missing/', 'f', 'f:s', 'd:s', 'k', 'k/e', 'loop')
+	for opt in ('ads', 'ads=0'):
+		fresh('64M'); mo = lambda: run('mount -o loop,%s -t ntfs3 %s %s' % (opt, IMG, M)); mo(); t = M + '/t'
+		os.makedirs(t + '/d/e'); put(t + '/d/f', b'f in d'); put(t + '/f', b'file'); r0 = err(lambda: put(t + '/f:s', b'stream')); os.symlink('d', t + '/k'); os.symlink('loop', t + '/loop'); L = ['l%02d' % i for i in range(len(T))]
+		mk = [err(lambda: os.symlink(x, t + '/' + l)) for x, l in zip(T, L)]; isd = [os.path.isdir(t + '/' + l) for l in L]; a0 = [fa(t + '/' + l) for l in L]
+		os.sync(); um(); d0 = ondisk(L); s0 = d.st(); mo(); a1 = [fa(t + '/' + l) for l in L]; rl = [err(lambda: os.readlink(t + '/' + l)) for l in L]
+		ut = [err(lambda: os.utime(t + '/' + l, (1, 2), follow_symlinks=False)) for l in L]; rn = [err(lambda: os.rename(t + '/' + l, t + '/r' + l)) for l in L]; R = ['r' + l for l in L]
+		os.sync(); um(); d1 = ondisk(R); mo(); a2 = [fa(t + '/' + l) for l in R]; thru = [err(lambda: sorted(os.listdir(t + '/' + l))) for l in R]; um()
+		g3(); g = [(err(lambda: os.readlink(t + '/' + l)), os.path.isdir(t + '/' + l)) for l in R]; g3um(); mo(); rm = [err(lambda: os.unlink(t + '/' + l)) for l in R]; left = sorted(os.listdir(t)); os.sync(); um()
+		note('## -o %s; create f:s: %s' % (opt, r0))
+		for i, x in enumerate(T):
+			bad = d0.get(L[i]) != d1.get(R[i]) or not a0[i] == a1[i] == a2[i] or rl[i] != x and mk[i] == 'ok' or (rm[i] == 'ok') != (mk[i] == 'ok') or (d0.get(L[i]) == 'directory') > isd[i]
+			note('  %ssymlink to %r: %s, the target is %s; made as a %s (%s), after a new mount %s, after utimes (%s) and rename (%s) a %s (%s); readlink %r; listing through it %s; ntfs-3g reads %r, a directory %s; unlink %s' % (
+			     'BAD ' if bad else '', x, mk[i], 'a directory' if isd[i] else 'no directory', d0.get(L[i]), a0[i], a1[i], ut[i], rn[i], d1.get(R[i]), a2[i], rl[i], thru[i], g[i][0], g[i][1], rm[i]))
+		note('  left in the directory: %s; %s; at the end %s' % (left, s0, d.st())); dmesg(BADMSG, 6)
+
+def s_gone():
+	"""unlink() of a stream whose data is in clusters: are they free after?"""
+	for size, pads in ((110060, 0), (110060, 24), (5 << 20, 0)):
+		for how in ('closed', 'open', 'open, then written', 'open in two places'):
+			fresh('64M'); g3(); put(M + '/f', b'base'); put(M + '/f:s', A[:size]); put(M + '/k', b'keep'); put(M + '/k:s', B[:size])
+			for i in range(pads):
+				put(M + '/f:pad%02d' % i, b'pad%02d' % i * 40)
+			g3um(); mnt(); p = M + '/f:s'; f0 = os.statvfs(M).f_bfree; fds = [os.open(p, os.O_RDONLY if j else os.O_WRONLY) for j in range({'closed': 0, 'open in two places': 2}.get(how, 1))]
+			r = err(lambda: os.unlink(p)); w = err(lambda: os.pwrite(fds[0], B[:8192], 4096)) if 'written' in how else '-'; see = err(lambda: os.stat(p).st_size); f1 = os.statvfs(M).f_bfree; [os.close(q) for q in fds]
+			os.sync(); f2 = os.statvfs(M).f_bfree; again = err(lambda: put(p, B[:300])); os.sync(); um(); x = cat(IMG, 'f', 's'); k = cat(IMG, 'k', 's'); pd = ads.pads(IMG, 'f') if pads else 0; st1 = d.st()
+			mnt('force'); r2 = err(lambda: os.unlink(p)); r3 = err(lambda: os.unlink(M + '/f')); os.sync(); um(); st2 = d.st(); need = -(-size // C)
+			bad = f2 - f0 < need or not st1.startswith(CLEAN) or not st2.startswith(CLEAN) or x != B[:300] or k != B[:size] or pd != pads or r != 'ok'
+			note('  %s%d bytes, %d other streams, %s: unlink %s, write %s, stat of the name %s; free clusters %+d while open, %+d after close and sync (the stream had %d); a new f:s: %s, reads %s; k:s %s; other streams right %d; %s; then unlink f:s %s, f %s; %s' % (
+			     'BAD ' if bad else '', size, pads, how, r, w, see, f1 - f0, f2 - f0, need, again, diff(B[:300], x), diff(B[:size], k), pd, st1, r2, r3, st2)); dmesg(BADMSG, 6)
+
+def s_samelen():
+	"""Three streams with many segments and names of one length: unlink one after the other."""
+	fresh('128M'); g3(); put(M + '/f', b'base'); g3um(); d.frag(M + '/f:s', M + '/f:u', 600); d.frag(M + '/f:t', M + '/g', 400)
+	want = {'s': d.want_frag(A, 600), 'u': d.want_frag(B, 600), 't': d.want_frag(A, 400)}; g = d.want_frag(B, 400)
+	note('  segments of the streams of f: %d; %s' % (len(segs('f')), d.st()))
+	for n in 'tus':
+		mnt(); f0 = os.statvfs(M).f_bfree; r = err(lambda: os.unlink(M + '/f:' + n)); os.sync(); f1 = os.statvfs(M).f_bfree; live = {q: err(lambda: open(M + '/f:' + q, 'rb').read() == want[q]) for q in want}; um(); want[n] = None
+		got = {q: diff(want[q], cat(IMG, 'f', q)) for q in want}; st = d.st(); bad = any(v != 'ok' for v in got.values()) or not st.startswith(CLEAN) or cat(IMG, 'g', '') != g or f1 - f0 < (400 if n == 't' else 600) or r != 'ok'
+		note('  %sunlink f:%s: %s, free clusters %+d; before umount %s; after %s; g %s; segments left %d; %s' % ('BAD ' if bad else '', n, r, f1 - f0, live, got, diff(g, cat(IMG, 'g', '')), len(segs('f')), st)); dmesg(BADMSG, 6)
+	mnt('force'); r = err(lambda: os.unlink(M + '/f')); os.sync(); um(); note('  unlink f: %s; %s' % (r, d.st()))
+
+def s_meta():
+	"""Streams of the files that the driver keeps for itself."""
+	def rd(p):
+		with open(p, 'rb') as f:
+			return '%d bytes read' % len(f.read(100))
+	def new(p):
+		fd = os.open(p, os.O_CREAT | os.O_EXCL | os.O_WRONLY); os.write(fd, b'x' * 9000); os.close(fd)
+	for opt in ('', 'showmeta'):
+		fresh('64M'); mnt(); os.mkdir(M + '/dir'); put(M + '/file', b'file'); um(); st0 = d.st(); mnt(opt); note('## -o %s' % (opt or 'defaults'))
+		for n in ('$Secure:$SDS', '$BadClus:$Bad', '$UpCase:$Info', '$MFT:$BITMAP', '$Extend/$UsnJrnl:$J'):
+			note('  open %s: %s' % (n, err(lambda: rd(M + '/' + n))))
+		for n in ('$MFT', '$Volume', '$Secure', '$Bitmap', '$Extend/$Reparse', '.', 'dir', 'file'):
+			p = M + '/' + n + ':x'; a = err(lambda: new(p)); b = err(lambda: rd(p)); c = err(lambda: os.unlink(p)); note('  %s:x: create %s, open %s, unlink %s' % (n, a, b, c))
+		os.sync(); um(); st1 = d.st(); mnt(opt); e = err(lambda: sorted(os.listdir(M))); um()
+		r = sh('ntfsfix -n %s' % IMG, True); note('  before %s; after %s; a new mount lists %s; ntfsfix -n: rc %d %s' % (st0, st1, e, r.returncode, (r.stdout + r.stderr).strip().splitlines()[-1:])); dmesg(BADMSG, 8)
+
+if __name__ == '__main__':
+	cur = sys.argv[3]
+	for k, v in list(vars(k5).items()) + list(vars(k5.k4).items()) + list(vars(rework).items()) + list(vars(d).items()) + list(globals().items()):
+		if k.startswith('s_'):
+			setattr(ads, k, v)
+	ads.main()
