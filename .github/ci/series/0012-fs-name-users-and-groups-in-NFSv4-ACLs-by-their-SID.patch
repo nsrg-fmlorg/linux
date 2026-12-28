@@ -1,0 +1,653 @@
+From 6845c33a78a5c2a4e1616a6db55749f8acf9f6b3 Mon Sep 17 00:00:00 2001
+From: Showta Ishizaki <zakinko@snowrabbit.org>
+Date: Tue, 29 Dec 2026 08:58:04 +0900
+Subject: [PATCH 12/12] fs: name users and groups in NFSv4 ACLs by their SID
+
+A user or group of a Windows domain need not have a local id, and the one
+it has can change.  An ACL could not name the former, and an ACE that
+denies something to the latter stopped doing so when the id changed, or
+hit whoever got the id next.
+
+Let an ACE have a SID, alone or with the id that it had at the time.  The
+SID decides for a caller whose SIDs are known, and the id for others.  If
+there is no id either, an ACE that denies something counts and one that
+allows something does not, since nobody can tell whom it is for.
+
+The mode decides over an ACE that names the owner.  With a SID, that ACE
+can be meant for somebody else by now, so keep it, and give the owner what
+the mode says in front of it.  An ACE that denies something to the owning
+group is kept as well, and its members get less than the mode says then.
+
+nfsd shows an ACE that has only a SID with the SID as its name, and takes
+it back.
+
+Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
+---
+ fs/nfs4_acl.c            | 290 ++++++++++++++++++++++++++++++++-------
+ include/linux/nfs4_acl.h |   2 +
+ 2 files changed, 239 insertions(+), 53 deletions(-)
+
+diff --git a/fs/nfs4_acl.c b/fs/nfs4_acl.c
+index 711f752ac..f76bc57c5 100644
+--- a/fs/nfs4_acl.c
++++ b/fs/nfs4_acl.c
+@@ -10,6 +10,11 @@
+  * chmod does not change such an ACL.  It marks it as limited by the mode, and
+  * the ACL that counts is then made from both.  That one is used for the access
+  * check and shown to whoever asks, so what is shown is what is enforced.
++ *
++ * An ACE can name a user or group by a Windows SID, with or without the local id
++ * that this had when the ACE was made.  The SID counts for a caller whose SIDs
++ * are known, and the id for others.  If there is none, an ACE that denies
++ * something denies it to them too, since it could be meant for them.
+  */
+ 
+ #include <linux/cred.h>
+@@ -21,6 +26,7 @@
+ #include <linux/iversion.h>
+ #include <linux/mnt_idmapping.h>
+ #include <linux/nfs4_acl.h>
++#include <linux/nfs4_sid.h>
+ #include <linux/security.h>
+ #include <linux/slab.h>
+ #include <linux/unaligned.h>
+@@ -170,6 +176,12 @@ int vfs_set_nfs4_acl_locked(const struct mnt_idmap *idmap,
+ }
+ EXPORT_SYMBOL_GPL(vfs_set_nfs4_acl_locked);
+ 
++/* The SIDs of an ACL.  sid in struct nfs4_ace is an index from 1, 0 for none. */
++struct nfs4_acl_sids {
++	u32		nr;
++	struct nfs4_sid	sid[] __counted_by(nr);
++};
++
+ /*
+  * An ACL that the VFS evaluates.  It never changes once it is in an inode, but
+  * is replaced under the inode lock.
+@@ -179,6 +191,7 @@ struct nfs4_inode_acl {
+ 	struct rcu_head	rcu;
+ 	struct nfs4_acl	*stored;	/* as it was set */
+ 	struct nfs4_acl	*acl;		/* what counts; @stored if not limited */
++	struct nfs4_acl_sids *sids;	/* of both, or NULL */
+ 	bool		limited;	/* the mode limits @stored */
+ };
+ 
+@@ -217,17 +230,20 @@ static u32 nfs4_mask_from_perm(unsigned int perm, bool isdir)
+ 	return mask;
+ }
+ 
+-/* Whether @ace names this very user or group, and not OWNER@ or GROUP@. */
++/*
++ * Whether @ace names this very user or group, and not OWNER@ or GROUP@.  With a
++ * SID it cannot be told: the id may be somebody else's by now.
++ */
+ static bool nfs4_ace_names_uid(const struct nfs4_ace *ace, kuid_t uid)
+ {
+-	return ace->whotype == NFS4_ACL_WHO_NAMED &&
++	return ace->whotype == NFS4_ACL_WHO_NAMED && !ace->sid &&
+ 	       !(ace->flag & NFS4_ACE_IDENTIFIER_GROUP) &&
+ 	       uid_eq(ace->who_uid, uid);
+ }
+ 
+ static bool nfs4_ace_names_gid(const struct nfs4_ace *ace, kgid_t gid)
+ {
+-	return ace->whotype == NFS4_ACL_WHO_NAMED &&
++	return ace->whotype == NFS4_ACL_WHO_NAMED && !ace->sid &&
+ 	       ace->flag & NFS4_ACE_IDENTIFIER_GROUP &&
+ 	       gid_eq(ace->who_gid, gid);
+ }
+@@ -258,12 +274,18 @@ static size_t nfs4_acl_limit_max(size_t naces)
+  * ACE that allows something to another user or group allows what the group
+  * permissions of the mode have too.  One that denies something is kept.  An
+  * ACE that names the owner or the owning group says nothing while they are.
++ *
++ * If it has a SID as well, it can be meant for somebody else, and is kept.  The
++ * owner gets what the mode says before one that denies it.  The members of the
++ * owning group do not, as that would pass over an ACE that denies it to one of
++ * them.
+  */
+ static void nfs4_acl_limit(struct nfs4_acl *new, const struct nfs4_acl *acl,
+ 			   umode_t mode, kuid_t uid, kgid_t gid)
+ {
+ 	const bool isdir = S_ISDIR(mode);
+ 	const unsigned int o = mode >> 6 & 7, g = mode >> 3 & 7, e = mode & 7;
++	const u32 owner = NFS4_ACE_OWNER_BASE | nfs4_mask_from_perm(o, isdir);
+ 	const u32 group = NFS4_ACE_EVERYONE_BASE | nfs4_mask_from_perm(g, isdir);
+ 	const struct nfs4_ace *ace, *end = acl->aces + acl->naces;
+ 
+@@ -276,7 +298,8 @@ static void nfs4_acl_limit(struct nfs4_acl *new, const struct nfs4_acl *acl,
+ 
+ 	for (ace = acl->aces; ace < end; ace++) {
+ 		const bool allow = ace->type == NFS4_ACE_ACCESS_ALLOWED_ACE_TYPE;
+-		const bool named = ace->whotype == NFS4_ACL_WHO_NAMED &&
++		const bool named = (ace->whotype == NFS4_ACL_WHO_NAMED ||
++				    ace->whotype == NFS4_ACL_WHO_SID) &&
+ 				   !nfs4_ace_names_uid(ace, uid) &&
+ 				   !nfs4_ace_names_gid(ace, gid);
+ 		struct nfs4_ace *n;
+@@ -297,6 +320,14 @@ static void nfs4_acl_limit(struct nfs4_acl *new, const struct nfs4_acl *acl,
+ 			*n = *ace;
+ 			n->flag |= NFS4_ACE_INHERIT_ONLY_ACE;
+ 		} else {
++			if (ace->sid && ace->whotype == NFS4_ACL_WHO_NAMED &&
++			    !(ace->flag & (NFS4_ACE_IDENTIFIER_GROUP |
++					   NFS4_ACE_INHERIT_ONLY_ACE)) &&
++			    uid_eq(ace->who_uid, uid) &&
++			    ace->access_mask & owner)
++				nfs4_acl_add(new, NFS4_ACE_ACCESS_ALLOWED_ACE_TYPE,
++					     NFS4_ACL_WHO_OWNER,
++					     ace->access_mask & owner);
+ 			new->aces[new->naces++] = *ace;
+ 		}
+ 	}
+@@ -315,7 +346,7 @@ static void nfs4_acl_limit(struct nfs4_acl *new, const struct nfs4_acl *acl,
+ 	 * ACL has been read and written back meanwhile.
+ 	 */
+ 	nfs4_acl_add(new, NFS4_ACE_ACCESS_ALLOWED_ACE_TYPE, NFS4_ACL_WHO_OWNER,
+-		     NFS4_ACE_OWNER_BASE | nfs4_mask_from_perm(o, isdir));
++		     owner);
+ 	for (ace = acl->aces; ace < end; ace++)
+ 		if (ace->type == NFS4_ACE_ACCESS_DENIED_ACE_TYPE &&
+ 		    !(ace->flag & NFS4_ACE_INHERIT_ONLY_ACE) &&
+@@ -337,16 +368,20 @@ static void nfs4_acl_limit(struct nfs4_acl *new, const struct nfs4_acl *acl,
+ 		     NFS4_ACE_EVERYONE_BASE | nfs4_mask_from_perm(e, isdir));
+ }
+ 
+-static struct nfs4_inode_acl *nfs4_inode_acl_alloc(const struct nfs4_acl *acl,
+-						   bool limited)
++static struct nfs4_inode_acl *
++nfs4_inode_acl_alloc(const struct nfs4_acl *acl,
++		     const struct nfs4_acl_sids *sids, bool limited)
+ {
+ 	size_t max = limited ? nfs4_acl_limit_max(acl->naces) : 0;
+ 	struct nfs4_inode_acl *ia;
+ 	size_t size;
++	void *end;
+ 
+ 	size = size_add(sizeof(*ia), struct_size(acl, aces, acl->naces));
+ 	if (limited)
+ 		size = size_add(size, struct_size(acl, aces, max));
++	if (sids)
++		size = size_add(size, struct_size(sids, sid, sids->nr));
+ 	ia = kvzalloc(size, GFP_KERNEL_ACCOUNT);
+ 	if (!ia)
+ 		return NULL;
+@@ -354,7 +389,18 @@ static struct nfs4_inode_acl *nfs4_inode_acl_alloc(const struct nfs4_acl *acl,
+ 	ia->limited = limited;
+ 	ia->stored = (struct nfs4_acl *)(ia + 1);
+ 	memcpy(ia->stored, acl, struct_size(acl, aces, acl->naces));
+-	ia->acl = limited ? (void *)&ia->stored->aces[acl->naces] : ia->stored;
++	end = &ia->stored->aces[acl->naces];
++	ia->acl = ia->stored;
++	if (limited) {
++		ia->acl = end;
++		end = &ia->acl->aces[max];
++	}
++	if (sids) {
++		ia->sids = end;
++		ia->sids->nr = sids->nr;
++		memcpy(ia->sids->sid, sids->sid,
++		       flex_array_size(sids, sid, sids->nr));
++	}
+ 	return ia;
+ }
+ 
+@@ -390,10 +436,24 @@ void nfs4_inode_acl_free(struct inode *inode)
+ 
+ static bool nfs4_ace_names_caller(const struct mnt_idmap *idmap,
+ 				  struct user_namespace *fs_userns,
+-				  const struct nfs4_ace *ace)
++				  const struct nfs4_ace *ace,
++				  const struct nfs4_acl_sids *sids)
+ {
+ 	vfsuid_t vfsuid;
+ 
++	if (ace->sid) {
++		switch (nfs4_sid_match(&sids->sid[ace->sid - 1])) {
++		case NFS4_SID_YES:
++			return true;
++		case NFS4_SID_NO:
++			return false;
++		case NFS4_SID_UNKNOWN:
++			break;
++		}
++		if (ace->whotype == NFS4_ACL_WHO_SID)
++			return ace->type == NFS4_ACE_ACCESS_DENIED_ACE_TYPE;
++	}
++
+ 	if (ace->flag & NFS4_ACE_IDENTIFIER_GROUP)
+ 		return vfsgid_in_group_p(make_vfsgid(idmap, fs_userns,
+ 						     ace->who_gid));
+@@ -406,8 +466,9 @@ static bool nfs4_ace_names_caller(const struct mnt_idmap *idmap,
+  * first ACE for the caller that mentions a permission decides on it.
+  */
+ static int nfs4_acl_check(const struct mnt_idmap *idmap, struct inode *inode,
+-			  const struct nfs4_acl *acl, u32 want, u32 nodeny)
++			  const struct nfs4_inode_acl *ia, u32 want, u32 nodeny)
+ {
++	const struct nfs4_acl *acl = ia->acl;
+ 	const struct nfs4_ace *ace;
+ 	u32 allowed = 0;
+ 
+@@ -431,8 +492,9 @@ static int nfs4_acl_check(const struct mnt_idmap *idmap, struct inode *inode,
+ 			match = true;
+ 			break;
+ 		case NFS4_ACL_WHO_NAMED:
++		case NFS4_ACL_WHO_SID:
+ 			match = nfs4_ace_names_caller(idmap, i_user_ns(inode),
+-						      ace);
++						      ace, ia->sids);
+ 			break;
+ 		default:
+ 			/* nfs4_acl_valid() lets no other in. */
+@@ -475,7 +537,7 @@ int nfs4_acl_permission(const struct mnt_idmap *idmap, struct inode *inode,
+ 	rcu_read_lock();
+ 	ia = rcu_dereference(inode->i_nfs4_acl);
+ 	if (ia)
+-		error = nfs4_acl_check(idmap, inode, ia->acl, want, nodeny);
++		error = nfs4_acl_check(idmap, inode, ia, want, nodeny);
+ 	rcu_read_unlock();
+ 	return error;
+ }
+@@ -542,6 +604,7 @@ static int nfs4_acl_valid(const struct nfs4_acl *acl, umode_t mode)
+ 			    !gid_valid(ace->who_gid) : !uid_valid(ace->who_uid))
+ 				return -EOVERFLOW;
+ 			break;
++		case NFS4_ACL_WHO_SID:
+ 		case NFS4_ACL_WHO_OWNER:
+ 		case NFS4_ACL_WHO_GROUP:
+ 		case NFS4_ACL_WHO_EVERYONE:
+@@ -557,39 +620,55 @@ static int nfs4_acl_valid(const struct nfs4_acl *acl, umode_t mode)
+  * nfs4_acl_inode_get - get the ACL that counts, for ->get_acl()
+  * @inode: the inode
+  *
++ * An ACE with only a SID has this as its who_str.  One with an id as well is
++ * shown with the id, so its SID is lost if the ACL is set again.
++ *
+  * Return: a copy, or an ACL that says the same as the mode if there is none.
+  */
+ struct nfs4_acl *nfs4_acl_inode_get(struct inode *inode)
+ {
+ 	struct nfs4_inode_acl *ia = nfs4_inode_acl_get(inode);
+-	struct nfs4_acl none = {}, *acl;
+ 	size_t naces = ia ? ia->acl->naces : nfs4_acl_limit_max(0);
++	struct nfs4_acl none = {}, *acl;
++	struct nfs4_ace *ace;
++	size_t nstr = 0, i;
++	char *str;
+ 
+-	acl = kvzalloc(struct_size(acl, aces, naces), GFP_KERNEL);
+-	if (!acl)
++	for (i = 0; ia && i < naces; i++)
++		nstr += ia->acl->aces[i].whotype == NFS4_ACL_WHO_SID;
++	acl = kvzalloc(size_add(struct_size(acl, aces, naces),
++				size_mul(nstr, NFS4_SID_STRSIZE)), GFP_KERNEL);
++	if (!acl) {
+ 		acl = ERR_PTR(-ENOMEM);
+-	else if (ia)
+-		memcpy(acl, ia->acl, struct_size(acl, aces, naces));
+-	else
++		goto out;
++	}
++	if (!ia) {
+ 		nfs4_acl_limit(acl, &none, inode->i_mode, inode->i_uid,
+ 			       inode->i_gid);
++		return acl;
++	}
++	memcpy(acl, ia->acl, struct_size(acl, aces, naces));
++	str = (char *)&acl->aces[naces];
++	for (ace = acl->aces; ace < acl->aces + naces; ace++) {
++		if (ace->whotype == NFS4_ACL_WHO_SID) {
++			ace->whotype = NFS4_ACL_WHO_STRING;
++			ace->who_str = str;
++			ace->who_strlen =
++				nfs4_sid_print(&ia->sids->sid[ace->sid - 1],
++					       str, NFS4_SID_STRSIZE);
++			str += NFS4_SID_STRSIZE;
++		}
++		ace->sid = 0;
++	}
++out:
+ 	nfs4_inode_acl_put(ia);
+ 	return acl;
+ }
+ EXPORT_SYMBOL_GPL(nfs4_acl_inode_get);
+ 
+-/**
+- * nfs4_acl_inode_set - set the ACL and the mode that it gives, for ->set_acl()
+- * @idmap: idmap of the mount
+- * @inode: the inode, locked
+- * @acl: the ACL, or NULL to remove it and leave the mode
+- *
+- * The mode no longer limits the ACL after this.
+- *
+- * Return: 0 or a negative errno
+- */
+-int nfs4_acl_inode_set(const struct mnt_idmap *idmap, struct inode *inode,
+-		       const struct nfs4_acl *acl)
++static int __nfs4_acl_inode_set(const struct mnt_idmap *idmap,
++				struct inode *inode, const struct nfs4_acl *acl,
++				const struct nfs4_acl_sids *sids)
+ {
+ 	struct nfs4_inode_acl *ia, *old;
+ 	umode_t mode = inode->i_mode;
+@@ -597,7 +676,7 @@ int nfs4_acl_inode_set(const struct mnt_idmap *idmap, struct inode *inode,
+ 
+ 	if (!inode_owner_or_capable(idmap, inode)) {
+ 		old = rcu_dereference_protected(inode->i_nfs4_acl, true);
+-		if (!old || nfs4_acl_check(idmap, inode, old->acl,
++		if (!old || nfs4_acl_check(idmap, inode, old,
+ 					   NFS4_ACE_WRITE_ACL, 0))
+ 			return -EPERM;
+ 	}
+@@ -608,7 +687,7 @@ int nfs4_acl_inode_set(const struct mnt_idmap *idmap, struct inode *inode,
+ 	error = nfs4_acl_valid(acl, mode);
+ 	if (error)
+ 		return error;
+-	ia = nfs4_inode_acl_alloc(acl, false);
++	ia = nfs4_inode_acl_alloc(acl, sids, false);
+ 	if (!ia)
+ 		return -ENOMEM;
+ 	mode = (mode & ~0777) | nfs4_acl_to_mode(acl, S_ISDIR(mode));
+@@ -623,6 +702,69 @@ changed:
+ 		inode_inc_iversion(inode);
+ 	return 0;
+ }
++
++/* Room for as many SIDs as there are ACEs, and none in it yet. */
++static struct nfs4_acl_sids *nfs4_acl_sids_alloc(u32 naces)
++{
++	return kvzalloc(struct_size_t(struct nfs4_acl_sids, sid, naces),
++			GFP_KERNEL);
++}
++
++/* On failure @ace is as it was. */
++static int nfs4_ace_add_sid(struct nfs4_ace *ace, struct nfs4_acl_sids *sids,
++			    const char *str, u32 len)
++{
++	struct nfs4_sid sid;
++	int error;
++
++	error = nfs4_sid_parse(&sid, str, len);
++	if (error)
++		return error;
++	ace->sid = ++sids->nr;
++	sids->sid[ace->sid - 1] = sid;
++	return 0;
++}
++
++/**
++ * nfs4_acl_inode_set - set the ACL and the mode that it gives, for ->set_acl()
++ * @idmap: idmap of the mount
++ * @inode: the inode, locked
++ * @acl: the ACL, or NULL to remove it and leave the mode
++ *
++ * The mode no longer limits the ACL after this.  A who_str can be a SID, see
++ * nfs4_sid_parse().  Any other is refused.
++ *
++ * Return: 0 or a negative errno
++ */
++int nfs4_acl_inode_set(const struct mnt_idmap *idmap, struct inode *inode,
++		       const struct nfs4_acl *acl)
++{
++	struct nfs4_acl_sids *sids;
++	struct nfs4_acl *copy;
++	struct nfs4_ace *ace;
++	int error = -ENOMEM;
++
++	if (!acl)
++		return __nfs4_acl_inode_set(idmap, inode, NULL, NULL);
++	if (acl->naces > NFS4_ACL_MAX_ACES)
++		return -EFBIG;
++	copy = kvmemdup(acl, struct_size(acl, aces, acl->naces), GFP_KERNEL);
++	sids = nfs4_acl_sids_alloc(acl->naces);
++	if (!copy || !sids)
++		goto out;
++	for (ace = copy->aces; ace < copy->aces + copy->naces; ace++) {
++		ace->sid = 0;
++		if (ace->whotype == NFS4_ACL_WHO_STRING &&
++		    !nfs4_ace_add_sid(ace, sids, ace->who_str, ace->who_strlen))
++			ace->whotype = NFS4_ACL_WHO_SID;
++	}
++	error = __nfs4_acl_inode_set(idmap, inode, copy,
++				     sids->nr ? sids : NULL);
++out:
++	kvfree(sids);
++	kvfree(copy);
++	return error;
++}
+ EXPORT_SYMBOL_GPL(nfs4_acl_inode_set);
+ 
+ /**
+@@ -672,7 +814,7 @@ struct nfs4_inode_acl *nfs4_acl_setattr_prepare(const struct mnt_idmap *idmap,
+ 		refcount_inc(&old->ref);
+ 		return old;
+ 	}
+-	new = nfs4_inode_acl_alloc(old->stored, true);
++	new = nfs4_inode_acl_alloc(old->stored, old->sids, true);
+ 	if (!new)
+ 		return ERR_PTR(-ENOMEM);
+ 	nfs4_acl_limit(new->acl, new->stored, mode, uid, gid);
+@@ -767,7 +909,7 @@ int nfs4_acl_create(struct inode *dir, struct inode *inode)
+ 		error = -EFBIG;
+ 		goto out_free;
+ 	}
+-	ia = nfs4_inode_acl_alloc(acl, false);
++	ia = nfs4_inode_acl_alloc(acl, pa->sids, false);
+ 	if (!ia) {
+ 		error = -ENOMEM;
+ 		goto out_free;
+@@ -787,7 +929,8 @@ EXPORT_SYMBOL_GPL(nfs4_acl_create);
+ 
+ /*
+  * The xattr is the XDR of an nfsace4<>, as the NFSv4 client has it.  Users and
+- * groups are numbers in the caller's user namespace.
++ * groups are numbers in the caller's user namespace, a SID as nfs4_sid_parse()
++ * takes it, or both with a "+" between them, the number first.
+  */
+ static const struct {
+ 	const char	*name;
+@@ -798,12 +941,14 @@ static const struct {
+ 	{ "EVERYONE@",	NFS4_ACL_WHO_EVERYONE },
+ };
+ 
+-static int nfs4_ace_who_from_xattr(struct nfs4_ace *ace, const char *who,
++static int nfs4_ace_who_from_xattr(struct nfs4_ace *ace,
++				   struct nfs4_acl_sids *sids, const char *who,
+ 				   u32 len)
+ {
+ 	char buf[sizeof("4294967295")];
++	const char *plus;
++	int i, error;
+ 	u32 id;
+-	int i;
+ 
+ 	for (i = 0; i < ARRAY_SIZE(nfs4_acl_who); i++) {
+ 		if (len != strlen(nfs4_acl_who[i].name) ||
+@@ -812,6 +957,18 @@ static int nfs4_ace_who_from_xattr(struct nfs4_ace *ace, const char *who,
+ 		ace->whotype = nfs4_acl_who[i].whotype;
+ 		return 0;
+ 	}
++	if (len && *who == 'S') {
++		ace->whotype = NFS4_ACL_WHO_SID;
++		return nfs4_ace_add_sid(ace, sids, who, len);
++	}
++	plus = memchr(who, '+', len);
++	if (plus) {
++		error = nfs4_ace_add_sid(ace, sids, plus + 1,
++					 len - (plus + 1 - who));
++		if (error)
++			return error;
++		len = plus - who;
++	}
+ 	/* Only digits: kstrtou32() also takes a sign and a newline. */
+ 	if (!len || len >= sizeof(buf))
+ 		return -EINVAL;
+@@ -831,9 +988,11 @@ static int nfs4_ace_who_from_xattr(struct nfs4_ace *ace, const char *who,
+ 	return uid_valid(ace->who_uid) ? 0 : -EINVAL;
+ }
+ 
+-static struct nfs4_acl *nfs4_acl_from_xattr(const void *value, size_t size)
++static struct nfs4_acl *nfs4_acl_from_xattr(const void *value, size_t size,
++					    struct nfs4_acl_sids **sidsp)
+ {
+ 	const u8 *p = value, *end = p + size;
++	struct nfs4_acl_sids *sids;
+ 	struct nfs4_acl *acl;
+ 	u32 naces, i, len;
+ 	int error;
+@@ -845,8 +1004,10 @@ static struct nfs4_acl *nfs4_acl_from_xattr(const void *value, size_t size)
+ 	if (naces > NFS4_ACL_MAX_ACES)
+ 		return ERR_PTR(-EFBIG);
+ 	acl = kvzalloc(struct_size(acl, aces, naces), GFP_KERNEL);
+-	if (!acl)
+-		return ERR_PTR(-ENOMEM);
++	sids = nfs4_acl_sids_alloc(naces);
++	error = -ENOMEM;
++	if (!acl || !sids)
++		goto fail;
+ 	acl->naces = naces;
+ 	error = -EINVAL;
+ 	for (i = 0; i < naces; i++) {
+@@ -862,40 +1023,52 @@ static struct nfs4_acl *nfs4_acl_from_xattr(const void *value, size_t size)
+ 		/* The length first: rounding it up can wrap. */
+ 		if (len > end - p || round_up(len, 4) > end - p)
+ 			goto fail;
+-		error = nfs4_ace_who_from_xattr(ace, p, len);
++		error = nfs4_ace_who_from_xattr(ace, sids, p, len);
+ 		if (error)
+ 			goto fail;
+ 		error = -EINVAL;
+ 		p += round_up(len, 4);
+ 	}
+-	if (p == end)
++	if (p == end) {
++		*sidsp = sids;
+ 		return acl;
++	}
+ fail:
++	kvfree(sids);
+ 	kvfree(acl);
+ 	return ERR_PTR(error);
+ }
+ 
+ /* Returns the length, and writes no more than fits. */
+-static int nfs4_ace_who_to_xattr(const struct nfs4_ace *ace, char *buf,
++static int nfs4_ace_who_to_xattr(const struct nfs4_ace *ace,
++				 const struct nfs4_acl_sids *sids, char *buf,
+ 				 size_t size)
+ {
+-	int i;
++	int i, len;
+ 
+ 	for (i = 0; i < ARRAY_SIZE(nfs4_acl_who); i++)
+ 		if (ace->whotype == nfs4_acl_who[i].whotype)
+ 			return snprintf(buf, size, "%s", nfs4_acl_who[i].name);
+-	return snprintf(buf, size, "%u",
++	if (ace->whotype == NFS4_ACL_WHO_SID)
++		return nfs4_sid_print(&sids->sid[ace->sid - 1], buf, size);
++	len = scnprintf(buf, size, "%u%s",
+ 			ace->flag & NFS4_ACE_IDENTIFIER_GROUP ?
+ 			from_kgid_munged(current_user_ns(), ace->who_gid) :
+-			from_kuid_munged(current_user_ns(), ace->who_uid));
++			from_kuid_munged(current_user_ns(), ace->who_uid),
++			ace->sid ? "+" : "");
++	if (ace->sid)
++		len += nfs4_sid_print(&sids->sid[ace->sid - 1], buf + len,
++				      size - len);
++	return len;
+ }
+ 
+-static ssize_t nfs4_acl_to_xattr(const struct nfs4_acl *acl, void *buffer,
++static ssize_t nfs4_acl_to_xattr(const struct nfs4_acl *acl,
++				 const struct nfs4_acl_sids *sids, void *buffer,
+ 				 size_t size)
+ {
+ 	const struct nfs4_ace *ace;
+ 	u8 *p = buffer;
+-	char who[16];
++	char who[sizeof("4294967295+") + NFS4_SID_STRSIZE];
+ 	size_t need = 4;
+ 
+ 	if (buffer && size < need)
+@@ -903,7 +1076,8 @@ static ssize_t nfs4_acl_to_xattr(const struct nfs4_acl *acl, void *buffer,
+ 	if (buffer)
+ 		put_unaligned_be32(acl->naces, p);
+ 	for (ace = acl->aces; ace < acl->aces + acl->naces; ace++) {
+-		u32 len = nfs4_ace_who_to_xattr(ace, who, sizeof(who));
++		u32 len = nfs4_ace_who_to_xattr(ace, sids, who,
++						sizeof(who));
+ 		size_t at = need;
+ 
+ 		need += 16 + round_up(len, 4);
+@@ -925,15 +1099,22 @@ static int nfs4_acl_xattr_get(const struct xattr_handler *handler,
+ 			      struct dentry *dentry, struct inode *inode,
+ 			      const char *name, void *buffer, size_t size)
+ {
++	struct nfs4_inode_acl *ia;
+ 	struct nfs4_acl *acl;
+ 	ssize_t ret;
+ 
+ 	if (!IS_NFS4ACL(inode) || S_ISLNK(inode->i_mode))
+ 		return -EOPNOTSUPP;
++	ia = nfs4_inode_acl_get(inode);
++	if (ia) {
++		ret = nfs4_acl_to_xattr(ia->acl, ia->sids, buffer, size);
++		nfs4_inode_acl_put(ia);
++		return ret;
++	}
+ 	acl = nfs4_acl_inode_get(inode);
+ 	if (IS_ERR(acl))
+ 		return PTR_ERR(acl);
+-	ret = nfs4_acl_to_xattr(acl, buffer, size);
++	ret = nfs4_acl_to_xattr(acl, NULL, buffer, size);
+ 	kvfree(acl);
+ 	return ret;
+ }
+@@ -944,17 +1125,20 @@ static int nfs4_acl_xattr_set(const struct xattr_handler *handler,
+ 			      const char *name, const void *value, size_t size,
+ 			      int flags)
+ {
++	struct nfs4_acl_sids *sids;
+ 	struct nfs4_acl *acl;
+ 	int error;
+ 
+ 	if (!IS_NFS4ACL(inode) || S_ISLNK(inode->i_mode))
+ 		return -EOPNOTSUPP;
+ 	if (!value)
+-		return nfs4_acl_inode_set(idmap, inode, NULL);
+-	acl = nfs4_acl_from_xattr(value, size);
++		return __nfs4_acl_inode_set(idmap, inode, NULL, NULL);
++	acl = nfs4_acl_from_xattr(value, size, &sids);
+ 	if (IS_ERR(acl))
+ 		return PTR_ERR(acl);
+-	error = nfs4_acl_inode_set(idmap, inode, acl);
++	error = __nfs4_acl_inode_set(idmap, inode, acl,
++				     sids->nr ? sids : NULL);
++	kvfree(sids);
+ 	kvfree(acl);
+ 	return error;
+ }
+diff --git a/include/linux/nfs4_acl.h b/include/linux/nfs4_acl.h
+index d604927b5..fa0167783 100644
+--- a/include/linux/nfs4_acl.h
++++ b/include/linux/nfs4_acl.h
+@@ -31,6 +31,7 @@ enum nfs4_acl_whotype {
+ 	NFS4_ACL_WHO_GROUP,
+ 	NFS4_ACL_WHO_EVERYONE,
+ 	NFS4_ACL_WHO_STRING,	/* a name with no local id */
++	NFS4_ACL_WHO_SID,	/* only a SID; stays in fs/nfs4_acl.c */
+ };
+ 
+ enum nfs4_acl_type {
+@@ -45,6 +46,7 @@ struct nfs4_ace {
+ 	u32		flag;
+ 	u32		access_mask;
+ 	int		whotype;
++	u32		sid;		/* fs/nfs4_acl.c only */
+ 	union {
+ 		kuid_t	who_uid;
+ 		kgid_t	who_gid;
+-- 
+2.54.0 (Apple Git-157)
+

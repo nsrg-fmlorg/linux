@@ -1,0 +1,60 @@
+From 5afc6ca8d0e7346b607f936dab0f803d32b53a80 Mon Sep 17 00:00:00 2001
+From: Showta Ishizaki <zakinko@snowrabbit.org>
+Date: Tue, 29 Dec 2026 08:55:43 +0900
+Subject: [PATCH 10/12] tmp: peer's nfs4_ace_names_caller()
+
+---
+ fs/nfs4_acl.c | 23 +++++++++++++++--------
+ 1 file changed, 15 insertions(+), 8 deletions(-)
+
+diff --git a/fs/nfs4_acl.c b/fs/nfs4_acl.c
+index 31c3999c1..711f752ac 100644
+--- a/fs/nfs4_acl.c
++++ b/fs/nfs4_acl.c
+@@ -388,6 +388,19 @@ void nfs4_inode_acl_free(struct inode *inode)
+ 	nfs4_inode_acl_replace(inode, NULL);
+ }
+ 
++static bool nfs4_ace_names_caller(const struct mnt_idmap *idmap,
++				  struct user_namespace *fs_userns,
++				  const struct nfs4_ace *ace)
++{
++	vfsuid_t vfsuid;
++
++	if (ace->flag & NFS4_ACE_IDENTIFIER_GROUP)
++		return vfsgid_in_group_p(make_vfsgid(idmap, fs_userns,
++						     ace->who_gid));
++	vfsuid = make_vfsuid(idmap, fs_userns, ace->who_uid);
++	return vfsuid_eq_kuid(vfsuid, current_fsuid());
++}
++
+ /*
+  * Whether the caller gets all of @want and is not denied any of @nodeny.  The
+  * first ACE for the caller that mentions a permission decides on it.
+@@ -395,7 +408,6 @@ void nfs4_inode_acl_free(struct inode *inode)
+ static int nfs4_acl_check(const struct mnt_idmap *idmap, struct inode *inode,
+ 			  const struct nfs4_acl *acl, u32 want, u32 nodeny)
+ {
+-	struct user_namespace *fs_userns = i_user_ns(inode);
+ 	const struct nfs4_ace *ace;
+ 	u32 allowed = 0;
+ 
+@@ -419,13 +431,8 @@ static int nfs4_acl_check(const struct mnt_idmap *idmap, struct inode *inode,
+ 			match = true;
+ 			break;
+ 		case NFS4_ACL_WHO_NAMED:
+-			if (ace->flag & NFS4_ACE_IDENTIFIER_GROUP)
+-				match = vfsgid_in_group_p(make_vfsgid(idmap,
+-						fs_userns, ace->who_gid));
+-			else
+-				match = vfsuid_eq_kuid(make_vfsuid(idmap,
+-						fs_userns, ace->who_uid),
+-						current_fsuid());
++			match = nfs4_ace_names_caller(idmap, i_user_ns(inode),
++						      ace);
+ 			break;
+ 		default:
+ 			/* nfs4_acl_valid() lets no other in. */
+-- 
+2.54.0 (Apple Git-157)
+

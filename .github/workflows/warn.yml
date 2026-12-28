@@ -44,7 +44,7 @@ jobs:
       - name: Warnings before and after the series
         run: |
           T="$RUNNER_TEMP"
-          dirs="fs/nfs/ fs/nfsd/ fs/nfs_common/"; vfs="fs/super.o fs/inode.o fs/namei.o fs/xattr.o mm/shmem.o"
+          dirs="fs/nfs/ fs/nfsd/ fs/nfs_common/"; vfs="fs/super.o fs/inode.o fs/namei.o fs/xattr.o mm/shmem.o kernel/cred.o kernel/sys.o"
           kdoc="fs/nfsd/acl.h fs/nfsd/nfs4acl.c fs/nfsd/nfs4proc.c fs/nfsd/nfs4xdr.c fs/nfsd/vfs.c fs/nfsd/vfs.h fs/nfs/nfs4proc.c fs/nfs/nfs4super.c include/linux/nfs4.h include/linux/nfs_xdr.h"
           run() {
             tag=$1
@@ -60,11 +60,11 @@ jobs:
           }
           run base
           git -c user.name=ci -c user.email=ci@invalid am -q "$T"/gh/ci/series/*.patch
-          scripts/config -e TMPFS_XATTR -e TMPFS_NFS4_ACL
+          scripts/config -e TMPFS_XATTR -e TMPFS_NFS4_ACL -e FS_NFS4_SID
           make -s olddefconfig
           grep -qx CONFIG_TMPFS_NFS4_ACL=y .config
-          vfs="$vfs fs/nfs4_acl.o"
-          run new "fs/nfs/nfs4acl.c fs/nfs4_acl.c include/linux/nfs4_acl.h"
+          vfs="$vfs fs/nfs4_acl.o fs/nfs4_sid.o"
+          run new "fs/nfs/nfs4acl.c fs/nfs4_acl.c include/linux/nfs4_acl.h fs/nfs4_sid.c include/linux/nfs4_sid.h"
           ls fs/nfs/nfs4acl.o fs/nfs4_acl.o
           fail=0
           for k in W1 W2 W3 sparse kdoc; do
@@ -114,6 +114,6 @@ jobs:
             git -c user.name=ci -c user.email=ci@invalid am -q "$p"
             run "$(basename $p | cut -c1-4)" y/y m/m y/m m/y y/n n/y y/y/CONFIG_NFSD_V4=n
           done
-          run tmpfs n/n/CONFIG_TMPFS_XATTR=y/CONFIG_TMPFS_NFS4_ACL=y m/m/CONFIG_TMPFS_XATTR=y/CONFIG_TMPFS_NFS4_ACL=y
+          run tmpfs n/n/CONFIG_TMPFS_XATTR=y/CONFIG_TMPFS_NFS4_ACL=y m/m/CONFIG_TMPFS_XATTR=y/CONFIG_TMPFS_NFS4_ACL=y y/y/CONFIG_TMPFS_XATTR=y/CONFIG_TMPFS_NFS4_ACL=y/CONFIG_FS_NFS4_SID=y
           run final m/n n/m y/y/CONFIG_NFSD_V4_POSIX_ACLS=y m/m/CONFIG_NFSD_V4_POSIX_ACLS=y
           exit $rc

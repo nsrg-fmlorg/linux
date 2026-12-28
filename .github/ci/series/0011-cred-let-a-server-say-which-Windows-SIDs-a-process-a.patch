@@ -1,0 +1,489 @@
+From 58073f27a28608627f0f877e97ff486c333c39d8 Mon Sep 17 00:00:00 2001
+From: Showta Ishizaki <zakinko@snowrabbit.org>
+Date: Tue, 29 Dec 2026 08:58:04 +0900
+Subject: [PATCH 11/12] cred: let a server say which Windows SIDs a process
+ acts with
+
+A file server for Windows clients knows the SIDs of the user that it acts
+for, and an ACL can name a user or group that has no local id by its SID.
+To check such an ACL, the kernel has to know the caller's SIDs.
+
+Add them to struct cred, as a list that does not change and is shared
+between copies, like group_info.  prctl(PR_SET_NFS4_SIDS) sets it, with
+the capabilities that setuid() and setgroups() take together.
+
+The list says whose it is, and does not count for another fsuid.  So a
+process that changes to another user does not take it along, and nothing
+that changes ids has to know about it.
+
+It also says if it is complete.  Without that, a group that the server
+could not look up would silently be one that the user is not in.
+
+Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
+---
+ fs/Kconfig                    |  10 ++
+ fs/Makefile                   |   1 +
+ fs/nfs4_sid.c                 | 198 ++++++++++++++++++++++++++++++++++
+ include/linux/cred.h          |   3 +
+ include/linux/nfs4_sid.h      |  86 +++++++++++++++
+ include/uapi/linux/nfs4_sid.h |  21 ++++
+ include/uapi/linux/prctl.h    |   6 ++
+ kernel/cred.c                 |  10 ++
+ kernel/sys.c                  |   4 +
+ 9 files changed, 339 insertions(+)
+ create mode 100644 fs/nfs4_sid.c
+ create mode 100644 include/linux/nfs4_sid.h
+ create mode 100644 include/uapi/linux/nfs4_sid.h
+
+diff --git a/fs/Kconfig b/fs/Kconfig
+index c3ef90dde..ddde215fd 100644
+--- a/fs/Kconfig
++++ b/fs/Kconfig
+@@ -108,6 +108,16 @@ config FS_POSIX_ACL
+ config FS_NFS4_ACL
+ 	def_bool n
+ 
++config FS_NFS4_SID
++	bool "Windows security identifiers in NFSv4 ACLs"
++	depends on FS_NFS4_ACL
++	help
++	  This lets an NFSv4 ACL that the VFS evaluates name users and groups
++	  of a Windows domain by their SID, also those without a local id.  A
++	  server such as Samba tells the kernel which SIDs a user has.
++
++	  If unsure, say N.
++
+ config EXPORTFS
+ 	tristate
+ 
+diff --git a/fs/Makefile b/fs/Makefile
+index 17147f1ab..3a7bf2da4 100644
+--- a/fs/Makefile
++++ b/fs/Makefile
+@@ -44,6 +44,7 @@ obj-$(CONFIG_FS_STACK)		+= backing-file.o
+ obj-$(CONFIG_FS_MBCACHE)	+= mbcache.o
+ obj-$(CONFIG_FS_POSIX_ACL)	+= posix_acl.o
+ obj-$(CONFIG_FS_NFS4_ACL)	+= nfs4_acl.o
++obj-$(CONFIG_FS_NFS4_SID)	+= nfs4_sid.o
+ obj-$(CONFIG_NFS_COMMON)	+= nfs_common/
+ obj-$(CONFIG_COREDUMP)		+= coredump.o
+ obj-$(CONFIG_SYSCTL)		+= drop_caches.o sysctls.o
+diff --git a/fs/nfs4_sid.c b/fs/nfs4_sid.c
+new file mode 100644
+index 000000000..06cf3e3e1
+--- /dev/null
++++ b/fs/nfs4_sid.c
+@@ -0,0 +1,198 @@
++// SPDX-License-Identifier: GPL-2.0-only
++/*
++ * Windows security identifiers in NFSv4 ACLs.
++ *
++ * A user or group from a Windows domain need not have a local id, and the id it
++ * has can change.  An ACE can name it by its SID then.  Who has which SIDs is
++ * known to the server that authenticated the user, which tells the kernel with
++ * prctl(PR_SET_NFS4_SIDS) before it acts for the user.
++ */
++
++#include <linux/bsearch.h>
++#include <linux/capability.h>
++#include <linux/cred.h>
++#include <linux/ctype.h>
++#include <linux/mm.h>
++#include <linux/nfs4_sid.h>
++#include <linux/slab.h>
++#include <linux/sort.h>
++#include <linux/string.h>
++#include <linux/uaccess.h>
++#include <linux/unaligned.h>
++#include <linux/user_namespace.h>
++
++/* MS-DTYP 2.4.1: SECURITY_WORLD_SID_AUTHORITY, SECURITY_CREATOR_SID_AUTHORITY */
++#define NFS4_SID_AUTHORITY_WORLD	1
++#define NFS4_SID_AUTHORITY_CREATOR	3
++
++static int nfs4_sid_cmp(const void *a, const void *b)
++{
++	return memcmp(a, b, sizeof(struct nfs4_sid));
++}
++
++void nfs4_sid_list_free(struct nfs4_sid_list *list)
++{
++	kvfree(list);
++}
++
++/**
++ * nfs4_set_sids - set the SIDs that this thread acts with, for prctl()
++ * @uid: whose SIDs these are, in the caller's user namespace
++ * @usids: the user's own SID and those of all its groups
++ * @nr: number of them, 0 for no list
++ * @flags: NFS4_SIDS_COMPLETE if none is missing
++ *
++ * The caller vouches for them as it does with setuid() and setgroups().  SIDs
++ * have no user namespaces, so this takes the capabilities in the initial one.
++ *
++ * Return: 0 or a negative errno
++ */
++int nfs4_set_sids(uid_t uid, const struct nfs4_sid __user *usids,
++		  unsigned long nr, unsigned long flags)
++{
++	struct nfs4_sid_list *list = NULL;
++	struct cred *new;
++	int error, i, j;
++
++	if (!capable(CAP_SETUID) || !capable(CAP_SETGID))
++		return -EPERM;
++	if (nr > NFS4_SIDS_MAX || flags & ~NFS4_SIDS_COMPLETE || (!nr && flags))
++		return -EINVAL;
++	if (nr) {
++		list = kvzalloc(struct_size(list, sids, nr), GFP_KERNEL_ACCOUNT);
++		if (!list)
++			return -ENOMEM;
++		refcount_set(&list->usage, 1);
++		list->nr = nr;
++		list->complete = flags & NFS4_SIDS_COMPLETE;
++		list->uid = make_kuid(current_user_ns(), uid);
++		error = -EINVAL;
++		if (!uid_valid(list->uid))
++			goto fail;
++		error = -EFAULT;
++		if (copy_from_user(list->sids, usids, nr * sizeof(*usids)))
++			goto fail;
++		error = -EINVAL;
++		for (i = 0; i < nr; i++) {
++			const struct nfs4_sid *sid = &list->sids[i];
++
++			if (sid->revision != 1 || !sid->num_sub ||
++			    sid->num_sub > NFS4_SID_MAX_SUB)
++				goto fail;
++			for (j = sid->num_sub; j < NFS4_SID_MAX_SUB; j++)
++				if (sid->sub[j])
++					goto fail;
++		}
++		sort(list->sids, nr, sizeof(*list->sids), nfs4_sid_cmp, NULL);
++	}
++	error = -ENOMEM;
++	new = prepare_creds();
++	if (!new)
++		goto fail;
++	nfs4_sid_list_put(new->nfs4_sids);
++	new->nfs4_sids = list;
++	return commit_creds(new);
++fail:
++	kvfree(list);
++	return error;
++}
++
++/**
++ * nfs4_sid_match - whether the caller has a SID
++ * @sid: the SID
++ *
++ * Does not sleep.  After a change of the fsuid the list is of somebody else,
++ * and it is as if there was none.
++ *
++ * Return: NFS4_SID_YES, NFS4_SID_NO, or NFS4_SID_UNKNOWN if @sid is not in the
++ * list and the list does not say that it is complete, or there is no list
++ */
++enum nfs4_sid_match nfs4_sid_match(const struct nfs4_sid *sid)
++{
++	const struct nfs4_sid_list *list = current_cred()->nfs4_sids;
++
++	if (!list || !uid_eq(list->uid, current_fsuid()))
++		return NFS4_SID_UNKNOWN;
++	if (bsearch(sid, list->sids, list->nr, sizeof(*sid), nfs4_sid_cmp))
++		return NFS4_SID_YES;
++	return list->complete ? NFS4_SID_NO : NFS4_SID_UNKNOWN;
++}
++
++/* A decimal number after a "-", without a leading zero. */
++static int nfs4_sid_number(const char **str, const char *end, u64 max, u64 *val)
++{
++	const char *p = *str;
++	u64 n = 0;
++
++	if (end - p < 2 || *p++ != '-' || !isdigit(*p))
++		return -EINVAL;
++	if (*p == '0' && end - p > 1 && isdigit(p[1]))
++		return -EINVAL;
++	/* @max is far below what overflows here. */
++	for (; p < end && isdigit(*p); p++) {
++		n = n * 10 + (*p - '0');
++		if (n > max)
++			return -EINVAL;
++	}
++	*val = n;
++	*str = p;
++	return 0;
++}
++
++/**
++ * nfs4_sid_parse - make a SID from its text form
++ * @sid: the result
++ * @str: "S-1-", the authority and 1 to 15 sub-authorities, all decimal
++ * @len: length of @str, which need not end in a NUL
++ *
++ * There is one way to write a SID, so that it is shown as it was set.
++ *
++ * Everyone, and the owner and group that a SID stands in for, are written as
++ * the special who values of NFSv4.  No user has these in a list, so an ACE with
++ * such a SID would not do what it says.
++ *
++ * Return: 0 or -EINVAL
++ */
++int nfs4_sid_parse(struct nfs4_sid *sid, const char *str, size_t len)
++{
++	const char *end = str + len;
++	u64 val;
++
++	memset(sid, 0, sizeof(*sid));
++	if (len < 3 || memcmp(str, "S-1", 3))
++		return -EINVAL;
++	str += 3;
++	if (nfs4_sid_number(&str, end, BIT_ULL(48) - 1, &val) ||
++	    val == NFS4_SID_AUTHORITY_WORLD ||
++	    val == NFS4_SID_AUTHORITY_CREATOR)
++		return -EINVAL;
++	sid->revision = 1;
++	put_unaligned_be48(val, sid->authority);
++	do {
++		if (sid->num_sub == NFS4_SID_MAX_SUB ||
++		    nfs4_sid_number(&str, end, U32_MAX, &val))
++			return -EINVAL;
++		sid->sub[sid->num_sub++] = cpu_to_le32(val);
++	} while (str < end);
++	return 0;
++}
++
++/**
++ * nfs4_sid_print - write the text form of a SID
++ * @sid: the SID
++ * @buf: where to
++ * @size: size of @buf, for which NFS4_SID_STRSIZE is always enough
++ *
++ * Return: the length without the NUL
++ */
++int nfs4_sid_print(const struct nfs4_sid *sid, char *buf, size_t size)
++{
++	int len, i;
++
++	len = scnprintf(buf, size, "S-1-%llu",
++			get_unaligned_be48(sid->authority));
++	for (i = 0; i < sid->num_sub; i++)
++		len += scnprintf(buf + len, size - len, "-%u",
++				 le32_to_cpu(sid->sub[i]));
++	return len;
++}
+diff --git a/include/linux/cred.h b/include/linux/cred.h
+index 49c26af37..c9701e7b0 100644
+--- a/include/linux/cred.h
++++ b/include/linux/cred.h
+@@ -143,6 +143,9 @@ struct cred {
+ 	struct user_namespace *user_ns; /* user_ns the caps and keyrings are relative to. */
+ 	struct ucounts *ucounts;
+ 	struct group_info *group_info;	/* supplementary groups for euid/fsgid */
++#ifdef CONFIG_FS_NFS4_SID
++	struct nfs4_sid_list *nfs4_sids; /* Windows SIDs, NULL if unknown */
++#endif
+ 	/* RCU deletion */
+ 	union {
+ 		int non_rcu;			/* Can we skip RCU deletion? */
+diff --git a/include/linux/nfs4_sid.h b/include/linux/nfs4_sid.h
+new file mode 100644
+index 000000000..06de9a3f0
+--- /dev/null
++++ b/include/linux/nfs4_sid.h
+@@ -0,0 +1,86 @@
++/* SPDX-License-Identifier: GPL-2.0 */
++/*
++ * Windows security identifiers in NFSv4 ACLs, and the ones that a process
++ * acts with.
++ */
++#ifndef _LINUX_NFS4_SID_H
++#define _LINUX_NFS4_SID_H
++
++#include <linux/refcount.h>
++#include <linux/types.h>
++#include <linux/uidgid_types.h>
++#include <uapi/linux/nfs4_sid.h>
++
++/* "S-1-", the authority, and "-" with each sub-authority; a NUL */
++#define NFS4_SID_STRSIZE	(4 + 15 + NFS4_SID_MAX_SUB * 11 + 1)
++
++/**
++ * struct nfs4_sid_list - the SIDs that a process acts with
++ * @usage: references, one from each struct cred
++ * @uid: whose SIDs these are.  With another fsuid the list does not count.
++ * @complete: no SID of the user is missing
++ * @nr: number of @sids
++ * @sids: sorted by nfs4_sid_cmp()
++ *
++ * It never changes once it is in a struct cred.
++ */
++struct nfs4_sid_list {
++	refcount_t	usage;
++	kuid_t		uid;
++	bool		complete;
++	u32		nr;
++	struct nfs4_sid	sids[] __counted_by(nr);
++};
++
++enum nfs4_sid_match {
++	NFS4_SID_NO,
++	NFS4_SID_YES,
++	NFS4_SID_UNKNOWN,	/* nobody has told the kernel */
++};
++
++#ifdef CONFIG_FS_NFS4_SID
++void nfs4_sid_list_free(struct nfs4_sid_list *list);
++
++static inline void nfs4_sid_list_get(struct nfs4_sid_list *list)
++{
++	if (list)
++		refcount_inc(&list->usage);
++}
++
++static inline void nfs4_sid_list_put(struct nfs4_sid_list *list)
++{
++	if (list && refcount_dec_and_test(&list->usage))
++		nfs4_sid_list_free(list);
++}
++
++int nfs4_set_sids(uid_t uid, const struct nfs4_sid __user *usids,
++		  unsigned long nr, unsigned long flags);
++enum nfs4_sid_match nfs4_sid_match(const struct nfs4_sid *sid);
++int nfs4_sid_parse(struct nfs4_sid *sid, const char *str, size_t len);
++int nfs4_sid_print(const struct nfs4_sid *sid, char *buf, size_t size);
++#else
++static inline int nfs4_set_sids(uid_t uid, const struct nfs4_sid __user *usids,
++				unsigned long nr, unsigned long flags)
++{
++	return -EINVAL;
++}
++
++static inline enum nfs4_sid_match nfs4_sid_match(const struct nfs4_sid *sid)
++{
++	return NFS4_SID_UNKNOWN;
++}
++
++static inline int nfs4_sid_parse(struct nfs4_sid *sid, const char *str,
++				 size_t len)
++{
++	return -EINVAL;
++}
++
++static inline int nfs4_sid_print(const struct nfs4_sid *sid, char *buf,
++				 size_t size)
++{
++	return 0;
++}
++#endif
++
++#endif /* _LINUX_NFS4_SID_H */
+diff --git a/include/uapi/linux/nfs4_sid.h b/include/uapi/linux/nfs4_sid.h
+new file mode 100644
+index 000000000..42ef48b82
+--- /dev/null
++++ b/include/uapi/linux/nfs4_sid.h
+@@ -0,0 +1,21 @@
++/* SPDX-License-Identifier: GPL-2.0 WITH Linux-syscall-note */
++#ifndef _UAPI_LINUX_NFS4_SID_H
++#define _UAPI_LINUX_NFS4_SID_H
++
++#include <linux/types.h>
++
++#define NFS4_SID_MAX_SUB	15
++
++/* A Windows security identifier, MS-DTYP 2.4.2.2.  Unused @sub are zero. */
++struct nfs4_sid {
++	__u8	revision;	/* 1 */
++	__u8	num_sub;
++	__u8	authority[6];	/* big endian */
++	__le32	sub[NFS4_SID_MAX_SUB];
++};
++
++/* For PR_SET_NFS4_SIDS */
++#define NFS4_SIDS_COMPLETE	0x01	/* no SID of the user is missing */
++#define NFS4_SIDS_MAX		4096
++
++#endif /* _UAPI_LINUX_NFS4_SID_H */
+diff --git a/include/uapi/linux/prctl.h b/include/uapi/linux/prctl.h
+index b6ec6f693..e7c332cb5 100644
+--- a/include/uapi/linux/prctl.h
++++ b/include/uapi/linux/prctl.h
+@@ -416,4 +416,10 @@ struct prctl_mm_map {
+ # define PR_CFI_DISABLE		_BITUL(1)
+ # define PR_CFI_LOCK		_BITUL(2)
+ 
++/*
++ * Set the Windows SIDs that this thread acts with: the uid they belong to, an
++ * array of struct nfs4_sid, its length and NFS4_SIDS_* flags.
++ */
++#define PR_SET_NFS4_SIDS	82
++
+ #endif /* _LINUX_PRCTL_H */
+diff --git a/kernel/cred.c b/kernel/cred.c
+index d01df40a9..135e1444b 100644
+--- a/kernel/cred.c
++++ b/kernel/cred.c
+@@ -14,6 +14,7 @@
+ #include <linux/sched/coredump.h>
+ #include <linux/key.h>
+ #include <linux/keyctl.h>
++#include <linux/nfs4_sid.h>
+ #include <linux/init_task.h>
+ #include <linux/security.h>
+ #include <linux/binfmts.h>
+@@ -55,6 +56,9 @@ static void put_cred_rcu(struct rcu_head *rcu)
+ 	key_put(cred->request_key_auth);
+ 	if (cred->group_info)
+ 		put_group_info(cred->group_info);
++#ifdef CONFIG_FS_NFS4_SID
++	nfs4_sid_list_put(cred->nfs4_sids);
++#endif
+ 	free_uid(cred->user);
+ 	if (cred->ucounts)
+ 		put_ucounts(cred->ucounts);
+@@ -194,6 +198,9 @@ struct cred *prepare_creds(void)
+ 	new->non_rcu = 0;
+ 	atomic_long_set(&new->usage, 1);
+ 	get_group_info(new->group_info);
++#ifdef CONFIG_FS_NFS4_SID
++	nfs4_sid_list_get(new->nfs4_sids);
++#endif
+ 	get_uid(new->user);
+ 	get_user_ns(new->user_ns);
+ 
+@@ -579,6 +586,9 @@ struct cred *prepare_kernel_cred(struct task_struct *daemon)
+ 	get_uid(new->user);
+ 	get_user_ns(new->user_ns);
+ 	get_group_info(new->group_info);
++#ifdef CONFIG_FS_NFS4_SID
++	nfs4_sid_list_get(new->nfs4_sids);
++#endif
+ 
+ #ifdef CONFIG_KEYS
+ 	new->session_keyring = NULL;
+diff --git a/kernel/sys.c b/kernel/sys.c
+index 755bfa5cc..7626e2ce5 100644
+--- a/kernel/sys.c
++++ b/kernel/sys.c
+@@ -66,6 +66,7 @@
+ #include <linux/uidgid.h>
+ #include <linux/cred.h>
+ 
++#include <linux/nfs4_sid.h>
+ #include <linux/nospec.h>
+ 
+ #include <linux/kmsg_dump.h>
+@@ -2910,6 +2911,9 @@ SYSCALL_DEFINE5(prctl, int, option, unsigned long, arg2, unsigned long, arg3,
+ 		if (arg3 & PR_CFI_LOCK && !(arg3 & PR_CFI_DISABLE))
+ 			error = arch_prctl_lock_branch_landing_pad_state(me);
+ 		break;
++	case PR_SET_NFS4_SIDS:
++		error = nfs4_set_sids(arg2, (void __user *)arg3, arg4, arg5);
++		break;
+ 	default:
+ 		trace_task_prctl_unknown(option, arg2, arg3, arg4, arg5);
+ 		error = -EINVAL;
+-- 
+2.54.0 (Apple Git-157)
+

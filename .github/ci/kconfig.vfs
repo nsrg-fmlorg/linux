@@ -1,3 +1,4 @@
 # Only with the series, so not in kconfig, which the base has to take too.
 CONFIG_TMPFS_XATTR=y
 CONFIG_TMPFS_NFS4_ACL=y
+CONFIG_FS_NFS4_SID=y
