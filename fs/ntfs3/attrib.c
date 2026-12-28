@@ -3048,7 +3048,7 @@ int attr_insert_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
 	next_svcn = le64_to_cpu(attr->nres.evcn) + 1;
 
 	while ((attr = ni_enum_attr_ex(ni, attr, &le, &mi)) &&
-	       attr->type == ATTR_DATA && !attr->name_len) {
+	       attr_is_file_data(ni, attr)) {
 		if (!attr->non_res) {
 			err = -EINVAL;
 			goto bad_inode;
@@ -3147,7 +3147,7 @@ undo_insert_range:
 		goto bad_inode;
 
 	while ((attr = ni_enum_attr_ex(ni, attr, &le, &mi)) &&
-	       attr->type == ATTR_DATA && !attr->name_len) {
+	       attr_is_file_data(ni, attr)) {
 		if (!attr->non_res)
 			goto bad_inode;
 		le64_sub_cpu(&attr->nres.svcn, len);
