@@ -32,10 +32,31 @@ def segs(name):
 WHAT = ('all of the first', 'the first and 10 more', 'all but one of the first', '10 around the border', 'the first two', 'the first two and 10 more', 'all but 5 of the first and the second',
 	'all but 5 of the first, the second and 5', 'the second', 'all but the last cluster', 'insert at 0', 'insert at the border')
 
+def sparse_stream():
+	"""f with a sparse f:s: ntfs-3g marks a stream sparse when it gets a hole.  ntfs3 empties it and keeps the flag."""
+	g3(); put(M + '/f', b''); fd = os.open(M + '/f:s', os.O_WRONLY | os.O_CREAT); os.pwrite(fd, b'x', 8 << 20); os.close(fd); g3um()
+	mnt('ads'); os.truncate(M + '/f:s', 0); os.sync(); um()
+
+def sflags(name):
+	"""The flags of the named $DATA attributes of a file."""
+	v = Vol(IMG); o = []
+	n, _ = base_of(v, name)
+	for r in range(24, 4000):
+		try:
+			q = v.rec(r)
+		except SystemExit:
+			break
+		if q[:4] == b'FILE' and q[0x16] & 1 and (r == n or struct.unpack_from('<Q', q, 0x20)[0] & 0xffffffffffff == n):
+			o += ['%#x' % struct.unpack_from('<H', t['raw'], 0x0c)[0] for t in attrs(q) if t['type'] == 0x80 and t['raw'][9] and not struct.unpack_from('<Q', t['raw'], 0x10)[0] * t['nonres']]
+	v.f.close()
+	return o
+
 def collapse(kind, opt, nm):
 	"""Collapse and insert ranges at the borders of the segments of a file, then grow and shrink it."""
 	for what in WHAT:
 		fresh('128M'); want = b''; by3g = nm != 'f' and not LIST		# ntfs3 without the patches for lists cannot write such a stream
+		if 'sparse stream' == kind:
+			sparse_stream()
 		g3() if by3g else mnt(opt); p = M + '/' + nm; err(lambda: open(M + '/f', 'x').close())
 		with open(p, 'wb', 0) as f, open(M + '/g', 'wb', 0) as g:
 			for i in range(900):
@@ -44,6 +65,8 @@ def collapse(kind, opt, nm):
 					h.write(b); by3g or os.fsync(h.fileno())
 				want += b
 		os.sync(); g3um() if by3g else um(); s0 = segs('f')
+		if nm != 'f' and what == WHAT[0]:
+			note('  flags of the stream: %s' % sflags('f'))
 		if len(s0) < 3:
 			note('  %s: only %s' % (kind, s0)); break
 		n = s0[0][1] + 1; n2 = s0[1][1] + 1
@@ -66,6 +89,38 @@ def collapse(kind, opt, nm):
 def s_coll(): collapse('normal', '', 'f')
 def s_collsp(): collapse('sparse', 'sparse', 'f')
 def s_collst(): collapse('stream', 'ads', 'f:s')
+
+def s_collss(): collapse('sparse stream', 'ads,sparse', 'f:s')
+
+def shole(kind, nm):
+	"""Punch holes into a stream or file with many segments and write into them, each time followed by a new mount."""
+	for off, l in ((-40, 20), (-20, 40), (20, 20), (-3, 1), (0, 1), (100, 10)):
+		fresh('128M'); kind == 'stream' and sparse_stream(); mnt('ads,sparse'); p = M + '/' + nm; want = bytearray(); err(lambda: open(M + '/f', 'x').close())
+		with open(p, 'wb', 0) as f, open(M + '/g', 'wb', 0) as g:
+			for i in range(900):
+				b = A[(i * C + 7) % (1 << 19):][:C]
+				for h in (f, g):
+					h.write(b); os.fsync(h.fileno())
+				want += b
+		os.sync(); um(); s0 = segs('f'); res = []; fl = sflags('f')
+		def chk():
+			a = err(lambda: open(p, 'rb').read() == bytes(want)); os.sync(); um(); mnt('ads,sparse,force'); return '%s, after a new mount %s' % (a, err(lambda: open(p, 'rb').read() == bytes(want)))
+		mnt('ads,sparse')
+		for q in s0[1:]:
+			o = q[0] + off; fd = os.open(p, os.O_WRONLY); r = err(lambda: d.falloc(fd, d.KEEP | d.PUNCH, o * C, l * C)); os.close(fd)
+			if r in ('ok', None, 0):
+				want[o * C:(o + l) * C] = bytes(l * C)
+			res.append('punch %s %s' % (r, chk()))
+			for j in range(o, o + l, 2):
+				fd = os.open(p, os.O_WRONLY); b = B[j * C % (1 << 18):][:C]; r = err(lambda: os.pwrite(fd, b, j * C)); os.close(fd)
+				if r == C:
+					want[j * C:(j + 1) * C] = b
+			res.append('writes %s %s' % (r, chk()))
+		um(); st = d.st(); bad = not st.startswith(CLEAN) or any('True, after a new mount True' not in x for x in res)
+		note('  %s%s (flags %s), %d clusters at %d from the start of each later segment: %s -> %s; %s; %s' % ('BAD ' if bad else '', kind, fl, l, off, [q[:2] for q in s0], [q[:2] for q in segs('f')], '; '.join(res), st)); dmesg(BADMSG, 6)
+
+def s_shole(): shole('file', 'f')
+def s_sholest(): shole('stream', 'f:s')
 
 def run(c):
 	"""Without the options that sh() adds."""
