@@ -983,8 +983,11 @@ set_new_fa:
 		/*
 		 * Thanks Mark Harmstone:
 		 * Keep directory bit consistency.
+		 * A symlink to a directory has the bit too.
 		 */
-		if (S_ISDIR(inode->i_mode))
+		if (S_ISDIR(inode->i_mode) ||
+		    (S_ISLNK(inode->i_mode) &&
+		     (ni->std_fa & FILE_ATTRIBUTE_DIRECTORY)))
 			new_fa |= FILE_ATTRIBUTE_DIRECTORY;
 		else
 			new_fa &= ~FILE_ATTRIBUTE_DIRECTORY;
