@@ -494,6 +494,36 @@ def s_ncase():
 		bad = a != b or ('nocase' in opt and any('No such' in x for x in b))
 		note('  %s-o %s: %s; after a new mount %s; creating FILE with O_EXCL: %s; names %s' % ('BAD ' if bad else '', opt, a, 'the same' if a == b else b, c, l)); dmesg(BADMSG, 4)
 
+def s_ncase5():
+	"""Names of one directory that differ only in case, made without nocase, then used with nocase: two names of one file, and two files."""
+	plain = 'mount -t ntfs3 -o loop %s %s' % (IMG, M); m = 'mount -t ntfs3 -o loop,nocase %s %s' % (IMG, M)
+	rd = lambda n: err(lambda: open(M + '/' + n, 'rb').read().decode())
+	def state():
+		"""Without nocase: what the directory lists, and what each of those names opens."""
+		run(plain); o = {n: rd(n) for n in sorted(os.listdir(M)) if n != 'System Volume Information'}; l = {n: os.lstat(M + '/' + n).st_nlink for n in o if 'No such' not in str(o[n])}; run('umount ' + M)
+		return 'listed and opened without nocase %s, link counts %s; %s' % (o, l, d.st())
+	def two_names(what, warm, f):
+		fresh('64M'); run(plain); put(M + '/file', b'x'); os.link(M + '/file', M + '/FILE'); run('umount ' + M); run(m)
+		w = [rd(n) for n in warm]; r = err(f); left = sorted(n for n in os.listdir(M) if n != 'System Volume Information'); run('umount ' + M)
+		note('  one file named file and FILE; %s%s: %s; nocase lists %s; %s' % ('after reading %s, ' % '/'.join(warm) if warm else 'after a new mount, ', what, r, left, state())); dmesg(BADMSG, 6)
+	for warm in ((), ('file',), ('FILE',), ('file', 'FILE')):
+		two_names('unlink FILE', warm, lambda: os.unlink(M + '/FILE'))
+		two_names('unlink file', warm, lambda: os.unlink(M + '/file'))
+	two_names('unlink File', (), lambda: os.unlink(M + '/File'))
+	two_names('rename FILE to other', (), lambda: os.rename(M + '/FILE', M + '/other'))
+	two_names('rename file to other', (), lambda: os.rename(M + '/file', M + '/other'))
+	for first in ('a', 'A'):
+		fresh('64M'); run(plain)
+		for n in (first, 'aA'.replace(first, '')):
+			put(M + '/' + n, b'the file ' + n.encode())
+		run('umount ' + M); run(m); cold = {n: rd(n) for n in ('A', 'a')}; again = {n: rd(n) for n in ('A', 'a')}; r = err(lambda: os.unlink(M + '/A')); run('umount ' + M)
+		note('  two files a and A (%s made first); after a new mount with nocase: %s, again %s; unlink A: %s; %s' % (first, cold, again, r, state())); dmesg(BADMSG, 6)
+		fresh('64M'); run(plain)
+		for n in (first, 'aA'.replace(first, '')):
+			put(M + '/' + n, b'the file ' + n.encode())
+		run('umount ' + M); run(m); cold = {n: rd(n) for n in ('a', 'A')}; r = err(lambda: os.unlink(M + '/a')); run('umount ' + M)
+		note('  two files a and A (%s made first); after a new mount with nocase, a first: %s; unlink a: %s; %s' % (first, cold, r, state())); dmesg(BADMSG, 6)
+
 def s_ncase2():
 	"""After a new mount with nocase, a cold lookup by the other case, then unlink, rename and an overwriting rename; a hard-linked alias must keep its other name."""
 	m = 'mount -t ntfs3 -o loop,nocase %s %s' % (IMG, M)
