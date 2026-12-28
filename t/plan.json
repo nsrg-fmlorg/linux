@@ -2,8 +2,9 @@
  "c": ["nc"],
  "w": false,
  "x": [
-  { "c": "nc", "k": "nplainm", "t": "k7", "s": "ncase ncase2" },
-  { "c": "nc", "k": "nnc2m", "t": "k7", "s": "ncase ncase2" }
+  { "c": "nc", "k": "nplainm", "t": "k7", "s": "ncase3" },
+  { "c": "nc", "k": "nncfm", "t": "k7", "s": "ncase3 ncase2" },
+  { "c": "nc", "k": "nnc2m", "t": "k7", "s": "ncase ncase2 ncase3" }
  ],
  "b": []
 }

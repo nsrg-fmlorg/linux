@@ -1,23 +1,31 @@
-diff --git a/fs/ntfs3/inode.c b/fs/ntfs3/inode.c
-index 3bb327122..4f320cebf 100644
---- a/fs/ntfs3/inode.c
-+++ b/fs/ntfs3/inode.c
-@@ -223,9 +223,17 @@ static int ntfs_read_mft(struct inode *inode, const struct cpu_str *name,
- 			goto next_attr;
+diff --git a/fs/ntfs3/frecord.c b/fs/ntfs3/frecord.c
+index e0a1aa6b6..906454b7a 100644
+--- a/fs/ntfs3/frecord.c
++++ b/fs/ntfs3/frecord.c
+@@ -1645,8 +1645,17 @@ struct ATTR_FILE_NAME *ni_fname_name(struct ntfs_inode *ni,
+ {
+ 	struct ATTRIB *attr = NULL;
+ 	struct ATTR_FILE_NAME *fname;
++	struct ntfs_sb_info *sbi;
++	const u16 *upcase;
  
- 		links += 1;
-+		/*
-+		 * With "nocase" the index gives the entry for any case.  Use
-+		 * the upcase table only once the root is set up: the system
-+		 * files looked up by name while mounting (before $UpCase is
-+		 * read) must not reach the table before it is filled.
-+		 */
- 		if (name && name->len == fname->name_len &&
- 		    !ntfs_cmp_names_cpu(name, (struct le_str *)&fname->name_len,
--					NULL, false))
-+					sbi->options->nocase && sb->s_root ?
-+						sbi->upcase : NULL,
-+					false))
- 			is_match = true;
+ 	ni = ni->base;
++	sbi = ni->mi.sbi;
++	/*
++	 * With "nocase" the directory index finds the entry regardless of
++	 * case, so the name handed down here can differ in case from the one
++	 * in the record.  Compare with the upcase table, as the lookup does.
++	 */
++	upcase = sbi->options->nocase ? sbi->upcase : NULL;
+ 	if (le)
+ 		*le = NULL;
  
- 		goto next_attr;
+@@ -1669,7 +1678,7 @@ struct ATTR_FILE_NAME *ni_fname_name(struct ntfs_inode *ni,
+ 	if (uni->len != fname->name_len)
+ 		goto next;
+ 
+-	if (ntfs_cmp_names(uni->name, uni->len, fname->name, uni->len, NULL,
++	if (ntfs_cmp_names(uni->name, uni->len, fname->name, uni->len, upcase,
+ 			   false))
+ 		goto next;
+ 	return fname;

@@ -530,6 +530,28 @@ def s_ncase2():
 		note('  ' + x)
 	dmesg(BADMSG, 10)
 
+def s_ncase3():
+	"""The ni_fname_name() side alone: with the inode already cached (hard-link alias), remove and rename by the other case."""
+	m = 'mount -t ntfs3 -o loop,nocase %s %s' % (IMG, M)
+	ok = lambda v: 'ok' if isinstance(v, (bytes, bytearray)) else v
+	out = []
+	# alias cached under the on-disk name, then unlink by the other case (no new mount)
+	fresh('64M'); run(m); put(M + '/file', b'x'); os.link(M + '/file', M + '/Second')
+	warm = err(lambda: open(M + '/Second', 'rb').read())	# cache the inode under the on-disk name
+	rm = err(lambda: os.unlink(M + '/SECOND'))		# other-case unlink of the cached inode
+	rest = err(lambda: open(M + '/file', 'rb').read())	# the other name must still open
+	left = sorted(os.listdir(M)); run('umount ' + M)
+	out.append('warm open Second %s; unlink SECOND %s; open file after %s; left %s' % (ok(warm), rm, ok(rest), left))
+	# cached inode, rename by the other case
+	fresh('64M'); run(m); put(M + '/file', b'x'); os.link(M + '/file', M + '/Second')
+	warm = err(lambda: open(M + '/Second', 'rb').read())
+	mv = err(lambda: os.rename(M + '/SECOND', M + '/third'))
+	left = sorted(os.listdir(M)); run('umount ' + M)
+	out.append('warm open Second %s; rename SECOND->third %s; left %s' % (ok(warm), mv, left))
+	for x in out:
+		note('  ' + x)
+	dmesg(BADMSG, 10)
+
 def s_punchal():
 	"""Holes that do not fill a frame, at the start of a frame and elsewhere: zero now and after a new mount?"""
 	for kind in ('made by ntfs3 with sparse', 'made sparse by ntfs-3g'):
