@@ -2430,7 +2430,7 @@ int ntfs_objid_remove(struct ntfs_sb_info *sbi, struct GUID *guid)
 
 	mutex_lock_nested(&ni->ni_lock, NTFS_INODE_MUTEX_OBJID);
 
-	err = indx_delete_entry(indx, ni, guid, sizeof(*guid), NULL);
+	err = indx_delete_entry(indx, ni, guid, sizeof(*guid), NULL, NULL);
 
 	mark_inode_dirty(&ni->vfs_inode);
 	ni_unlock(ni);
@@ -2488,7 +2488,8 @@ int ntfs_remove_reparse(struct ntfs_sb_info *sbi, __le32 rtag,
 	mutex_lock_nested(&ni->ni_lock, NTFS_INODE_MUTEX_REPARSE);
 
 	if (rtag) {
-		err = indx_delete_entry(indx, ni, &rkey, sizeof(rkey), NULL);
+		err = indx_delete_entry(indx, ni, &rkey, sizeof(rkey), NULL,
+					NULL);
 		goto out1;
 	}
 
@@ -2520,7 +2521,7 @@ int ntfs_remove_reparse(struct ntfs_sb_info *sbi, __le32 rtag,
 	fnd_put(fnd);
 	fnd = NULL;
 
-	err = indx_delete_entry(indx, ni, &rkey, sizeof(rkey), NULL);
+	err = indx_delete_entry(indx, ni, &rkey, sizeof(rkey), NULL, NULL);
 	if (err)
 		goto out;
 

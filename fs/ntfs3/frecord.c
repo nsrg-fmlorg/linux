@@ -2750,11 +2750,13 @@ int ni_remove_name(struct ntfs_inode *dir_ni, struct ntfs_inode *ni,
 	struct ATTR_FILE_NAME *fname;
 	struct ATTR_LIST_ENTRY *le;
 	struct mft_inode *mi;
+	struct MFT_REF ref;
 	u16 de_key_size = le16_to_cpu(de->key_size);
 	u8 name_type;
 
 	ni = ni->base;
 	*undo_step = 0;
+	mi_get_ref(&ni->mi, &ref);
 
 	/* Find name in record. */
 	mi_get_ref(&dir_ni->mi, &de_name->home);
@@ -2772,7 +2774,8 @@ int ni_remove_name(struct ntfs_inode *dir_ni, struct ntfs_inode *ni,
 	ntfs_set_state(sbi, NTFS_DIRTY_DIRTY);
 
 	/* Step 1: Remove name from directory. */
-	err = indx_delete_entry(&dir_ni->dir, dir_ni, fname, de_key_size, sbi);
+	err = indx_delete_entry(&dir_ni->dir, dir_ni, fname, de_key_size, sbi,
+				&ref);
 	if (err)
 		return err;
 
@@ -2793,7 +2796,7 @@ int ni_remove_name(struct ntfs_inode *dir_ni, struct ntfs_inode *ni,
 
 		/* Step 3: Remove paired name from directory. */
 		err = indx_delete_entry(&dir_ni->dir, dir_ni, fname,
-					de2_key_size, sbi);
+					de2_key_size, sbi, &ref);
 		if (err)
 			return err;
 
@@ -3109,7 +3112,10 @@ static bool ni_update_parent(struct ntfs_inode *ni, struct NTFS_DUP_INFO *dup,
 	struct ATTR_LIST_ENTRY *le = NULL;
 	struct ntfs_sb_info *sbi = ni->mi.sbi;
 	struct super_block *sb = sbi->sb;
+	struct MFT_REF ref;
 	bool re_dirty = false;
+
+	mi_get_ref(&ni->mi, &ref);
 
 	if (ni->mi.mrec->flags & RECORD_FLAG_DIR) {
 		dup->fa |= FILE_ATTRIBUTE_DIRECTORY;
@@ -3208,7 +3214,8 @@ static bool ni_update_parent(struct ntfs_inode *ni, struct NTFS_DUP_INFO *dup,
 			if (!ni_trylock(dir_ni)) {
 				re_dirty = true;
 			} else {
-				indx_update_dup(dir_ni, sbi, fname, dup, sync);
+				indx_update_dup(dir_ni, sbi, fname, &ref, dup,
+						sync);
 				ni_unlock(dir_ni);
 				memcpy(&fname->dup, dup, sizeof(fname->dup));
 				mi->dirty = true;
