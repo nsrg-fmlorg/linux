@@ -524,6 +524,34 @@ def s_ncase5():
 		run('umount ' + M); run(m); cold = {n: rd(n) for n in ('a', 'A')}; r = err(lambda: os.unlink(M + '/a')); run('umount ' + M)
 		note('  two files a and A (%s made first); after a new mount with nocase, a first: %s; unlink a: %s; %s' % (first, cold, r, state())); dmesg(BADMSG, 6)
 
+def s_ncase6():
+	"""Two files a and A of one directory, made without nocase. After a new mount with nocase, one action by one spelling on a fresh volume each time; then which file it reached."""
+	plain = 'mount -t ntfs3 -o loop %s %s' % (IMG, M); m = 'mount -t ntfs3 -o loop,nocase %s %s' % (IMG, M)
+	rd = lambda n: err(lambda: open(M + '/' + n, 'rb').read().decode())
+	def wr(n):
+		fd = os.open(M + '/' + n, os.O_WRONLY | os.O_TRUNC); os.write(fd, b'new'); os.close(fd)
+	def state():
+		dirty = ''
+		try:
+			run(plain)
+		except SystemExit:
+			dirty = 'volume dirty, mounted with force; '; run(plain.replace('loop', 'loop,force'))
+		o = {n: rd(n) for n in sorted(os.listdir(M)) if n != 'System Volume Information'}; run('umount ' + M)
+		return '%swithout nocase %s; %s' % (dirty, o, d.st())
+	acts = [('read %s', lambda n: rd(n)), ('unlink %s', lambda n: os.unlink(M + '/' + n)),
+		('rename %s to other', lambda n: os.rename(M + '/' + n, M + '/other')),
+		('write new to %s', wr), ('rename n over %s', lambda n: os.rename(M + '/n', M + '/' + n))]
+	for first in ('a', 'A'):
+		for warm in ((), ('A',), ('a',)):
+			for what, f in acts:
+				for n in ('a', 'A'):
+					fresh('64M'); run(plain)
+					for x in (first, 'aA'.replace(first, '')):
+						put(M + '/' + x, b'the file ' + x.encode())
+					put(M + '/n', b'the file n'); run('umount ' + M); run(m)
+					w = [rd(x) for x in warm]; r = err(lambda: f(n)); run('umount ' + M)
+					note('  %s made first; %s%s: %s; %s' % (first, 'after reading %s %s, ' % (warm[0], w) if warm else 'after a new mount, ', what % n, r, state())); dmesg(BADMSG, 6)
+
 def s_ncase2():
 	"""After a new mount with nocase, a cold lookup by the other case, then unlink, rename and an overwriting rename; a hard-linked alias must keep its other name."""
 	m = 'mount -t ntfs3 -o loop,nocase %s %s' % (IMG, M)

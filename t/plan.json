@@ -8,37 +8,26 @@
    "c": "nc",
    "k": "nplainm",
    "t": "k7",
-   "s": "ncase5 ncase3 ncase4"
-  },
-  {
-   "c": "nc",
-   "k": "nncom",
-   "t": "k7",
-   "s": "ncase5"
+   "s": "ncase6"
   },
   {
    "c": "nc",
    "k": "nncfm",
    "t": "k7",
-   "s": "ncase5 ncase2 ncase3 ncase4"
+   "s": "ncase6"
   },
   {
    "c": "nc",
    "k": "nnc2m",
    "t": "k7",
-   "s": "ncase ncase2 ncase3 ncase4 ncase5"
+   "s": "ncase6"
   },
   {
    "c": "nc",
-   "k": "nnc2m",
+   "k": "nncom",
    "t": "k7",
-   "s": "nameu dlink ncolon"
+   "s": "ncase6"
   }
  ],
- "b": [
-  {
-   "a": "s390",
-   "n": "nc"
-  }
- ]
+ "b": []
 }
