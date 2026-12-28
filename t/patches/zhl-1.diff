@@ -1,0 +1,56 @@
+From 561ef792355ad0c74dceaa5dbfdd0699831d45ad Mon Sep 17 00:00:00 2001
+From: Showta Ishizaki <zakinko@snowrabbit.org>
+Date: Tue, 29 Dec 2026 02:00:00 +0900
+Subject: [PATCH] fs/ntfs3: refuse a hard link to a symlink or junction to a
+ directory
+
+Windows keeps a symbolic link to a directory, and a junction, in an MFT
+record that is a directory with a reparse point.  ntfs3 shows it as a
+symlink, so the S_ISDIR() test in ntfs_link() lets it pass, and link()
+gives a directory record a second name.
+
+I made such hard links on a volume from Windows Server 2025, for two
+symbolic links to a directory and two junctions.  Back on Windows, one of
+the two names of each could not be opened any more, "The disk structure is
+corrupted and unreadable", while the other name still worked.  It was the
+same names in each of three runs.  chkdsk found no problems, so it does
+not repair them.
+
+Windows does not make such a link itself: "mklink /H" with a directory as
+the target fails with "Access is denied".
+
+Return -EPERM as for a directory.  A hard link to a symlink to a file,
+which is a file record, works as before.
+
+"cp -al" of a directory with such links now gets "Operation not
+permitted" for them and copies the rest.  Until now it made the links.
+
+Fixes: 4342306f0f0d ("fs/ntfs3: Add file operations and implementation")
+Cc: <stable@vger.kernel.org> # 7.3.x
+Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
+---
+This is the form on top of "fs/ntfs3: names of streams" v2, whose patch 5
+refuses link() on a stream just before this test.  It applies only where
+that patch is.
+
+ fs/ntfs3/namei.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/fs/ntfs3/namei.c b/fs/ntfs3/namei.c
+index 3f4645a41..1bc05bc91 100644
+--- a/fs/ntfs3/namei.c
++++ b/fs/ntfs3/namei.c
+@@ -287,6 +287,10 @@ static int ntfs_link(struct dentry *ode, struct inode *dir, struct dentry *de)
+ 		return -EOPNOTSUPP;
+ 	}
+ 
++	/* A symlink or junction to a directory is a directory record. */
++	if (ni->mi.mrec->flags & RECORD_FLAG_DIR)
++		return -EPERM;
++
+ 	if (inode->i_nlink >= NTFS_LINK_MAX)
+ 		return -EMLINK;
+ 
+-- 
+2.54.0 (Apple Git-157)
+

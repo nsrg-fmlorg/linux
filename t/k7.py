@@ -666,6 +666,28 @@ def s_ncase8():
 			run(mn); r = err(f); os.sync(); run('umount ' + M)
 			note('  files A and n; after a new mount with %s, %s: %s; %s' % (opt, what, r, after())); dmesg(BADMSG, 6)
 
+def s_ncase9():
+	"""With nocase and windows_names: a rename that fails after the target has been removed, where the target has a twin in the other case."""
+	plain = 'mount -t ntfs3 -o loop %s %s' % (IMG, M)
+	rd = lambda n: err(lambda: open(M + '/' + n, 'rb').read().decode())
+	def after():
+		dirty = ''
+		try:
+			run(plain)
+		except SystemExit:
+			dirty = 'volume dirty, mounted with force; '; run(plain.replace('loop', 'loop,force'))
+		o = {n: rd(n) for n in sorted(os.listdir(M)) if n != 'System Volume Information'}; run('umount ' + M)
+		r = sh('ntfsfix -n %s' % IMG, True)
+		return '%swithout the options %s; %s; ntfsfix -n: rc %d' % (dirty, o, d.st(), r.returncode)
+	for names in (('aux', 'AUX', 'x'), ('aux', 'x')):
+		for opt in ('nocase,windows_names', 'windows_names'):
+			for t in names[:-1]:
+				fresh('64M'); run(plain)
+				for n in names:
+					put(M + '/' + n, b'the file ' + n.encode())
+				run('umount ' + M); run('mount -t ntfs3 -o loop,%s %s %s' % (opt, IMG, M)); r = err(lambda: os.rename(M + '/x', M + '/' + t)); now = {n: rd(n) for n in names}; os.sync(); run('umount ' + M)
+				note('  files %s; with %s, rename x over %s: %s; then %s; %s' % ('/'.join(names), opt, t, r, now, after())); dmesg(BADMSG, 6)
+
 def s_ncase2():
 	"""After a new mount with nocase, a cold lookup by the other case, then unlink, rename and an overwriting rename; a hard-linked alias must keep its other name."""
 	m = 'mount -t ntfs3 -o loop,nocase %s %s' % (IMG, M)

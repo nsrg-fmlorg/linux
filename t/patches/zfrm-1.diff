@@ -1,0 +1,121 @@
+From cf8ffa8a900a037fdb372ccdfd5ab8498770d5f5 Mon Sep 17 00:00:00 2001
+From: Showta Ishizaki <zakinko@snowrabbit.org>
+Date: Mon, 28 Dec 2026 18:00:00 +0900
+Subject: [PATCH] fs/ntfs3: update the segment in which the frame begins
+
+In a compressed file, or a sparse file whose holes are filled in frames,
+attr_data_get_block_locked() allocates a whole frame for a write into a
+hole.  If the frame begins in the segment before the one that has the
+cluster of the write, the runs of that segment are loaded, but the segment
+that is updated is still the later one, and the runs are packed from its
+svcn on.  The new clusters in the earlier segment are then missing on the
+disk.
+
+This needs no crafted volume.  Windows ended the segments of such files at
+a frame on all volumes I have looked at, but ntfs-3g does not, and neither
+does ntfs3 when it writes to a sparse file that ntfs-3g or Windows has
+made and the free space is fragmented.  I made files in both ways, punched
+out the frame at the start of a segment in those written by ntfs3, and
+wrote one cluster into the hole just behind that start.  In some cases the
+write failed with EINVAL.  In the others it returned success, and after the
+next mount read() failed with EINVAL.
+
+Update the segment in which the frame begins.  The code below extends it
+over the start of the next segment, as it does after other allocations.
+
+The second block that goes away came with commit d7ea8495fd30 ("fs/ntfs3:
+fix missing run load for vcn0 in attr_data_get_block_locked()").  The runs
+of the segment that was looked up are loaded before the frame is worked
+out, so on a sound volume the block loaded the runs of the segment with
+vcn0 a second time.  If the segment that was looked up does not have vcn0,
+the volume is damaged, and the block went to look for another segment.
+Fail with EINVAL there, before anything is allocated.
+
+Fixes: c380b52f6c57 ("fs/ntfs3: Change new sparse cluster processing")
+Cc: <stable@vger.kernel.org> # 7.4.x
+Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
+---
+Two fixes on the list are for other damage to the same kind of files, and
+I tested this one together with them:
+
+Shawn Shao, "fs/ntfs3: preserve hole marker when trimming a run",
+26 November 2026.  His mail has a crafted volume, but the files above run
+into it as well, when a hole lies over the start of a segment.  With his
+fix alone, the write behind that start failed with EINVAL.  With his fix
+and this one, all writes went through, and the file was right after each
+of them and after a new mount.
+
+Kamil Chojnowski, "fs/ntfs3: do not reallocate clusters of a partly
+allocated sparse frame"
+https://lore.kernel.org/ntfs3/20261030-ntfs3-resident-fixes-v1-6-7b6c857d4330@diath.net/
+It adds a call just above the block that is changed here.  It does not
+apply to the master of today as it was posted, so I carried it over by
+hand for the test.  With all three, the files were right after every write
+and after a new mount.  With the other two alone, one write still failed
+with EINVAL.
+
+ fs/ntfs3/attrib.c | 41 ++++++++++++++++++-----------------------
+ 1 file changed, 18 insertions(+), 23 deletions(-)
+
+diff --git a/fs/ntfs3/attrib.c b/fs/ntfs3/attrib.c
+index fc13a1a..b2204d3 100644
+--- a/fs/ntfs3/attrib.c
++++ b/fs/ntfs3/attrib.c
+@@ -1160,34 +1160,29 @@ int attr_data_get_block_locked(struct ntfs_inode *ni, CLST vcn, CLST clen,
+ 		if (vcn != vcn0 || clen < to_alloc)
+ 			zero = true;
+ 
+-		/* Check if 'vcn' and 'vcn0' in different attribute segments. */
+-		if (vcn < svcn || evcn1 <= vcn) {
+-			struct ATTRIB *attr2;
+-			/* Load runs for truncated vcn. */
+-			attr2 = ni_find_attr(ni, attr_b, &le_b, ATTR_DATA,
+-					     ni->file.ads.name,
+-					     ni->file.ads.len, &vcn, &mi);
+-			if (!attr2) {
+-				err = -EINVAL;
+-				goto out;
+-			}
+-			evcn1 = le64_to_cpu(attr2->nres.evcn) + 1;
+-			err = attr_load_runs(attr2, ni, run, NULL);
+-			if (err)
+-				goto out;
+-		}
+-
++		/* The segment that was looked up has to be the one with 'vcn0'. */
+ 		if (vcn0 < svcn || evcn1 <= vcn0) {
+-			struct ATTRIB *attr2;
++			err = -EINVAL;
++			goto out;
++		}
+ 
+-			attr2 = ni_find_attr(ni, attr_b, &le_b, ATTR_DATA,
+-					     ni->file.ads.name,
+-					     ni->file.ads.len, &vcn0, &mi);
+-			if (!attr2) {
++		/*
++		 * If the frame starts in a segment before the one with 'vcn0',
++		 * update that one. The code below extends it over the start of
++		 * the next one. The runs of the next one are loaded already.
++		 */
++		if (vcn < svcn) {
++			le = NULL;
++			attr = ni_find_attr(ni, NULL, &le, ATTR_DATA,
++					    ni->file.ads.name,
++					    ni->file.ads.len, &vcn, &mi);
++			if (!attr) {
+ 				err = -EINVAL;
+ 				goto out;
+ 			}
+-			err = attr_load_runs(attr2, ni, run, NULL);
++			svcn = le64_to_cpu(attr->nres.svcn);
++			evcn1 = le64_to_cpu(attr->nres.evcn) + 1;
++			err = attr_load_runs(attr, ni, run, NULL);
+ 			if (err)
+ 				goto out;
+ 		}
+
+base-commit: 1d02cfd3728388f8a2faf25e251e4bb7ac664898
+-- 
+2.54.0 (Apple Git-157)
+

@@ -1,0 +1,59 @@
+From a51dca2ad8b1e40f7dc061c33e97c0a3ec6e2373 Mon Sep 17 00:00:00 2001
+From: Showta Ishizaki <zakinko@snowrabbit.org>
+Date: Mon, 28 Dec 2026 23:30:00 +0900
+Subject: [PATCH v3 2/4] fs/ntfs3: write out the range before a collapse drops
+ its pages
+
+Before FALLOC_FL_COLLAPSE_RANGE changes the file, ntfs_fallocate() writes
+out the dirty pages before the range and behind it, and drops all pages
+from the start of the range on.  The pages of the range itself are dropped
+without being written.  If attr_collapse_range() then fails and leaves the
+file as it is, the data that was written to them is lost.
+
+It fails so if the start of the range is no multiple of the cluster size.
+I wrote 4096 bytes at offset 12288 of a file, without fsync(), and asked
+for a collapse of 8192 bytes at offset 8704.  fallocate() failed with
+EINVAL, and the file had the contents from before the write.
+
+Write out everything from the start of the range on, as the branch for
+FALLOC_FL_INSERT_RANGE does.
+
+Fixes: 4342306f0f0d ("fs/ntfs3: Add file operations and implementation")
+Cc: <stable@vger.kernel.org> # 6.1.x
+Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
+---
+ fs/ntfs3/file.c | 17 ++++++-----------
+ 1 file changed, 6 insertions(+), 11 deletions(-)
+
+diff --git a/fs/ntfs3/file.c b/fs/ntfs3/file.c
+index 2e37acc6f..95feaa6cb 100644
+--- a/fs/ntfs3/file.c
++++ b/fs/ntfs3/file.c
+@@ -589,18 +589,13 @@ static long ntfs_fallocate(struct file *file, int mode, loff_t vbo, loff_t len)
+ 		}
+ 	} else if (mode & FALLOC_FL_COLLAPSE_RANGE) {
+ 		/*
+-		 * Write tail of the last page before removed range since
+-		 * it will get removed from the page cache below.
++		 * Write out all dirty pages, since they get removed from
++		 * the page cache below: the tail of the last page before
++		 * the removed range, the data that will be shifted, and
++		 * the range itself, which stays if the collapse fails.
+ 		 */
+-		err = filemap_write_and_wait_range(mapping, vbo_down, vbo);
+-		if (err)
+-			goto out;
+-
+-		/*
+-		 * Write data that will be shifted to preserve them
+-		 * when discarding page cache below.
+-		 */
+-		err = filemap_write_and_wait_range(mapping, end, LLONG_MAX);
++		err = filemap_write_and_wait_range(mapping, vbo_down,
++						   LLONG_MAX);
+ 		if (err)
+ 			goto out;
+ 
+-- 
+2.54.0 (Apple Git-157)
+

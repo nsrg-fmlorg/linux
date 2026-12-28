@@ -1,0 +1,299 @@
+From 8cf15f9923c5803c7e77d34d6fe1ddddfb0bd233 Mon Sep 17 00:00:00 2001
+From: Showta Ishizaki <zakinko@snowrabbit.org>
+Date: Fri, 25 Dec 2026 18:00:00 +0900
+Subject: [PATCH v3 3/4] fs/ntfs3: look up the base attribute again when a
+ segment moves it
+
+The functions of attrib.c that change the segments of an attribute keep
+attr_b, a pointer to the base attribute, and write the sizes through it at
+the end.  If a segment is in the same MFT record as the base attribute and
+before it, removing the segment or packing its runs again moves the base
+attribute, and attr_b then points to somewhere else in the record or
+behind it.
+
+The sizes are written to the wrong place, and when attr_set_size_ex()
+truncates, the last round takes attr_b as the attribute to shorten.  What
+is found there was never checked as an attribute, and mi_pack_runs() then
+reads and writes behind the record:
+
+  BUG: KASAN: use-after-free in mi_pack_runs
+  BUG: KASAN: slab-out-of-bounds in run_pack
+
+Without an access behind the record, the file is still damaged.  A truncate
+to a smaller size fails with EINVAL or leaves the old allocated size on the
+disk.  A truncate to a larger size writes the allocated size over the
+mapping pairs of the base attribute, and the file cannot be opened any
+more.  On a sparse file with this layout, a write into a hole, punching a
+hole, and collapsing or inserting a range break it in the same way.
+
+ntfs3 never puts two segments of one attribute into the same record, so
+this needs a volume that something else has written.
+
+Look the base attribute up again wherever a segment before it in the same
+record is packed or removed while attr_b is in use, as
+attr_allocate_frame() does after ni_insert_nonresident() since commit
+ea25564bf057 ("fs/ntfs3: fix stale attr_b in attr_allocate_frame()").  If
+the attribute list makes the base attribute itself the segment to remove,
+fail with EINVAL, because the sizes are still to be written to it.
+
+One case of this is not a crafted volume.  FALLOC_FL_COLLAPSE_RANGE of all
+clusters of the first segment of a file with several segments removes the
+base attribute.  Until now it returned 0, and the file could not be read
+until the next mount.  The clusters are free by the time the segment is
+removed, so failing there would leave them in the record.  Refuse this
+collapse with EOPNOTSUPP before a record or a cluster is changed.  My
+series "fs/ntfs3: fix collapse of a whole segment" makes it work.
+
+Fixes: be71b5cba2e6 ("fs/ntfs3: Add attrib operations")
+Cc: <stable@vger.kernel.org> # needs adjustments for <= 7.4
+Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
+---
+ fs/ntfs3/attrib.c | 127 +++++++++++++++++++++++++++++++++++++++++-----
+ 1 file changed, 113 insertions(+), 14 deletions(-)
+
+diff --git a/fs/ntfs3/attrib.c b/fs/ntfs3/attrib.c
+index fc13a1a54..fd067c8a7 100644
+--- a/fs/ntfs3/attrib.c
++++ b/fs/ntfs3/attrib.c
+@@ -377,6 +377,73 @@ static int attr_set_size_res(struct ntfs_inode *ni, struct ATTRIB *attr,
+ 	return 0;
+ }
+ 
++/*
++ * attr_find_base - Look up the base attribute segment again.
++ *
++ * A segment before it in the same MFT record has changed its size or was
++ * removed, so it is at another place now.
++ */
++static int attr_find_base(struct ntfs_inode *ni, enum ATTR_TYPE type,
++			  const __le16 *name, u8 name_len,
++			  struct ATTR_LIST_ENTRY **le_b, struct ATTRIB **attr_b,
++			  struct mft_inode **mi_b)
++{
++	*le_b = NULL;
++	*attr_b = ni_find_attr(ni, NULL, le_b, type, name, name_len, NULL,
++			       mi_b);
++	if (*attr_b)
++		return 0;
++
++	_ntfs_bad_inode(&ni->vfs_inode);
++	return -EINVAL;
++}
++
++/*
++ * attr_pack_seg - mi_pack_runs() for a segment.
++ *
++ * Looks up the base segment again if this moves it.
++ */
++static int attr_pack_seg(struct ntfs_inode *ni, struct mft_inode *mi,
++			 struct ATTRIB *attr, const struct runs_tree *run,
++			 CLST len, struct ATTR_LIST_ENTRY **le_b,
++			 struct ATTRIB **attr_b, struct mft_inode **mi_b)
++{
++	bool moves = *attr_b && mi == *mi_b && attr < *attr_b;
++	int err = mi_pack_runs(mi, attr, run, len);
++
++	if (err || !moves)
++		return err;
++
++	return attr_find_base(ni, attr->type, attr_name(attr), attr->name_len,
++			      le_b, attr_b, mi_b);
++}
++
++/*
++ * attr_remove_seg - mi_remove_attr() for a segment, but not for the base one.
++ *
++ * The sizes are in the base segment, and the callers still write them.
++ * Looks up the base segment again if this moves it. @le is the entry of
++ * @attr in the attribute list.
++ */
++static int attr_remove_seg(struct ntfs_inode *ni, struct mft_inode *mi,
++			   struct ATTRIB *attr,
++			   const struct ATTR_LIST_ENTRY *le,
++			   struct ATTR_LIST_ENTRY **le_b,
++			   struct ATTRIB **attr_b, struct mft_inode **mi_b)
++{
++	bool moves = *attr_b && mi == *mi_b && attr < *attr_b;
++
++	if (attr == *attr_b || (moves && !le))
++		return -EINVAL;
++
++	mi_remove_attr(NULL, mi, attr);
++	if (!moves)
++		return 0;
++
++	return attr_find_base(ni, le->type, le_name(le), le->name_len, le_b,
++			      attr_b, mi_b);
++}
++
+ /*
+  * attr_set_size_ex - Change the size of attribute.
+  *
+@@ -640,7 +707,8 @@ int attr_set_size_ex(struct ntfs_inode *ni, enum ATTR_TYPE type,
+ 			to_allocate = 0;
+ 
+ pack_runs:
+-		err = mi_pack_runs(mi, attr, run, vcn - svcn);
++		err = attr_pack_seg(ni, mi, attr, run, vcn - svcn, &le_b,
++				    &attr_b, &mi_b);
+ 		if (err)
+ 			goto undo_1;
+ 
+@@ -752,7 +820,8 @@ int attr_set_size_ex(struct ntfs_inode *ni, enum ATTR_TYPE type,
+ 		new_alloc_tmp = (u64)vcn << cluster_bits;
+ 
+ 		if (vcn > svcn) {
+-			err = mi_pack_runs(mi, attr, run, vcn - svcn);
++			err = attr_pack_seg(ni, mi, attr, run, vcn - svcn,
++					    &le_b, &attr_b, &mi_b);
+ 			if (err)
+ 				goto out;
+ 		} else if (le && le->vcn) {
+@@ -768,7 +837,10 @@ int attr_set_size_ex(struct ntfs_inode *ni, enum ATTR_TYPE type,
+ 				goto bad_inode;
+ 			}
+ 
+-			mi_remove_attr(NULL, mi, attr);
++			err = attr_remove_seg(ni, mi, attr, le, &le_b, &attr_b,
++					      &mi_b);
++			if (err)
++				goto bad_inode;
+ 
+ 			if (!al_remove_le(ni, le)) {
+ 				err = -EINVAL;
+@@ -1259,7 +1331,8 @@ int attr_data_get_block_locked(struct ntfs_inode *ni, CLST vcn, CLST clen,
+ 	}
+ 
+ repack:
+-	err = mi_pack_runs(mi, attr, run, max(end, evcn1) - svcn);
++	err = attr_pack_seg(ni, mi, attr, run, max(end, evcn1) - svcn, &le_b,
++			    &attr_b, &mi_b);
+ 	if (err)
+ 		goto out;
+ 
+@@ -1335,7 +1408,9 @@ int attr_data_get_block_locked(struct ntfs_inode *ni, CLST vcn, CLST clen,
+ 		end = next_svcn;
+ 	while (end > evcn) {
+ 		/* Remove segment [svcn : evcn). */
+-		mi_remove_attr(NULL, mi, attr);
++		err = attr_remove_seg(ni, mi, attr, le, &le_b, &attr_b, &mi_b);
++		if (err)
++			goto out;
+ 
+ 		if (!al_remove_le(ni, le)) {
+ 			err = -EINVAL;
+@@ -1372,7 +1447,8 @@ int attr_data_get_block_locked(struct ntfs_inode *ni, CLST vcn, CLST clen,
+ 
+ 	evcn1 = evcn + 1;
+ 	attr->nres.svcn = cpu_to_le64(next_svcn);
+-	err = mi_pack_runs(mi, attr, run, evcn1 - next_svcn);
++	err = attr_pack_seg(ni, mi, attr, run, evcn1 - next_svcn, &le_b,
++			    &attr_b, &mi_b);
+ 	if (err)
+ 		goto out;
+ 
+@@ -1892,7 +1968,8 @@ int attr_allocate_frame(struct ntfs_inode *ni, CLST frame, size_t compr_size,
+ 	total_size += (u64)len << sbi->cluster_bits;
+ 
+ repack:
+-	err = mi_pack_runs(mi, attr, run, max(end, evcn1) - svcn);
++	err = attr_pack_seg(ni, mi, attr, run, max(end, evcn1) - svcn, &le_b,
++			    &attr_b, &mi_b);
+ 	if (err)
+ 		goto out;
+ 
+@@ -1949,7 +2026,9 @@ int attr_allocate_frame(struct ntfs_inode *ni, CLST frame, size_t compr_size,
+ 		end = next_svcn;
+ 	while (end > evcn) {
+ 		/* Remove segment [svcn : evcn). */
+-		mi_remove_attr(NULL, mi, attr);
++		err = attr_remove_seg(ni, mi, attr, le, &le_b, &attr_b, &mi_b);
++		if (err)
++			goto out;
+ 
+ 		if (!al_remove_le(ni, le)) {
+ 			err = -EINVAL;
+@@ -1986,7 +2065,8 @@ int attr_allocate_frame(struct ntfs_inode *ni, CLST frame, size_t compr_size,
+ 
+ 	evcn1 = evcn + 1;
+ 	attr->nres.svcn = cpu_to_le64(next_svcn);
+-	err = mi_pack_runs(mi, attr, run, evcn1 - next_svcn);
++	err = attr_pack_seg(ni, mi, attr, run, evcn1 - next_svcn, &le_b,
++			    &attr_b, &mi_b);
+ 	if (err)
+ 		goto out;
+ 
+@@ -2141,6 +2221,16 @@ int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
+ 	evcn1 = le64_to_cpu(attr_b->nres.evcn) + 1;
+ 
+ 	if (svcn <= vcn && vcn < evcn1) {
++		if (svcn == vcn && end >= evcn1) {
++			/*
++			 * The range takes all clusters of the base segment,
++			 * which has the sizes and cannot be removed. No
++			 * record and no cluster has changed yet.
++			 */
++			up_write(&ni->file.run_lock);
++			return -EOPNOTSUPP;
++		}
++
+ 		attr = attr_b;
+ 		le = le_b;
+ 		mi = mi_b;
+@@ -2212,7 +2302,9 @@ int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
+ 				}
+ 			}
+ 
+-			err = mi_pack_runs(mi, attr, run, evcn1 - svcn - eat);
++			err = attr_pack_seg(ni, mi, attr, run,
++					    evcn1 - svcn - eat, &le_b, &attr_b,
++					    &mi_b);
+ 			if (err)
+ 				goto out;
+ 
+@@ -2237,7 +2329,11 @@ int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
+ 			u16 le_sz;
+ 
+ 			/* Delete this attribute segment. */
+-			mi_remove_attr(NULL, mi, attr);
++			err = attr_remove_seg(ni, mi, attr, le, &le_b, &attr_b,
++					      &mi_b);
++			if (err)
++				goto out;
++
+ 			if (!le)
+ 				break;
+ 
+@@ -2489,7 +2585,8 @@ int attr_punch_hole(struct ntfs_inode *ni, u64 vbo, u64 bytes, u32 *frame_size)
+ 		}
+ 
+ 		/* Update run in attribute segment. */
+-		err = mi_pack_runs(mi, attr, run, evcn1 - svcn);
++		err = attr_pack_seg(ni, mi, attr, run, evcn1 - svcn, &le_b,
++				    &attr_b, &mi_b);
+ 		if (err)
+ 			goto done;
+ 		next_svcn = le64_to_cpu(attr->nres.evcn) + 1;
+@@ -2566,7 +2663,8 @@ int attr_punch_hole(struct ntfs_inode *ni, u64 vbo, u64 bytes, u32 *frame_size)
+ 	 * Restore packed runs.
+ 	 * 'mi_pack_runs' should not fail, cause we restore original.
+ 	 */
+-	if (mi_pack_runs(mi, attr, &run2, evcn1 - svcn))
++	if (attr_pack_seg(ni, mi, attr, &run2, evcn1 - svcn, &le_b, &attr_b,
++			  &mi_b))
+ 		goto bad_inode;
+ 
+ 	goto done;
+@@ -2716,7 +2814,8 @@ int attr_insert_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
+ 		goto out;
+ 
+ 	/* Try to pack in current record as much as possible. */
+-	err = mi_pack_runs(mi, attr, run, evcn1 + len - svcn);
++	err = attr_pack_seg(ni, mi, attr, run, evcn1 + len - svcn, &le_b,
++			    &attr_b, &mi_b);
+ 	if (err)
+ 		goto out;
+ 
+-- 
+2.54.0 (Apple Git-157)
+

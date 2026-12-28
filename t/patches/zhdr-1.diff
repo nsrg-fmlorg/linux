@@ -1,0 +1,103 @@
+From dabdc61ce33d07fd3ba6be35d668aa4b421a9dcc Mon Sep 17 00:00:00 2001
+From: Showta Ishizaki <zakinko@snowrabbit.org>
+Date: Fri, 25 Dec 2026 18:00:00 +0900
+Subject: [PATCH] fs/ntfs3: refuse data and names inside the attribute header
+
+mi_enum_attr() does not check that the data of a resident attribute and
+the name of an attribute start behind the header.
+
+On a crafted volume with a data_off of 0, the content of the file is its
+own attribute header.  Reading the file shows it, and writing to the file
+overwrites it, so that the record is bad afterwards.  With a name_off
+inside the header, header fields such as the size are read as the name,
+and a stream is found by a name that changes with its size.  In both cases
+I saw no access outside of the attribute.
+
+Refuse both, as mi_enum_attr() does with the other bad offsets.  The name
+of a sparse or compressed attribute whose svcn is 0 has to start behind the
+longer header with total_size.
+
+An attribute without data is not refused for its data_off, because the
+offset has no use there and other programs may not care about it.  But the
+file gets its data at the old data_off, and that is refused then: with the
+new checks alone, writing to such a file failed, and after a truncate from
+0 to 100 bytes it could not be opened any more.  So set data_off to the end
+of the header when the attribute gets data.
+
+Fixes: 4342306f0f0d ("fs/ntfs3: Add file operations and implementation")
+Cc: <stable@vger.kernel.org> # 7.4.x
+Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
+---
+"fs/ntfs3: reject mapping pairs that start inside the attribute header",
+which I sent before, works out the size of the header in the same way, for
+run_off.  The two do not need each other and apply in either order.
+
+ fs/ntfs3/attrib.c |  4 ++++
+ fs/ntfs3/record.c | 15 +++++++++++----
+ 2 files changed, 15 insertions(+), 4 deletions(-)
+
+diff --git a/fs/ntfs3/attrib.c b/fs/ntfs3/attrib.c
+index 9eea810..95a7d17 100644
+--- a/fs/ntfs3/attrib.c
++++ b/fs/ntfs3/attrib.c
+@@ -357,6 +357,10 @@ static int attr_set_size_res(struct ntfs_inode *ni, struct ATTRIB *attr,
+ 					     NULL);
+ 	}
+ 
++	/* data_off of an empty attribute may point into the header. */
++	if (!rsize && le16_to_cpu(attr->res.data_off) < SIZEOF_RESIDENT)
++		attr->res.data_off = SIZEOF_RESIDENT_LE;
++
+ 	if (dsize < 0) {
+ 		memmove(next + dsize, next, tail);
+ 	} else if (dsize > 0) {
+diff --git a/fs/ntfs3/record.c b/fs/ntfs3/record.c
+index ac510b5..8eaddb0 100644
+--- a/fs/ntfs3/record.c
++++ b/fs/ntfs3/record.c
+@@ -200,7 +200,7 @@ struct ATTRIB *mi_enum_attr(struct ntfs_inode *ni, struct mft_inode *mi,
+ {
+ 	const struct MFT_REC *rec = mi->mrec;
+ 	u32 used = le32_to_cpu(rec->used);
+-	u32 t32, off, asize, prev_type;
++	u32 t32, off, hdr, asize, prev_type;
+ 	u16 t16;
+ 	u64 svcn, evcn, data_size, alloc_size, tot_size;
+ 
+@@ -280,15 +280,18 @@ struct ATTRIB *mi_enum_attr(struct ntfs_inode *ni, struct mft_inode *mi,
+ 		if (asize < SIZEOF_RESIDENT)
+ 			goto out;
+ 
++		/* The data follows the header. An empty one may have any place. */
+ 		t16 = le16_to_cpu(attr->res.data_off);
+-		if (t16 > asize)
++		if (t16 > asize ||
++		    (t16 < SIZEOF_RESIDENT && attr->res.data_size))
+ 			goto out;
+ 
+ 		if (le32_to_cpu(attr->res.data_size) > asize - t16)
+ 			goto out;
+ 
+ 		t32 = sizeof(short) * attr->name_len;
+-		if (t32 && le16_to_cpu(attr->name_off) + t32 > t16)
++		if (t32 && (le16_to_cpu(attr->name_off) < SIZEOF_RESIDENT ||
++			    le16_to_cpu(attr->name_off) + t32 > t16))
+ 			goto out;
+ 
+ 		return attr;
+@@ -306,8 +309,12 @@ struct ATTRIB *mi_enum_attr(struct ntfs_inode *ni, struct mft_inode *mi,
+ 	if (t16 > asize)
+ 		goto out;
+ 
++	/* The header is longer in the first segment if total_size is there. */
++	hdr = is_attr_ext(attr) && !attr->nres.svcn ? SIZEOF_NONRESIDENT_EX :
++						      SIZEOF_NONRESIDENT;
+ 	t32 = sizeof(short) * attr->name_len;
+-	if (t32 && le16_to_cpu(attr->name_off) + t32 > t16)
++	if (t32 && (le16_to_cpu(attr->name_off) < hdr ||
++		    le16_to_cpu(attr->name_off) + t32 > t16))
+ 		goto out;
+ 
+ 	/*
+
+base-commit: 3399c2334823973959d41809a8a1b1d467f75ff9

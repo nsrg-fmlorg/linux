@@ -32,6 +32,8 @@ w() {
     perl scripts/checkpatch.pl --strict --no-signoff --ignore COMMIT_MESSAGE,MISSING_SIGN_OFF $P/$p || true
   done
 }
+# After all that has been sent: does each set that has not been sent still compile there?
+cc() { n=$1; shift; s "$@"; r=0; mk -j$(nproc) W=1 fs/ntfs3/ > $HOME/x 2>&1 || r=$?; echo "== on-sent $n: exit $r, CC $(grep -c ' CC ' $HOME/x)"; grep -E 'error:|warning:' $HOME/x || true; git checkout -q .; }
 all() { ls $P | grep -E "^$1-[0-9]+\.diff$"; }
 case $1 in
 # On the master of 2026-12-28.
@@ -46,6 +48,12 @@ y) w s01-1.diff s01-2.diff s01-3.diff; out n01am; git checkout -q .; w dl-1.diff
 n) w $(all sn); out nsnm; w $(all snc); out nscm;;	# the set for mapping pairs, then the collapse set carried over to it
 z) out nplainm; w cw-1.diff; out ncwm; git checkout -q .; s $(all send); out nsendm; git checkout -q .; w $(all sn); out nsnm;;	# the write-out before a collapse on its own, the set for mapping pairs as it was and as it is
 t) s $(all l); out l2nm; s $(all coll); out lcnm; s str-1.diff; out lcs1nm; s str-2.diff; out lcs2nm; s str-3.diff; out lcsnm;;	# after the diffs from the list
+m) out nplainm; s $(all sn); out nsnm; s $(all snc); out nscm;;	# the set for mapping pairs and the collapse set after it
+e) w nc-1.diff nc5-2.diff nc5-3.diff nc5-4.diff; git checkout -q .; s $(all v2); out nv2m; s nc-1.diff nc5-2.diff nc5-3.diff nc5-4.diff; out nv2n4m;;	# the names set from the list, alone and under the four for nocase
+a) s sent-all.diff zhl-1.diff; git add fs/ntfs3 Documentation/filesystems; git -c user.name=ci -c user.email=ci@ci commit -qm sent; out nsentm
+   cc reparse rp2-1.diff; cc nocase nc-1.diff nc5-2.diff nc5-3.diff nc5-4.diff; cc mapping $(all zmap); cc collapse $(all zmap) $(all zcol); cc streams $(all zmap) $(all zcol) $(all zstr)
+   cc 01-v2 $(all z01); cc dirlink $(all dlv); cc frame zfrm-1.diff; cc header zhdr-1.diff
+   s rp2-1.diff nc-1.diff nc5-2.diff nc5-3.diff nc5-4.diff $(all zmap) $(all zcol) $(all zstr) $(all z01) $(all dlv) zfrm-1.diff zhdr-1.diff; out nsallm;;	# the tree with all that is on the list, and the other sets on it
 *) exit 1;;
 esac
 git diff --stat | tail -3; ccache -s | head -8
