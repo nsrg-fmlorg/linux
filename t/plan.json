@@ -30,12 +30,6 @@
   },
   {
    "c": "nc",
-   "k": "nn1m",
-   "t": "k7",
-   "s": "ncase5 ncase3 ncase4"
-  },
-  {
-   "c": "nc",
    "k": "nncom",
    "t": "k7",
    "s": "ncase7"

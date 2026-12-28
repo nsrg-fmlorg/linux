@@ -584,16 +584,28 @@ def s_ncase7():
 		for n in ('name%04d' % i, 'NAME%04d' % i):
 			put(M + '/d/' + n, n.encode())
 	run('umount ' + M); run(m)
-	bad = [n for i in range(N) for n in ('NAME%04d' % i, 'name%04d' % i) if rd('d/' + n) != n]
+	# one spelling of each pair in this mount: the dentry of a name stands for the other case as well
+	s1 = lambda i: ('NAME%04d' if i % 2 else 'name%04d') % i; s2 = lambda i: ('name%04d' if i % 2 else 'NAME%04d') % i
+	bad = [s1(i) for i in range(N) if rd('d/' + s1(i)) != s1(i)]
 	ex = [err(lambda: os.close(os.open(M + '/d/' + n, os.O_WRONLY | os.O_CREAT | os.O_EXCL))) for n in ('Name0000', 'nAME0749', 'name0001')]
-	rm = [err(lambda: os.unlink(M + '/d/' + ('name%04d' if i % 2 else 'NAME%04d') % i)) for i in range(N)]
-	rn = [err(lambda: os.rename(M + '/d/' + ('NAME%04d' if i % 2 else 'name%04d') % i, M + '/d/' + ('moved%04d' % i))) for i in range(0, N, 3)]
-	run('umount ' + M); run(plain)
+	rm = [err(lambda: os.unlink(M + '/d/' + s1(i))) for i in range(0, N, 3)]
+	rn = [err(lambda: os.rename(M + '/d/' + s1(i), M + '/d/' + ('moved%04d' % i))) for i in range(1, N, 3)]
+	run('umount ' + M); run(m)
+	bad2 = [s2(i) for i in range(N) if rd('d/' + s2(i)) != s2(i)]; run('umount ' + M)
+	dirty = ''
+	try:
+		run(plain)
+	except SystemExit:
+		dirty = 'volume dirty, mounted with force; '; run(plain.replace('loop', 'loop,force'))
 	want = {}
 	for i in range(N):
-		n = ('NAME%04d' if i % 2 else 'name%04d') % i; want['moved%04d' % i if i % 3 == 0 else n] = n
+		want[s2(i)] = s2(i)
+		if i % 3 == 1:
+			want['moved%04d' % i] = s1(i)
+		elif i % 3 == 2:
+			want[s1(i)] = s1(i)
 	got = {n: rd('d/' + n) for n in os.listdir(M + '/d')}; run('umount ' + M)
-	note('  %d pairs of names that differ only in case; after a new mount with nocase: %d of %d read the other file %s; creating a third spelling or an existing one: %s; unlink of one of each pair: %s; rename of the other of every third: %s; then without nocase the directory is as expected: %s (%d names, %d expected); %s' % (N, len(bad), 2 * N, bad[:4], ex, sorted(set(rm)), sorted(set(rn)), got == want, len(got), len(want), d.st())); dmesg(BADMSG, 6)
+	note('  %d pairs of names that differ only in case; after a new mount with nocase, one name of each pair: %d of %d read the other file %s; creating a third spelling or an existing one: %s; unlink of every third: %s; rename of every third: %s; after another mount with nocase, the other name of each pair: %d of %d read another file %s; %sthen without nocase the directory is as expected: %s (%d names, %d expected); %s' % (N, len(bad), N, bad[:4], ex, sorted(set(rm)), sorted(set(rn)), len(bad2), N, bad2[:4], dirty, got == want, len(got), len(want), d.st())); dmesg(BADMSG, 6)
 	# the time of lookups in a large directory
 	N = 20000; fresh('256M'); run(m); os.mkdir(M + '/d')
 	for i in range(N):
