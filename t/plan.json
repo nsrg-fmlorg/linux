@@ -1,23 +1,37 @@
 {
- "x": [
+ "x": [],
+ "b": [
   {
-   "c": "f",
-   "k": "lcm",
-   "t": "k7",
-   "s": "collss sholest"
+   "a": "s390",
+   "n": "base"
   },
   {
-   "c": "f",
-   "k": "lcsm",
-   "t": "k7",
-   "s": "collss shole sholest"
+   "a": "s390",
+   "n": "lbl"
   },
   {
-   "c": "f",
-   "k": "lcsdm",
-   "t": "k7",
-   "s": "collss sholest"
+   "a": "s390",
+   "n": "v2"
+  },
+  {
+   "a": "s390",
+   "n": "v2lbl"
+  },
+  {
+   "a": "mips",
+   "n": "base"
+  },
+  {
+   "a": "mips",
+   "n": "lbl"
+  },
+  {
+   "a": "mips",
+   "n": "v2"
+  },
+  {
+   "a": "mips",
+   "n": "v2lbl"
   }
- ],
- "b": []
+ ]
 }

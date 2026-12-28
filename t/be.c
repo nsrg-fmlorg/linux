@@ -174,27 +174,27 @@ static void nocase2(const char *opt)
 	int i;
 
 	printf("## mount -o %s: %s\n", opt, say(mount("/dev/vda", "/m", "ntfs3", 0, opt)));
-	mkdir("/m/n", 0755);
-	put("/m/n/car", "base");
-	put("/m/n/car:p", "data p");
-	put("/m/n/car:q", "data q");
-	put("/m/n/\u00e9", "base 2");
-	put("/m/n/\u00e9:s", "data s");
-	put("/m/n/\u00e9:t", "data t");
-	put("/m/n/x\u3a00y", "3a00 y");
-	put("/m/n/x\u3a00z", "3a00 z");
+	mkdir("/m/nn", 0755);
+	put("/m/nn/car", "base");
+	put("/m/nn/car:p", "data p");
+	put("/m/nn/car:q", "data q");
+	put("/m/nn/\u00e9", "base 2");
+	put("/m/nn/\u00e9:s", "data s");
+	put("/m/nn/\u00e9:t", "data t");
+	put("/m/nn/x\u3a00y", "3a00 y");
+	put("/m/nn/x\u3a00z", "3a00 z");
 	for (i = 0; i < 2; i++) {
-		chk("car:p and car:q are two streams", is("/m/n/car:p", "data p") && is("/m/n/car:q", "data q"));
-		chk("in the other order", is("/m/n/car:q", "data q") && is("/m/n/car:p", "data p"));
-		chk("CAR:p and CAR:q", is("/m/n/CAR:p", "data p") && is("/m/n/CAR:q", "data q"));
-		chk("streams of a name in the other case", is("/m/n/\u00c9:s", "data s") && is("/m/n/\u00c9:t", "data t"));
-		chk("two names with U+3A00", is("/m/n/x\u3a00y", "3a00 y") && is("/m/n/x\u3a00z", "3a00 z"));
-		chk("... in the other case", is("/m/n/X\u3a00y", "3a00 y") && is("/m/n/X\u3a00z", "3a00 z"));
-		chk("no stream of that name", is("/m/n/car:r", NULL) && is("/m/n/CAR:r", NULL));
+		chk("car:p and car:q are two streams", is("/m/nn/car:p", "data p") && is("/m/nn/car:q", "data q"));
+		chk("in the other order", is("/m/nn/car:q", "data q") && is("/m/nn/car:p", "data p"));
+		chk("CAR:p and CAR:q", is("/m/nn/CAR:p", "data p") && is("/m/nn/CAR:q", "data q"));
+		chk("streams of a name in the other case", is("/m/nn/\u00c9:s", "data s") && is("/m/nn/\u00c9:t", "data t"));
+		chk("two names with U+3A00", is("/m/nn/x\u3a00y", "3a00 y") && is("/m/nn/x\u3a00z", "3a00 z"));
+		chk("... in the other case", is("/m/nn/X\u3a00y", "3a00 y") && is("/m/nn/X\u3a00z", "3a00 z"));
+		chk("no stream of that name", is("/m/nn/car:r", NULL) && is("/m/nn/CAR:r", NULL));
 		printf("## umount: %s\n", say(umount("/m")));
 		printf("## mount -o %s: %s\n", opt, say(mount("/dev/vda", "/m", "ntfs3", 0, opt)));
 	}
-	printf("## rmdir: %s %s %s\n", say(unlink("/m/n/car")), say(unlink("/m/n/\u00e9")), say(rmdir("/m/n")));
+	printf("## rmdir: %s %s %s\n", say(unlink("/m/nn/car")), say(unlink("/m/nn/\u00e9")), say(rmdir("/m/nn")));
 	printf("## umount: %s\n", say(umount("/m")));
 }
 
