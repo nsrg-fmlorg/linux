@@ -1,4 +1,4 @@
-From 3d374a2c631ec1d49c34af14dbf9f1cb0b43ac0b Mon Sep 17 00:00:00 2001
+From b548ac1484b5679823cd111b5de9a19ec836f9af Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Tue, 29 Dec 2026 07:20:00 +0900
 Subject: [PATCH 04/25] fs/ntfs3: find a name in the other case with "nocase"

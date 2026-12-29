@@ -1,4 +1,4 @@
-From ca54eb9a1644e73ee967d44c2ebb70bc45e9fb32 Mon Sep 17 00:00:00 2001
+From 7ba2ff89b5be94c0fb6744b16a9f9b07e4da7673 Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Tue, 29 Dec 2026 10:19:22 +0900
 Subject: [PATCH 05/25] fs/ntfs3: drop the dentry of a removed name with
@@ -8,16 +8,12 @@ With "nocase" a dentry is hashed and compared without regard to case, so
 the negative dentry that unlink() leaves stands for the name in every
 case.  A directory can hold two names that differ only in case, made
 without "nocase" or by Windows.  After one of them is removed, the lookup
-of the other one finds that dentry and does not reach the directory:
+of the other one finds that dentry and does not reach the directory.
 
-  # ls /mnt
-  A  a
-  # rm /mnt/a
-  # echo new > /mnt/A
-  bash: /mnt/A: File exists
-
-The file is created under the name of the dentry, "a", and the index
-finds "A" for it.
+With the files "a" and "A", after unlink() of "a" an open() of "A" fails
+with ENOENT.  With O_CREAT it fails with EEXIST: the file is created
+under the name of the dentry, "a", and the index finds "A" for it.  It
+is the same with two directories and rmdir().
 
 Invalidate the dentry after unlink() and rmdir() if it is one of those,
 as ext4 and f2fs do for a directory with casefolding.
@@ -30,13 +26,13 @@ Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
  1 file changed, 19 insertions(+), 1 deletion(-)
 
 diff --git a/fs/ntfs3/namei.c b/fs/ntfs3/namei.c
-index 1bc05bc91..ce74ed65d 100644
+index 1bc05bc91..4f62e1fb9 100644
 --- a/fs/ntfs3/namei.c
 +++ b/fs/ntfs3/namei.c
-@@ -324,6 +324,19 @@ static int ntfs_link(struct dentry *ode, struct inode *dir, struct dentry *de)
- /*
-  * ntfs_unlink - inode_operations::unlink
-  */
+@@ -321,6 +321,19 @@ static int ntfs_link(struct dentry *ode, struct inode *dir, struct dentry *de)
+ 	return err;
+ }
+ 
 +/*
 + * ntfs_drop_nocase_name - Do not keep the dentry of a name that was removed.
 + *
@@ -50,9 +46,9 @@ index 1bc05bc91..ce74ed65d 100644
 +		d_invalidate(dentry);
 +}
 +
- static int ntfs_unlink(struct inode *dir, struct dentry *dentry)
- {
- 	struct ntfs_inode *dir_ni = ntfs_i(dir);
+ /*
+  * ntfs_unlink - inode_operations::unlink
+  */
 @@ -344,8 +357,10 @@ static int ntfs_unlink(struct inode *dir, struct dentry *dentry)
  		err = ntfs_unlink_inode(dir, dentry);
  		ni_unlock(dir_ni);

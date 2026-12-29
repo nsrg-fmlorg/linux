@@ -1,4 +1,4 @@
-From 33877205d5e83f7a5d65440536e50195a0157e77 Mon Sep 17 00:00:00 2001
+From 789346580388c9eeb2d0f97fd7bf0d58a20e60c8 Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Mon, 28 Dec 2026 23:30:00 +0900
 Subject: [PATCH 08/25] fs/ntfs3: write out the range before a collapse drops

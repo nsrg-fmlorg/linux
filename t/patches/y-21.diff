@@ -1,4 +1,4 @@
-From f422680984dc40623cbd463d3635581b57fed0d1 Mon Sep 17 00:00:00 2001
+From c20f67b853813df6f61a9e21bb3ed9b53307b992 Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Thu, 26 Nov 2026 01:30:00 +0900
 Subject: [PATCH 21/25] fs/ntfs3: add native_symlink=rel to follow absolute

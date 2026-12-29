@@ -1,4 +1,4 @@
-From ef7a48e2f2821514f5706e2761b699cfa3e89427 Mon Sep 17 00:00:00 2001
+From 2d33427ce4b6705fc8c5c42887c6520f1c0731f0 Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Mon, 28 Dec 2026 18:00:00 +0900
 Subject: [PATCH 24/25] fs/ntfs3: update the segment in which the frame begins

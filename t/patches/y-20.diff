@@ -1,4 +1,4 @@
-From 9063e41afd024b8e2571f20bcaadc704f4347663 Mon Sep 17 00:00:00 2001
+From 58b13cbaec4222d2c4c55c232219087b0791331f Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Tue, 29 Dec 2026 10:20:29 +0900
 Subject: [PATCH 20/25] fs/ntfs3: mark a new symlink absolute only for a full

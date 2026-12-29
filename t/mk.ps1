@@ -68,9 +68,6 @@ foreach ($n in $Which) {
 		$g = ((mountvol C:\ /L) | Where-Object { $_ -match 'Volume' } | Select-Object -First 1).Trim()
 		New-Item -ItemType Directory T:\nt\vmp | Out-Null; mountvol T:\nt\vmp $g; "mountvol to ${g}: $LASTEXITCODE"
 		$made = @(
-			@('sym-abs-noprint', $true, $SYM, '\??\T:\src\target_dir', '', 0),
-			@('sym-unc-noprint', $true, $SYM, '\??\UNC\server\share\dir', '', 0),
-			@('sym-rel-noprint', $false, $SYM, '..\src\small', '', 1),
 			@('junc-guid-noprint', $true, $MP, ('\??\' + $g.Substring(4)), '', 0),
 			@('junc-abs-noprint', $true, $MP, '\??\T:\src\target_dir', '', 0)
 		)

@@ -1,4 +1,4 @@
-From 0230ac0c2186d556168eb40ad7ffe0d25e450815 Mon Sep 17 00:00:00 2001
+From f05cc14d126b5f70ca425d8e67a8c8d376ea7a34 Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Fri, 25 Dec 2026 18:00:00 +0900
 Subject: [PATCH 14/25] fs/ntfs3: keep the first segment when a collapse

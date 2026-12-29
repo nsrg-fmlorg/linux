@@ -1,4 +1,4 @@
-From ebfbccfe43681ef3b21409946cfcdc77bd02a944 Mon Sep 17 00:00:00 2001
+From 6e9ed26d5bf25cc47362f83e920c46e63f7bd75a Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Mon, 28 Dec 2026 18:00:00 +0900
 Subject: [PATCH 16/25] fs/ntfs3: do not shift a resident attribute when

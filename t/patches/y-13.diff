@@ -1,4 +1,4 @@
-From 44f0888337f8982e4d0e88176953ff69450e9906 Mon Sep 17 00:00:00 2001
+From 688cdcb0a9ca23150e9349a432e662df96ee9e09 Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Fri, 25 Dec 2026 18:00:00 +0900
 Subject: [PATCH 13/25] fs/ntfs3: check the segments before collapsing a range

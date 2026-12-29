@@ -144,6 +144,22 @@ def s_haf():
 		n, len(s0), 'the hook was used at frame %d: write %s, fsync %s' % hit if hit else 'the hook is still set after all frames', 'reached' if 6 in sn else 'not reached', x, u, st, y))
 	dmesg(BADMSG, 8)
 
+def s_g3c():
+	"""A compressed file that ntfs-3g wrote, read by this kernel: one made alone, one that grew in turn with another file."""
+	fr = 16 * C
+	for n, two in ((300, False), (40, True), (300, True)):
+		fresh('128M'); g_opt('compression'); os.mkdir(M + '/d'); sh('setfattr -h -v 0x00080000 -n system.ntfs_attrib %s/d' % M); p = M + '/d/f'; want = b''
+		with open(p, 'wb', 0) as f, open(M + '/d/g', 'wb', 0) as g:
+			for i in range(n):
+				b = b''.join(b'%06d text %d ' % (i, k // 40) for k in range(6000))[:fr - 5000] + A[i * 5000 % (1 << 20):][:5000]; f.write(b); want += b
+				if two:
+					g.write(b)
+		g3um(); s0 = segs('f'); mnt()
+		q = err(lambda: open(p, 'rb').read()); u = tryum()
+		note('  ntfs-3g wrote a compressed file of %d frames%s, %d segments: read %s; umount %s' % (
+			n, ', in turn with another file' if two else '', len(s0), q if isinstance(q, str) else 'right' if q == want else 'WRONG, %d bytes' % len(q), u))
+		dmesg(BADMSG, 6)
+
 def s_negd():
 	"""With nocase, two names that differ only in case: remove one, then use the other."""
 	def others():
@@ -170,7 +186,7 @@ def rec_state(name):
 	return {'free': size - used, 'list': any(t['type'] == 0x20 for t in at), 'pairs': len(x) - struct.unpack_from('<H', x, 0x20)[0] if nonres else None, 'runs': [(l, n_) for _, l, n_ in d.runs(x)][:3] if nonres else None}
 
 def s_room():
-	"""A file grows again when its record is full and its mapping pairs have 8 bytes: clusters of 512 bytes above LCN 2^23, 17 MiB in one run."""
+	"""A file grows again when its record is full and its mapping pairs have 8 bytes: clusters of 512 bytes, and the only free run is above LCN 2^23, which takes 4 bytes."""
 	p = M + '/v'
 	for kind in ('one run', 'three runs'):
 		k7.CL = '-c 512'; fresh('6G'); k7.CL = ''; mnt()
@@ -178,16 +194,29 @@ def s_room():
 			for i in range(1 if kind == 'one run' else 3):
 				f.write(A[:4096]); os.fsync(f.fileno()); g.write(A[:4096]); os.fsync(g.fileno())
 		os.sync(); um(); s0 = rec_state('v'); mnt()
-		fd = os.open(M + '/pad', os.O_WRONLY | os.O_CREAT); t0 = time.time(); rp = err(lambda: d.falloc(fd, 0, 0, 4300 << 20)); os.close(fd)
 		os.truncate(p, 0); os.sync(); um(); s1 = rec_state('v'); mnt(); free = s1['free']; i = 0; rl = []
 		while free > 600:
 			rl.append(err(lambda: os.link(p, '%s/L%02d%s' % (M, i, 'x' * 97)))); free -= 296; i += 1
 		if free >= 96:
 			rl.append(err(lambda: os.link(p, '%s/L%02d%s' % (M, i, 'y' * ((free - 90) // 2 - 3)))))
-		os.sync(); um(); s2 = rec_state('v'); mnt()
+		n = 0	# fill the volume, then free one piece of 64 MiB that lies above LCN 2^23
+		for size in (64 << 20, 1 << 20, 1 << 16):
+			while True:
+				fd = os.open('%s/pad%03d' % (M, n), os.O_WRONLY | os.O_CREAT); r = err(lambda: d.falloc(fd, 0, 0, size)); os.close(fd)
+				if r != 'ok':
+					os.unlink('%s/pad%03d' % (M, n)); break
+				n += 1
+		os.sync(); um(); s2 = rec_state('v'); high = None
+		for j in range(n):
+			q = rec_state('pad%03d' % j)
+			if q['runs'] and len(q['runs']) == 1 and q['runs'][0][1] == (64 << 20) // 512 and q['runs'][0][0] >= 1 << 23:
+				high = (j, q['runs'][0][0]); break
+		if not high:
+			note('  %s: no piece of 64 MiB in one run above LCN 2^23 among %d' % (kind, n)); continue
+		mnt(); os.unlink('%s/pad%03d' % (M, high[0]))
 		fd = os.open(p, os.O_WRONLY); r = err(lambda: d.falloc(fd, 0, 0, 17 << 20)); r2 = err(lambda: os.fsync(fd)); os.close(fd); sz = os.stat(p).st_size; os.sync(); u = tryum(); s3 = rec_state('v'); st = d.st()
-		note('  the file had %s (%s bytes for the mapping pairs); pad of 4300 MiB: %s in %d s; after truncate to 0: %s; links to fill the record: %s; then %s; fallocate of 17 MiB: %s, fsync %s, size %d; then %s; umount %s; %s' % (
-			kind, s0['pairs'], rp, time.time() - t0, s1, sorted(set(rl)), s2, r, r2, sz, s3, u, st)); dmesg(BADMSG, 6)
+		note('  the file had %s (%s bytes for the mapping pairs); after truncate to 0: %s; links to fill the record: %s; then %s; the volume filled with %d files, the one at LCN %d removed; fallocate of 17 MiB: %s, fsync %s, size %d; then %s; umount %s; %s' % (
+			kind, s0['pairs'], s1, sorted(set(rl)), s2, n, high[1], r, r2, sz, s3, u, st)); dmesg(BADMSG, 6)
 
 def s_lnk():
 	"""link() on a symlink to a directory and on one to a file."""

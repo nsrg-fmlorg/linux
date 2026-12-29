@@ -69,6 +69,11 @@ i) s sent-all.diff zhl-1.diff; git add fs/ntfs3 Documentation/filesystems; git -
    s shao-1.diff cho-1.diff zfrm-1.diff hk-core.diff hk-frm.diff; out nhfrm; git checkout -q .
    s rp2-1.diff nc-1.diff nc5-2.diff nc5-3.diff nc5-4.diff $(all zmap) $(all zcol) $(all zstr) $(all z01) $(all dlv) zfrm-1.diff zhdr-1.diff hk-old.diff; out nhallm; git checkout -q .
    s $(all y) hk-new.diff; out nhfixm;;	# the frame with the two fixes of others that a write into a hole needs; all sets as reviewed and as they are now
+j) w m5-1.diff m5-2.diff m5-3.diff; out nm3m; w m5-4.diff; out nm4m; w m5-5.diff; out nn5m;;	# names in the other case, five on the master
+l) w m1-1.diff; out n011vm; w m1-2.diff m1-3.diff; out n01vm; git checkout -q .
+   s mcs-1.diff mcs-2.diff; w mcs-3.diff; s mcs-4.diff mcs-5.diff; out ncolsm;;	# junctions and drives, then the collapse set, each on the master
+k) s sent-all.diff zhl-1.diff; git add fs/ntfs3 Documentation/filesystems; git -c user.name=ci -c user.email=ci@ci commit -qm sent; out nsentm
+   s y-01.diff y-02.diff y-03.diff y-04.diff; w y-05.diff; s $(all y | tail -20); out ny5m;;	# all sets as they are now, after all that is on the list
 g) s sent-all.diff zhl-1.diff; git add fs/ntfs3 Documentation/filesystems; git -c user.name=ci -c user.email=ci@ci commit -qm sent
    s y-01.diff; w y-02.diff; s y-03.diff y-04.diff; w y-05.diff; s y-06.diff y-07.diff y-08.diff y-09.diff y-10.diff y-11.diff y-12.diff; w y-13.diff; s y-14.diff; w y-15.diff
    s y-16.diff y-17.diff y-18.diff; w y-19.diff y-20.diff y-21.diff; s y-22.diff y-23.diff y-24.diff y-25.diff

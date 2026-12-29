@@ -1,4 +1,4 @@
-From 107e40daab5d8297211c1c56344f3ad9154f7bc2 Mon Sep 17 00:00:00 2001
+From d23f48051a38a032d7f4000afce73a38ee56e1e2 Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Tue, 29 Dec 2026 04:20:00 +0900
 Subject: [PATCH 23/25] fs/ntfs3: create a symlink to a directory as a
@@ -22,9 +22,9 @@ with the system.ntfs_attrib xattr, so going further would let anyone
 learn what is there.  Any other absolute target, a missing one, or one
 that needs any of those still gives a file, as before.
 
-link() on such a link now fails with EPERM, as it does on one that
-Windows made: a directory record cannot have a second name ("fs/ntfs3:
-refuse a hard link to a symlink or junction to a directory").
+link() on such a link fails with EPERM, as it does on one that Windows
+made ("fs/ntfs3: refuse a hard link to a symlink or junction to a
+directory").  It worked while the link was a file.
 
 Windows Server 2025 listed the target through links to "sub" and to
 "../src/target_dir/" that ntfs3 made this way.  It refused the same

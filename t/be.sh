@@ -9,6 +9,8 @@ case $N in *lbl) for p in $P/lbl-*.diff; do ap $p; done;; two) ap $P/s02-1.diff;
   nc) ap $P/nc-1.diff; ap $P/nc5-2.diff; ap $P/nc5-3.diff; ap $P/nc5-4.diff;;
   gsn) for p in sn-1 sn-2 sn-3 sn-4; do ap $P/$p.diff; done;;
   k01) for p in lin-1 s01-1 s01-2 s01-3; do ap $P/$p.diff; done;;
+  k01n) for p in m1-1 m1-2 m1-3; do ap $P/$p.diff; done;;
+  ncn) for p in m5-1 m5-2 m5-3 m5-4 m5-5; do ap $P/$p.diff; done;;
   kdl) for p in dl-1 dl-2 s02-1; do ap $P/$p.diff; done;;
   gall) for p in shao-1 frm-1 coll-1 coll-2 coll-3 coll-4 coll-5 str-1 str-2 str-3; do ap $P/$p.diff; done;; esac
 TO=900; B=be; case $N in g*) B=be2; TO=3000;; k*) B=be3;; esac
