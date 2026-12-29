@@ -125,7 +125,8 @@ this table marked with no it means default is without **no**.
        renaming a stream, are not supported. Enabled by default.
 
    * - nocase
-     - Perform file name lookups case-insensitively.
+     - Perform file name lookups case-insensitively. A remount does
+       not change this.
 
    * - delalloc
      - Delay block allocation for buffered writes until writeback,
