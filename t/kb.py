@@ -286,7 +286,7 @@ def rec_state(name):
 	nonres = bool(da and da[0]['nonres'])
 	return {'free': size - used, 'list': any(t['type'] == 0x20 for t in at), 'pairs': len(x) - struct.unpack_from('<H', x, 0x20)[0] if nonres else None, 'runs': [(l, n_) for _, l, n_ in d.runs(x)][:3] if nonres else None}
 
-def s_room():
+def room(how, opt):
 	"""A file grows again when its record is full and its mapping pairs have 8 bytes: clusters of 512 bytes, and the only free run is above LCN 2^23, which takes 4 bytes."""
 	p = M + '/v'
 	for kind in ('one run', 'three runs'):
@@ -314,10 +314,35 @@ def s_room():
 				high = (j, q['runs'][0][0]); break
 		if not high:
 			note('  %s: no piece of 64 MiB in one run above LCN 2^23 among %d' % (kind, n)); continue
-		mnt(); os.unlink('%s/pad%03d' % (M, high[0]))
-		fd = os.open(p, os.O_WRONLY); r = err(lambda: d.falloc(fd, 0, 0, 17 << 20)); r2 = err(lambda: os.fsync(fd)); os.close(fd); sz = os.stat(p).st_size; os.sync(); u = tryum(); s3 = rec_state('v'); st = d.st()
-		note('  the file had %s (%s bytes for the mapping pairs); after truncate to 0: %s; links to fill the record: %s; then %s; the volume filled with %d files, the one at LCN %d removed; fallocate of 17 MiB: %s, fsync %s, size %d; then %s; umount %s; %s' % (
-			kind, s0['pairs'], s1, sorted(set(rl)), s2, n, high[1], r, r2, sz, s3, u, st)); dmesg(BADMSG, 6)
+		mnt(opt); os.unlink('%s/pad%03d' % (M, high[0]))
+		fd = os.open(p, os.O_WRONLY); want = A[:1 << 20] * 17
+		if how == 'fallocate':
+			r = err(lambda: d.falloc(fd, 0, 0, 17 << 20))
+		else:
+			r = err(lambda: None if os.write(fd, want) == len(want) else 'short')
+		r2 = err(lambda: os.fsync(fd)); r3 = err(lambda: os.close(fd)); sz = os.stat(p).st_size; os.sync(); u = tryum(); s3 = rec_state('v'); st = d.st(); mnt('force'); got = err(lambda: open(p, 'rb').read()); um()
+		rd = got if isinstance(got, str) else 'nothing' if not got else 'right' if got == want else 'zeroes' if not got.strip(bytes(1)) else 'WRONG'; n2 = len(got) if isinstance(got, bytes) else 0
+		lost = how != 'fallocate' and r == 'ok' and rd != 'right'
+		note('  %sthe file had %s (%s bytes for the mapping pairs); after truncate to 0: %s; links to fill the record: %s; then %s; the volume filled with %d files, the one at LCN %d removed; %s of 17 MiB%s: %s, fsync %s, close %s, size %d; then %s; umount %s; %s; after a new mount %d bytes, %s' % (
+			'BAD ' if lost else '', kind, s0['pairs'], s1, sorted(set(rl)), s2, n, high[1], how, ' with -o ' + opt if opt else '', r, r2, r3, sz, s3, u, st, n2, rd)); dmesg(BADMSG, 6)
+
+def s_room():
+	"""A file grows again when its record is full and its mapping pairs have 8 bytes: clusters of 512 bytes, and the only free run is above LCN 2^23, which takes 4 bytes."""
+	room('fallocate', '')
+
+def s_roomw():
+	"""The same with write(): with and without delalloc. Is data lost after a write that returned no error?"""
+	room('write', ''); room('write', 'delalloc')
+
+def s_ncrem():
+	"""nocase switched on by a remount: can a name be made next to the same name in the other case?"""
+	for first in ('', 'nocase'):
+		fresh('64M'); mnt(first); sh('mount -o remount,%s %s' % ('nocase' if not first else 'nocase', M)); opts = [l.split()[3] for l in open('/proc/mounts') if l.split()[1] == M][0]
+		s1 = err(lambda: os.stat(M + '/a') and None); r1 = err(lambda: os.close(os.open(M + '/A', os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)))
+		r2 = err(lambda: os.close(os.open(M + '/a', os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644))); r3 = err(lambda: os.mkdir(M + '/B')); s2 = err(lambda: os.stat(M + '/b') and None)
+		names = sorted(n for n in os.listdir(M) if n[0] != '$' and n != 'System Volume Information'); u = tryum(); two = 'a' in names and 'A' in names
+		note('  %smounted with "%s", then remount,nocase (nocase in /proc/mounts: %s): stat a: %s; create A: %s; create a with O_EXCL: %s; mkdir B: %s; stat b: %s; names %s; umount %s; %s' % (
+			'BAD ' if two else '', first or 'no option', 'nocase' in opts.split(','), s1, r1, r2, r3, s2, names, u, d.st())); dmesg(BADMSG, 4)
 
 def s_lnk():
 	"""link() on a symlink to a directory and on one to a file."""

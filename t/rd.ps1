@@ -7,7 +7,7 @@ foreach ($v in Get-ChildItem $In -Filter back-*.vhd) {
 	diskpart /s dp.txt | Select-Object -Last 3
 	& {
 		"# $($v.Name), $((Get-CimInstance Win32_OperatingSystem).Caption) $([Environment]::OSVersion.Version)"
-		foreach ($d in 'T:\links', 'T:\lin') {
+		foreach ($d in ('T:\links', 'T:\lin' | Where-Object { Test-Path $_ })) {
 			foreach ($l in Get-ChildItem -Force $d) {
 				$t = "$($l.Target)"; if ($t.Length -gt 70) { $t = "$($t.Length) characters" }
 				"$($l.FullName): $($l.Attributes), $($l.LinkType) -> $t"
