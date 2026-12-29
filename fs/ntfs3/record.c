@@ -685,7 +685,8 @@ int mi_pack_runs(struct mft_inode *mi, struct ATTRIB *attr,
 	/* Pack as much as possible. */
 	err = run_pack(run, svcn, len, Add2Ptr(attr, run_off), avail, &plen);
 
-	if (err >= 0 && !plen)
+	/* An empty range has nothing to pack: only the last zero is left. */
+	if (err >= 0 && !plen && len)
 		err = -ENOSPC;
 
 	if (err < 0) {
@@ -698,7 +699,7 @@ int mi_pack_runs(struct mft_inode *mi, struct ATTRIB *attr,
 	memmove(next + new_run_size - run_size, next + dsize, tail);
 
 	attr->size = cpu_to_le32(asize + new_run_size - run_size);
-	attr->nres.evcn = cpu_to_le64(svcn + plen - 1);
+	attr->nres.evcn = cpu_to_le64((u64)svcn + plen - 1);
 	rec->used = cpu_to_le32(used + new_run_size - run_size);
 	mi->dirty = true;
 
