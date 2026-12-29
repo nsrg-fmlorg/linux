@@ -4,6 +4,7 @@
 # outside; ip_tunnel_bind_dev() computes the MTU from both when the fwmark
 # changes, so a changed device is compared with one made anew with the
 # same parameters.
+import re
 from vlib import *
 
 ADDR = "local 10.9.0.1 remote 10.9.0.2"
@@ -38,6 +39,29 @@ def case(res, cid, desc, kind, base, make, changes, same_as):
              str(want), got)
 
 
+def refused(res, cid, desc, es, make, bad):
+    """A change that ip_tunnel_changelink() refuses, since e2 has the key
+    already, leaves the version and the lengths as they were."""
+    sh("ip link add e1 type erspan %s %s" % (es, make), check=True)
+    sh("ip link add e2 type erspan %s seq key 2 erspan_ver 2" % ADDR,
+       check=True)
+    rc, m = sh("ip link change e1 type erspan %s" % bad)
+    rc2, shown = sh("ip -d link show e1")
+    ver = re.search(r"erspan_ver (\d)", shown)
+    ver = ver.group(1) if ver else "not shown"
+    want = re.search(r"erspan_ver (\d)", make).group(1)
+    res.line(rc != 0 and ver == want, cid + "-version",
+             "%s: the version the device reports" % desc,
+             "refused, version %s" % want,
+             "%s, version %s" % ("refused" if rc else "taken", ver))
+    rc, m = sh("ip link change e1 type erspan fwmark 7")
+    got = m[-80:] if rc else str(mtu("e1"))
+    sh("ip link del e1; ip link del e2", check=True)
+    w = fresh("erspan", "%s %s fwmark 7" % (es, make))
+    res.line(got == str(w), cid + "-mtu",
+             "%s: the MTU once the fwmark is changed" % desc, str(w), got)
+
+
 def main():
     res = Results("erspan")
     print("# kernel", os.uname().release, flush=True)
@@ -65,6 +89,11 @@ def main():
             ("v1-to-v2-then-fwmark", "version 1 changed to 2, then the "
              "fwmark", v1, [v2, "fwmark 7"], v2 + " fwmark 7")):
         case(res, cid, desc, "erspan", es, make, changes, same)
+    refused(res, "refused-v1-to-v2", "version 1, a change to version 2 "
+            "with the key of another tunnel", es, v1, v2 + " key 2")
+    refused(res, "refused-v0-to-v1", "version 0, a change to version 1 "
+            "with the key of another tunnel", ADDR + " key 1",
+            "erspan_ver 0", v1 + " seq key 2")
     for kind in ("gretap", "gre"):
         for cid, desc, changes, same in (
                 ("key", "a key set", ["key 1"], "key 1"),
