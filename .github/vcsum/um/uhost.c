@@ -1,7 +1,7 @@
 /* 2026-12-30.  Start ./uml with a GRE vector device in legacy receive mode
- * (vec=0), and once its init says it is ready, send in one burst a GRE
- * frame whose protocol is not the one the device expects (0x6558), so
- * that gre_verify_header() fails, and four that it takes.  Run as root.
+ * (vec=0), and once its init says it is ready, send in one burst five
+ * GRE frames whose protocol is not the one the device expects (0x6558),
+ * so that gre_verify_header() fails.  Run as root.
  */
 #include <arpa/inet.h>
 #include <netinet/in.h>
@@ -28,18 +28,13 @@ static void send_gre(void)
 	}
 	for (i = 0; i < FRAMES; i++) {
 		memset(p, 0, sizeof(p));
-		/* GRE without flags; IPv4 first, then Ethernet */
-		p[2] = i ? 0x65 : 0x08;
-		p[3] = i ? 0x58 : 0x00;
-		memset(p + 4, 0xff, 6);		/* broadcast */
-		p[4 + 6] = 0x02;
-		p[4 + 12] = 0x88;		/* local experimental */
-		p[4 + 13] = 0xb5;
+		/* GRE without flags, IPv4 */
+		p[2] = 0x08;
 		if (sendto(s, p, sizeof(p), 0, (void *)&dst, sizeof(dst)) < 0)
 			perror("sendto");
 	}
-	printf("host: sent 1 GRE frame with protocol 0x0800 and %d with "
-	       "0x6558, in one burst\n", FRAMES - 1);
+	printf("host: sent %d GRE frames with protocol 0x0800 in one "
+	       "burst\n", FRAMES);
 	close(s);
 }
 
