@@ -1210,8 +1210,10 @@ static int llbitmap_read_sb(struct llbitmap *llbitmap)
 	struct mddev *mddev = llbitmap->mddev;
 	unsigned long daemon_sleep;
 	unsigned long chunksize;
+	unsigned long chunks;
 	unsigned long events;
 	sector_t sync_size;
+	sector_t sb_size;
 	struct page *sb_page;
 	bitmap_super_t *sb;
 	int ret = -EINVAL;
@@ -1264,11 +1266,6 @@ static int llbitmap_read_sb(struct llbitmap *llbitmap)
 	sync_size = le64_to_cpu(sb->sync_size);
 	if (!sync_size)
 		sync_size = mddev->resync_max_sectors;
-	if (sync_size > mddev->resync_max_sectors) {
-		pr_err("md/llbitmap: %s: sync_size %llu exceeds array sync size %llu",
-		       mdname(mddev), sync_size, mddev->resync_max_sectors);
-		goto out_put_page;
-	}
 	chunksize = le32_to_cpu(sb->chunksize);
 	if (!is_power_of_2(chunksize)) {
 		pr_err("md/llbitmap: %s: chunksize not a power of 2",
@@ -1282,6 +1279,19 @@ static int llbitmap_read_sb(struct llbitmap *llbitmap)
 		       mdname(mddev), chunksize, sync_size,
 		       mddev->bitmap_info.space);
 		goto out_put_page;
+	}
+
+	/*
+	 * The array superblocks are not written together with this one.  When
+	 * they say that no reshape is active, their size is the right one.
+	 */
+	sb_size = sync_size;
+	if (mddev->reshape_position == MaxSector) {
+		sync_size = mddev->resync_max_sectors;
+		llbitmap_calculate_chunks(mddev, sync_size, &chunksize, &chunks);
+		/* Bits for another chunk size stand for other sectors */
+		if (chunksize != le32_to_cpu(sb->chunksize))
+			sb_size = 0;
 	}
 
 	daemon_sleep = le32_to_cpu(sb->daemon_sleep);
@@ -1309,6 +1319,15 @@ static int llbitmap_read_sb(struct llbitmap *llbitmap)
 	llbitmap->sync_size = sync_size;
 	llbitmap_refresh_reshape(llbitmap);
 	ret = llbitmap_alloc_pages(llbitmap);
+
+	/*
+	 * The bits behind a smaller size on disk can't be trusted.  Older
+	 * kernels set them to unwritten before the array had that size, and
+	 * did not record the writes behind it.
+	 */
+	if (!ret && sb_size < sync_size)
+		llbitmap_mark_range(llbitmap, sb_size >> llbitmap->chunkshift,
+				    llbitmap->chunks - 1, BitNeedSync);
 
 out_put_page:
 	__free_page(sb_page);
@@ -1703,17 +1722,19 @@ static void __llbitmap_flush(struct mddev *mddev)
 	struct blk_plug plug;
 	int i;
 
-	blk_start_plug(&plug);
-	for (i = 0; i < llbitmap->nr_pages; i++) {
-		struct llbitmap_page_ctl *pctl = llbitmap->pctl[i];
+	do {
+		blk_start_plug(&plug);
+		for (i = 0; i < llbitmap->nr_pages; i++) {
+			struct llbitmap_page_ctl *pctl = llbitmap->pctl[i];
 
-		/* mark all blocks as dirty */
-		set_bit(LLPageDirty, &pctl->flags);
-		bitmap_fill(pctl->dirty, llbitmap->blocks_per_page);
-		llbitmap_write_page(llbitmap, i);
-	}
-	blk_finish_plug(&plug);
-	md_super_wait(llbitmap->mddev);
+			/* mark all blocks as dirty */
+			set_bit(LLPageDirty, &pctl->flags);
+			bitmap_fill(pctl->dirty, llbitmap->blocks_per_page);
+			llbitmap_write_page(llbitmap, i);
+		}
+		blk_finish_plug(&plug);
+		/* a failfast write to the last device may have to be repeated */
+	} while (md_super_wait(mddev) < 0);
 }
 
 static void llbitmap_flush(struct mddev *mddev)
@@ -2125,6 +2146,9 @@ static void llbitmap_update_sb(void *data)
 		llbitmap->events_cleared = mddev->events;
 
 	sb = kmap_local_page(sb_page);
+	/* The bits have to be on disk before a size that covers them. */
+	if (le64_to_cpu(sb->sync_size) < llbitmap->sync_size)
+		__llbitmap_flush(mddev);
 	sb->events = cpu_to_le64(mddev->events);
 	sb->state = cpu_to_le32(llbitmap->flags & ~BIT(BITMAP_SHUTDOWN));
 	sb->chunksize = cpu_to_le32(llbitmap->chunksize);
