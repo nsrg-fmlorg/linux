@@ -407,7 +407,7 @@ static void tun_flow_cleanup(struct timer_list *t)
 		hlist_for_each_entry_safe(e, n, &tun->flows[i], hash_link) {
 			unsigned long this_timer;
 
-			this_timer = e->updated + delay;
+			this_timer = READ_ONCE(e->updated) + delay;
 			if (time_before_eq(this_timer, jiffies)) {
 				tun_flow_delete(tun, e);
 				continue;
@@ -440,8 +440,8 @@ static void tun_flow_update(struct tun_struct *tun, u32 rxhash,
 		/* TODO: keep queueing to old queue until it's empty? */
 		if (READ_ONCE(e->queue_index) != queue_index)
 			WRITE_ONCE(e->queue_index, queue_index);
-		if (e->updated != jiffies)
-			e->updated = jiffies;
+		if (READ_ONCE(e->updated) != jiffies)
+			WRITE_ONCE(e->updated, jiffies);
 		sock_rps_record_flow_hash(e->rps_rxhash);
 	} else {
 		spin_lock_bh(&tun->lock);
