@@ -419,6 +419,32 @@ static int attr_pack_seg(struct ntfs_inode *ni, struct mft_inode *mi,
 }
 
 /*
+ * attr_pack_part - attr_pack_seg() for a caller that puts what does not fit
+ * into another segment.
+ *
+ * mi_pack_runs() does not split a run, so it packs nothing if the record has
+ * no room for the first one.  Take the first 64 clusters of that run then.
+ * Their mapping pairs need at most 8 bytes on a volume with less than 2^39
+ * clusters, and 64 is a whole number of frames of a compressed file.
+ *
+ * Not for $MFT: a new segment needs a free record, and $MFT is extended while
+ * one is looked for.  Not for the attribute list, which has one segment.
+ */
+static int attr_pack_part(struct ntfs_inode *ni, struct mft_inode *mi,
+			  struct ATTRIB *attr, const struct runs_tree *run,
+			  CLST len, struct ATTR_LIST_ENTRY **le_b,
+			  struct ATTRIB **attr_b, struct mft_inode **mi_b)
+{
+	int err = attr_pack_seg(ni, mi, attr, run, len, le_b, attr_b, mi_b);
+
+	if (err != -ENOSPC || len <= 64 || ni->mi.rno == MFT_REC_MFT ||
+	    attr->type == ATTR_LIST)
+		return err;
+
+	return attr_pack_seg(ni, mi, attr, run, 64, le_b, attr_b, mi_b);
+}
+
+/*
  * attr_remove_seg - mi_remove_attr() for a segment, but not for the base one.
  *
  * The sizes are in the base segment, and the callers still write them.
@@ -709,8 +735,8 @@ add_alloc_in_same_attr_seg:
 			to_allocate = 0;
 
 pack_runs:
-		err = attr_pack_seg(ni, mi, attr, run, vcn - svcn, &le_b,
-				    &attr_b, &mi_b);
+		err = attr_pack_part(ni, mi, attr, run, vcn - svcn, &le_b,
+				     &attr_b, &mi_b);
 		if (err) {
 			/* undo_1 frees the clusters from vcn on. */
 			vcn -= alen;
@@ -1331,8 +1357,8 @@ int attr_data_get_block_locked(struct ntfs_inode *ni, CLST vcn, CLST clen,
 	}
 
 repack:
-	err = attr_pack_seg(ni, mi, attr, run, max(end, evcn1) - svcn, &le_b,
-			    &attr_b, &mi_b);
+	err = attr_pack_part(ni, mi, attr, run, max(end, evcn1) - svcn, &le_b,
+			     &attr_b, &mi_b);
 	if (err) {
 		/* Nothing was packed.  Free the new clusters. */
 		if (err == -ENOSPC)
@@ -1972,8 +1998,8 @@ int attr_allocate_frame(struct ntfs_inode *ni, CLST frame, size_t compr_size,
 	total_size += (u64)len << sbi->cluster_bits;
 
 repack:
-	err = attr_pack_seg(ni, mi, attr, run, max(end, evcn1) - svcn, &le_b,
-			    &attr_b, &mi_b);
+	err = attr_pack_part(ni, mi, attr, run, max(end, evcn1) - svcn, &le_b,
+			     &attr_b, &mi_b);
 	if (err)
 		goto out;
 
