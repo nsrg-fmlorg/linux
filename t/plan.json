@@ -1,67 +1,26 @@
 {
  "c": [
-  "pm",
-  "o",
-  "lv",
-  "k"
+  "k",
+  "i"
  ],
- "w": true,
- "b": [
-  {
-   "a": "s390",
-   "n": "fsent"
-  },
-  {
-   "a": "s390",
-   "n": "fnew"
-  }
- ],
+ "w": false,
+ "b": [],
  "x": [
-  {
-   "c": "pm",
-   "k": "nplainm",
-   "t": "kb",
-   "s": "negd g3c"
-  },
-  {
-   "c": "o",
-   "k": "nm1m",
-   "t": "k7",
-   "s": "ncase3 ncase4 ncase5"
-  },
-  {
-   "c": "o",
-   "k": "nm2m",
-   "t": "k7",
-   "s": "ncase3 ncase4 ncase5 ncase6"
-  },
-  {
-   "c": "lv",
-   "k": "n011lm",
-   "t": "k9",
-   "s": "wlinks native"
-  },
-  {
-   "c": "lv",
-   "k": "n01lm",
-   "t": "k9",
-   "s": "wlinks native"
-  },
-  {
-   "c": "lv",
-   "k": "n01lm",
-   "t": "kb",
-   "s": "unc"
-  },
-  {
-   "c": "lv",
-   "k": "n01lm",
-   "t": "k7",
-   "s": "dlink tag"
-  },
   {
    "c": "k",
    "k": "ny5m",
+   "t": "k8",
+   "s": "colstale"
+  },
+  {
+   "c": "k",
+   "k": "nsentm",
+   "t": "k8",
+   "s": "colstale"
+  },
+  {
+   "c": "i",
+   "k": "nhfixm",
    "t": "k8",
    "s": "colstale"
   }

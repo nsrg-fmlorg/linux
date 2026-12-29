@@ -2,7 +2,7 @@
 # Writes into holes of frames at the border of two segments, collapse with a full record,
 # and files with several segments that ntfs-3g and Windows have written.
 #   k8.py <out> <kernel name> <section>...
-import glob, os, struct, sys
+import glob, os, struct, sys, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import ads, k7, ntfspoke
 from k7 import *
@@ -99,20 +99,21 @@ def s_frame():
 
 def s_colstale():
 	"""Collapse the second segment, let another file fill the volume, write to the first file."""
-	c = 4096; fresh('128M'); mnt(); p = M + '/f'; want = b''
+	c = 4096; fresh('128M'); mnt(); p = M + '/f'; want = b''; t0 = time.time(); at = lambda w: print('colstale at %d s: %s' % (time.time() - t0, w), flush=True)
 	with open(p, 'wb', 0) as f, open(M + '/g', 'wb', 0) as g:
 		for i in range(900):
 			b = A[(i * c + 7) % (1 << 19):][:c]
 			for h in (f, g):
 				h.write(b); os.fsync(h.fileno())
 			want += b
-	put(M + '/h', bytes(4 << 20))
+			i % 100 or at('wrote %d' % i)
+	put(M + '/h', bytes(4 << 20)); at('h')
 	os.sync(); um(); s0 = segs('f'); n, n2 = s0[0][1] + 1, s0[1][1] + 1; mnt(); fd = os.open(p, os.O_RDWR); r = err(lambda: d.falloc(fd, d.COLLAPSE, n * c, (n2 - n) * c)); os.close(fd)
 	want = want[:n * c] + want[n2 * c:]; k = 0
 	with open(M + '/n', 'wb', 0) as f:
 		while err(lambda: f.write(struct.pack('<Q', k) * 512)) == c:
-			k += 1
-	os.unlink(M + '/h'); os.sync()
+			k += 1; k % 2000 or at('filled %d' % k)
+	at('full'); os.unlink(M + '/h'); os.sync(); at('sync')
 	os.sync(); q = open(p, 'rb').read(); a = [i for i in range(len(want) // c) if q[i * c:][:c] != want[i * c:][:c]]; z = sum(q[i * c:][:c] == q[i * c:][:8] * 512 for i in a)
 	fd = os.open(p, os.O_RDWR); w = b'W' * c * (n2 - n); os.pwrite(fd, w, n * c); os.fsync(fd); os.close(fd); want = want[:n * c] + w + want[n2 * c:]; os.sync(); um(); mnt('force')
 	q = err(lambda: open(M + '/n', 'rb').read()); bad = [i for i in range(k) if q[i * c:][:c] != struct.pack('<Q', i) * 512]; f = err(lambda: open(p, 'rb').read() == want); um()

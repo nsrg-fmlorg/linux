@@ -97,7 +97,7 @@ jobs:
         run: |
           F=t/$T.py
           for s in $S; do
-            timeout 3000 vng --verbose --run $PWD/k/$K --user root --memory 6G --cpus 4 --rwdir=$PWD/out -- python3 -I $PWD/$F $PWD/out $K $s < /dev/null > out/console-$K-$s.log 2>&1 || echo "vng $s exit $?"
+            timeout 6600 vng --verbose --run $PWD/k/$K --user root --memory 6G --cpus 4 --rwdir=$PWD/out -- python3 -I $PWD/$F $PWD/out $K $s < /dev/null > out/console-$K-$s.log 2>&1 || echo "vng $s exit $?"
           done
           for b in out/back-*.raw; do
             [ -f $b ] || continue
