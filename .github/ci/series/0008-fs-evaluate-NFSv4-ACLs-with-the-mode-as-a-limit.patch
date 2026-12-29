@@ -1,6 +1,6 @@
-From db7c099cbbe23cbb8d4a596a78cdf13ea93b3b65 Mon Sep 17 00:00:00 2001
+From 37ebb89c93d512dfaf5bdf9a48a677ce35facbb2 Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
-Date: Tue, 29 Dec 2026 08:30:52 +0900
+Date: Tue, 29 Dec 2026 09:00:15 +0900
 Subject: [PATCH 8/9] fs: evaluate NFSv4 ACLs, with the mode as a limit
 
 Only a filesystem that evaluates NFSv4 ACLs itself can offer them so far.
@@ -32,15 +32,15 @@ Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
 ---
  fs/inode.c                     |   5 +
  fs/namei.c                     |  17 +-
- fs/nfs4_acl.c                  | 815 ++++++++++++++++++++++++++++++++-
+ fs/nfs4_acl.c                  | 823 ++++++++++++++++++++++++++++++++-
  fs/xattr.c                     |   5 +
  include/linux/fs.h             |   8 +
  include/linux/fs/super_types.h |   1 +
  include/linux/nfs4_acl.h       |  63 +++
- 7 files changed, 910 insertions(+), 4 deletions(-)
+ 7 files changed, 918 insertions(+), 4 deletions(-)
 
 diff --git a/fs/inode.c b/fs/inode.c
-index de207f2..39759d4 100644
+index de207f2f9..39759d4fb 100644
 --- a/fs/inode.c
 +++ b/fs/inode.c
 @@ -16,6 +16,7 @@
@@ -70,7 +70,7 @@ index de207f2..39759d4 100644
  }
  EXPORT_SYMBOL(__destroy_inode);
 diff --git a/fs/namei.c b/fs/namei.c
-index a08c933..615afab 100644
+index a08c93369..615afab49 100644
 --- a/fs/namei.c
 +++ b/fs/namei.c
 @@ -35,6 +35,7 @@
@@ -122,10 +122,10 @@ index a08c933..615afab 100644
  	vfsuid = i_uid_into_vfsuid(idmap, inode);
  	if (likely(vfsuid_eq_kuid(vfsuid, current_fsuid()))) {
 diff --git a/fs/nfs4_acl.c b/fs/nfs4_acl.c
-index cb950c3..31c3999 100644
+index cb950c3b1..c3ee92270 100644
 --- a/fs/nfs4_acl.c
 +++ b/fs/nfs4_acl.c
-@@ -1,17 +1,30 @@
+@@ -1,17 +1,31 @@
  // SPDX-License-Identifier: GPL-2.0-only
  /*
 - * In-kernel access to the NFSv4 ACLs of a filesystem.
@@ -147,6 +147,7 @@ index cb950c3..31c3999 100644
  #include <linux/export.h>
  #include <linux/filelock.h>
  #include <linux/fs.h>
++#include <linux/fs_struct.h>
  #include <linux/fsnotify.h>
 +#include <linux/iversion.h>
  #include <linux/mnt_idmapping.h>
@@ -158,7 +159,7 @@ index cb950c3..31c3999 100644
  #include <uapi/linux/nfs4.h>
  
  #include "internal.h"
-@@ -156,3 +169,801 @@ int vfs_set_nfs4_acl_locked(const struct mnt_idmap *idmap,
+@@ -156,3 +170,808 @@ int vfs_set_nfs4_acl_locked(const struct mnt_idmap *idmap,
  	return 0;
  }
  EXPORT_SYMBOL_GPL(vfs_set_nfs4_acl_locked);
@@ -381,6 +382,19 @@ index cb950c3..31c3999 100644
 +	nfs4_inode_acl_replace(inode, NULL);
 +}
 +
++static bool nfs4_ace_names_caller(const struct mnt_idmap *idmap,
++				  struct user_namespace *fs_userns,
++				  const struct nfs4_ace *ace)
++{
++	vfsuid_t vfsuid;
++
++	if (ace->flag & NFS4_ACE_IDENTIFIER_GROUP)
++		return vfsgid_in_group_p(make_vfsgid(idmap, fs_userns,
++						     ace->who_gid));
++	vfsuid = make_vfsuid(idmap, fs_userns, ace->who_uid);
++	return vfsuid_eq_kuid(vfsuid, current_fsuid());
++}
++
 +/*
 + * Whether the caller gets all of @want and is not denied any of @nodeny.  The
 + * first ACE for the caller that mentions a permission decides on it.
@@ -388,7 +402,6 @@ index cb950c3..31c3999 100644
 +static int nfs4_acl_check(const struct mnt_idmap *idmap, struct inode *inode,
 +			  const struct nfs4_acl *acl, u32 want, u32 nodeny)
 +{
-+	struct user_namespace *fs_userns = i_user_ns(inode);
 +	const struct nfs4_ace *ace;
 +	u32 allowed = 0;
 +
@@ -412,13 +425,8 @@ index cb950c3..31c3999 100644
 +			match = true;
 +			break;
 +		case NFS4_ACL_WHO_NAMED:
-+			if (ace->flag & NFS4_ACE_IDENTIFIER_GROUP)
-+				match = vfsgid_in_group_p(make_vfsgid(idmap,
-+						fs_userns, ace->who_gid));
-+			else
-+				match = vfsuid_eq_kuid(make_vfsuid(idmap,
-+						fs_userns, ace->who_uid),
-+						current_fsuid());
++			match = nfs4_ace_names_caller(idmap, i_user_ns(inode),
++						      ace);
 +			break;
 +		default:
 +			/* nfs4_acl_valid() lets no other in. */
@@ -961,7 +969,7 @@ index cb950c3..31c3999 100644
 +	return xattr_list_one(buffer, remaining_size, XATTR_NAME_NFSV4_ACL);
 +}
 diff --git a/fs/xattr.c b/fs/xattr.c
-index 0acea1a..f034f79 100644
+index 0acea1ad7..f034f7979 100644
 --- a/fs/xattr.c
 +++ b/fs/xattr.c
 @@ -21,6 +21,7 @@
@@ -984,7 +992,7 @@ index 0acea1a..f034f79 100644
  	if (err < 0)
  		return err;
 diff --git a/include/linux/fs.h b/include/linux/fs.h
-index 016eeea..e9d4390 100644
+index 016eeea5d..e9d4390d4 100644
 --- a/include/linux/fs.h
 +++ b/include/linux/fs.h
 @@ -769,6 +769,9 @@ struct inode {
@@ -1010,7 +1018,7 @@ index 016eeea..e9d4390 100644
  #define IS_DEADDIR(inode)	((inode)->i_flags & S_DEAD)
  #define IS_NOCMTIME(inode)	((inode)->i_flags & S_NOCMTIME)
 diff --git a/include/linux/fs/super_types.h b/include/linux/fs/super_types.h
-index 8d19489..6db9c83 100644
+index 8d19489fc..6db9c834c 100644
 --- a/include/linux/fs/super_types.h
 +++ b/include/linux/fs/super_types.h
 @@ -364,5 +364,6 @@ struct super_block {
@@ -1021,7 +1029,7 @@ index 8d19489..6db9c83 100644
  
  #endif /* _LINUX_FS_SUPER_TYPES_H */
 diff --git a/include/linux/nfs4_acl.h b/include/linux/nfs4_acl.h
-index 89955e2..d604927 100644
+index 89955e247..d604927b5 100644
 --- a/include/linux/nfs4_acl.h
 +++ b/include/linux/nfs4_acl.h
 @@ -15,8 +15,15 @@

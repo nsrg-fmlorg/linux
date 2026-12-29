@@ -65,7 +65,9 @@ jobs:
           grep -qx CONFIG_TMPFS_NFS4_ACL=y .config
           vfs="$vfs fs/nfs4_acl.o"
           run new "fs/nfs/nfs4acl.c fs/nfs4_acl.c include/linux/nfs4_acl.h"
-          ls fs/nfs/nfs4acl.o fs/nfs4_acl.o
+          for o in fs/nfs/nfs4acl.o fs/nfs4_acl.o mm/shmem.o; do
+            [ -f $o ] || { echo "not built: $o"; grep -hE "${o%.o}.*(error|warning):" -A4 "$T"/new-*.log | head -40; exit 1; }
+          done
           fail=0
           for k in W1 W2 W3 sparse kdoc; do
             # Line numbers move with the series; compare the rest.

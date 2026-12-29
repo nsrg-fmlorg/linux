@@ -1,6 +1,6 @@
-From b9203150d534a36b21f0246b8a6e20770a5816ae Mon Sep 17 00:00:00 2001
+From dd52884be38d489848c191cdab6632c45229c149 Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
-Date: Tue, 29 Dec 2026 08:31:49 +0900
+Date: Tue, 29 Dec 2026 09:00:15 +0900
 Subject: [PATCH 9/9] tmpfs: add NFSv4 ACLs
 
 A tmpfs mounted with the option nfs4acl has NFSv4 ACLs in place of POSIX
@@ -19,7 +19,7 @@ Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
  3 files changed, 119 insertions(+), 4 deletions(-)
 
 diff --git a/Documentation/filesystems/tmpfs.rst b/Documentation/filesystems/tmpfs.rst
-index d677e04..e9ea5d4 100644
+index d677e0428..e9ea5d48d 100644
 --- a/Documentation/filesystems/tmpfs.rst
 +++ b/Documentation/filesystems/tmpfs.rst
 @@ -108,6 +108,21 @@ noswap  Disables swap. Remounts must respect the original settings.
@@ -45,7 +45,7 @@ index d677e04..e9ea5d4 100644
  configured with CONFIG_TRANSPARENT_HUGEPAGE and with huge supported for
  your system (has_transparent_hugepage(), which is architecture specific).
 diff --git a/fs/Kconfig b/fs/Kconfig
-index 6a43ec4..c3ef90d 100644
+index 6a43ec47d..c3ef90dde 100644
 --- a/fs/Kconfig
 +++ b/fs/Kconfig
 @@ -217,6 +217,20 @@ config TMPFS_XATTR
@@ -70,7 +70,7 @@ index 6a43ec4..c3ef90d 100644
  	bool "Use 64-bit ino_t by default in tmpfs"
  	depends on TMPFS && 64BIT
 diff --git a/mm/shmem.c b/mm/shmem.c
-index a571310..3f9cf5d 100644
+index a5713109c..3f9cf5d3d 100644
 --- a/mm/shmem.c
 +++ b/mm/shmem.c
 @@ -55,8 +55,10 @@ static struct vfsmount *shm_mnt __ro_after_init;
