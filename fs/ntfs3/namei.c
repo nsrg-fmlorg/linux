@@ -324,6 +324,19 @@ static int ntfs_link(struct dentry *ode, struct inode *dir, struct dentry *de)
 /*
  * ntfs_unlink - inode_operations::unlink
  */
+/*
+ * ntfs_drop_nocase_name - Do not keep the dentry of a name that was removed.
+ *
+ * With "nocase" a dentry stands for the name in every case.  A negative
+ * one would hide a name that is still in the directory in another case
+ * from the next lookup.  ext4 and f2fs do the same for casefolding.
+ */
+static void ntfs_drop_nocase_name(struct dentry *dentry)
+{
+	if (dentry->d_op == &ntfs_dentry_ops)
+		d_invalidate(dentry);
+}
+
 static int ntfs_unlink(struct inode *dir, struct dentry *dentry)
 {
 	struct ntfs_inode *dir_ni = ntfs_i(dir);
@@ -344,8 +357,10 @@ static int ntfs_unlink(struct inode *dir, struct dentry *dentry)
 		err = ntfs_unlink_inode(dir, dentry);
 		ni_unlock(dir_ni);
 
-		if (!err)
+		if (!err) {
 			ntfs_drop_ads_names(inode, dentry);
+			ntfs_drop_nocase_name(dentry);
+		}
 	} else {
 		ni_lock(ni);
 		/* Remove ADS. */
@@ -417,6 +432,9 @@ static int ntfs_rmdir(struct inode *dir, struct dentry *dentry)
 	err = ntfs_unlink_inode(dir, dentry);
 
 	ni_unlock(ni);
+
+	if (!err)
+		ntfs_drop_nocase_name(dentry);
 
 	return err;
 }
