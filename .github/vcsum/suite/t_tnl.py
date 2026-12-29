@@ -652,6 +652,7 @@ def unknown_forms(res, ent):
     # Lengths that do not agree with the frame.
     for cid, what in (("inner total length beyond the frame", "tot"),
                       ("inner total length below the header", "tot0"),
+                      ("inner total length 0", "tot00"),
                       ("outer udp length beyond the frame", "ulen"),
                       ("outer udp length 4", "ulen4"),
                       ("inner ip6 payload length beyond the frame", "pl6"),
@@ -669,6 +670,9 @@ def unknown_forms(res, ent):
                 "!H", len(d) - p.inner_nh + 1)
         elif what == "tot0":
             d[p.inner_nh + 2:p.inner_nh + 4] = struct.pack("!H", 19)
+        elif what == "tot00":
+            # iph_totlen(): on a TCP GSO packet 0 stands for the rest
+            d[p.inner_nh + 2:p.inner_nh + 4] = b"\0\0"
         elif what == "pl6":
             d[p.inner_nh + 4:p.inner_nh + 6] = struct.pack(
                 "!H", len(d) - p.inner_nh - 40 + 1)
@@ -677,7 +681,7 @@ def unknown_forms(res, ent):
         judge(res, ent, "tnl/unknown/lengths/" + cid,
               "gue on 6080, gso, %s" % cid, p, bytes(d), fl,
               (GSO_TCPV6 if i6 else GSO_TCPV4) | GSO_TNL4, 1000, p.th, 16,
-              {"KEEP"} if what == "pl0" else {"DROP"}, False,
+              {"KEEP"} if what in ("pl0", "tot00") else {"DROP"}, False,
               outer_th=p.outer_th, inner_nh=p.inner_nh, is_gso=True, tag=tag)
 
 

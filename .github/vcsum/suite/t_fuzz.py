@@ -301,7 +301,7 @@ def ref_ip_whole(f, th, off, proto):
     return (pl + 40 + off - th) & 0xffff <= ul
 
 
-def ref_unknown_ok(f, th, inner_nh, want):
+def ref_unknown_ok(f, th, inner_nh, want, tcp=False):
     """A tunnel header that is not followed: do the lengths in the outer
     UDP header and in the IP header at inner_nh agree with the frame?"""
     if len(f) < inner_nh + (40 if want == 0x86dd else 20):
@@ -312,6 +312,8 @@ def ref_unknown_ok(f, th, inner_nh, want):
     left = len(f) - inner_nh
     if want == 0x0800:
         tot = struct.unpack("!H", f[inner_nh + 2:inner_nh + 4])[0]
+        if not tot and tcp:
+            return True
         return (f[inner_nh] & 15) * 4 <= tot <= left
     pl = struct.unpack("!H", f[inner_nh + 4:inner_nh + 6])[0]
     return not pl or pl + 40 <= left
@@ -342,8 +344,8 @@ def ref_allowed(f, kind, pi_proto, start, off, sent_gso, inner_nh,
         c = ref_tnl_check(f, th, inner_nh, want)
         if c < 0:
             return False
-        if c == 0 and (not is_gso or not ref_unknown_ok(f, th, inner_nh,
-                                                         want)):
+        if c == 0 and (not is_gso or not ref_unknown_ok(
+                f, th, inner_nh, want, (sent_gso & 0x1f) == GSO_TCPV4)):
             return False
         r = ref_l3(f, inner_nh, want)
         return bool(r) and l4_field_ok(f, r[0], r[1], start, off)
