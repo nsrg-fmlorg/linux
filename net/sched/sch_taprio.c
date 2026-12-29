@@ -652,12 +652,29 @@ static int taprio_enqueue_segmented(struct sk_buff *skb, struct Qdisc *sch,
 /* Will not be called in the full offload case, since the TX queues are
  * attached to the Qdisc created using qdisc_create_dflt()
  */
+/* taprio_reset() stops the timer that moves the gates, and a qdisc is not
+ * told when it is put to use again: after the device was down, or without
+ * a carrier, the gates would stay where they were.  Start the timer where
+ * it stopped; advance_sched() goes on from the entry in progress now.
+ */
+static void taprio_restart_sched(struct taprio_sched *q)
+{
+	if (TXTIME_ASSIST_IS_ENABLED(q->flags) ||
+	    FULL_OFFLOAD_IS_ENABLED(q->flags) ||
+	    hrtimer_active(&q->advance_timer))
+		return;
+
+	hrtimer_start_expires(&q->advance_timer, HRTIMER_MODE_ABS);
+}
+
 static int taprio_enqueue(struct sk_buff *skb, struct Qdisc *sch,
 			  struct sk_buff **to_free)
 {
 	struct taprio_sched *q = qdisc_priv(sch);
 	struct Qdisc *child;
 	int queue;
+
+	taprio_restart_sched(q);
 
 	queue = skb_get_queue_mapping(skb);
 	if (unlikely(queue >= qdisc_dev(sch)->real_num_tx_queues)) {
