@@ -54,6 +54,8 @@ if len(sys.argv) > 2:
     p = new('over'); q = N + '/over'
     v = acl(ace(1, 0, W, str(D)), ace(0, 0, R | W, str(A)), ace(0, GRP, R, str(S)), *BASE)
     os.setxattr(q, X, v)
+    # RFC 8881 6.2.1.5: nfsd drops the group flag from GROUP@.
+    v = v.replace(BASE[1], ace(0, 0, 0x120081, 'GROUP@'))
     ok('set over NFS, shown locally', os.getxattr(p, X) == v, parse(os.getxattr(p, X)))
     ok('shown over NFS', os.getxattr(q, X) == v, parse(os.getxattr(q, X)))
     ok('mode over NFS', mode(q) == 0o644, oct(mode(q)))
