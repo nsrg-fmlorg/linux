@@ -83,6 +83,13 @@ kn) out nplainm; w $(all fn); out nfnm; git checkout -q .
    s sent-all.diff zhl-1.diff rp2-1.diff zfrm-1.diff $(all x | head -10); git add fs/ntfs3 Documentation/filesystems; git -c user.name=ci -c user.email=ci@ci commit -qm sent
    w x-11.diff; s $(all x | tail -11); out nx22m;;	# the six for nocase on the master, with the message of a remount; then all sets
 pm) out nplainm;;	# the master as it is
+m5a) w $(all gm | head -4); out ngm4m; w $(all gm | tail -3); out ngmm; git checkout -q .; w $(all gc); out ngcm;;	# the set for mapping pairs on the master, after four and after all seven; the collapse set on the master
+m5b) w $(all gn); out ngnm; git checkout -q .; w $(all g1); out ng1m; git checkout -q .; w $(all gd); out ngdm;;	# nocase, junctions and drives, links to directories, each on the master
+z9) for f in $T/mbox/*.patch; do echo "-- checkpatch $(basename $f)"; perl scripts/checkpatch.pl --strict $f || true; done
+   s sent-all.diff zhl-1.diff rp2-1.diff zfrm-1.diff; git add fs/ntfs3 Documentation/filesystems; git -c user.name=ci -c user.email=ci@ci commit -qm sent
+   w $(all z); out nz23m;;	# all sets as they are now, after all that is on the list
+hz) s sent-all.diff zhl-1.diff rp2-1.diff zfrm-1.diff; git add fs/ntfs3 Documentation/filesystems; git -c user.name=ci -c user.email=ci@ci commit -qm sent
+   s $(all z) hk-z.diff; out nhzm; git checkout -q .; s $(all x) hk-o.diff; out nhoxm; git checkout -q .; s $(all x); out nx22m;;	# with the test hooks: all sets as they are now, and as they were reviewed; those without the hooks
 o) w m5-1.diff; out nm1m; w m5-2.diff; out nm2m;;	# the first of the five, then the first two
 j) w m5-1.diff m5-2.diff m5-3.diff; out nm3m; w m5-4.diff; out nm4m; w m5-5.diff; out nn5m;;	# names in the other case, five on the master
 l) w m1-1.diff; out n011vm; w m1-2.diff m1-3.diff; out n01vm; git checkout -q .

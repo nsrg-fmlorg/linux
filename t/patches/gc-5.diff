@@ -1,0 +1,13 @@
+diff --git a/fs/ntfs3/attrib.c b/fs/ntfs3/attrib.c
+index 1f8184d78..60ccdcdf2 100644
+--- a/fs/ntfs3/attrib.c
++++ b/fs/ntfs3/attrib.c
+@@ -2431,7 +2431,7 @@ int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
+ 				}
+ 			}
+ 
+-			err = mi_pack_runs(mi, attr, run, evcn1 - svcn - eat);
++			err = attr_pack_runs(mi, attr, run, evcn1 - svcn - eat);
+ 			if (err)
+ 				goto out;
+ 

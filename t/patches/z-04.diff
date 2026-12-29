@@ -1,0 +1,31 @@
+diff --git a/fs/ntfs3/attrib.c b/fs/ntfs3/attrib.c
+index 68cef4677..3216006e4 100644
+--- a/fs/ntfs3/attrib.c
++++ b/fs/ntfs3/attrib.c
+@@ -711,8 +711,11 @@ add_alloc_in_same_attr_seg:
+ pack_runs:
+ 		err = attr_pack_seg(ni, mi, attr, run, vcn - svcn, &le_b,
+ 				    &attr_b, &mi_b);
+-		if (err)
++		if (err) {
++			/* undo_1 frees the clusters from vcn on. */
++			vcn -= alen;
+ 			goto undo_1;
++		}
+ 
+ 		next_svcn = le64_to_cpu(attr->nres.evcn) + 1;
+ 		new_alloc_tmp = (u64)next_svcn << cluster_bits;
+@@ -1330,8 +1333,12 @@ int attr_data_get_block_locked(struct ntfs_inode *ni, CLST vcn, CLST clen,
+ repack:
+ 	err = attr_pack_seg(ni, mi, attr, run, max(end, evcn1) - svcn, &le_b,
+ 			    &attr_b, &mi_b);
+-	if (err)
++	if (err) {
++		/* Free the new clusters, if the record is as it was. */
++		if (attr_b)
++			goto undo1;
+ 		goto out;
++	}
+ 
+ 	attr_b->nres.total_size = cpu_to_le64(total_size);
+ 	inode_set_bytes(&ni->vfs_inode,

@@ -1,0 +1,92 @@
+diff --git a/fs/ntfs3/frecord.c b/fs/ntfs3/frecord.c
+index e0a1aa6b6..a72b7b71f 100644
+--- a/fs/ntfs3/frecord.c
++++ b/fs/ntfs3/frecord.c
+@@ -1645,16 +1645,39 @@ struct ATTR_FILE_NAME *ni_fname_name(struct ntfs_inode *ni,
+ {
+ 	struct ATTRIB *attr = NULL;
+ 	struct ATTR_FILE_NAME *fname;
++	struct ATTR_FILE_NAME *other = NULL;
++	struct ATTR_LIST_ENTRY *other_le = NULL;
++	struct mft_inode *other_mi = NULL;
++	struct ntfs_sb_info *sbi;
++	const u16 *upcase;
+ 
+ 	ni = ni->base;
++	sbi = ni->mi.sbi;
++	/*
++	 * With "nocase" the directory index finds the entry regardless of
++	 * case, so the name handed down here can differ in case from the one
++	 * in the record.  Compare with the upcase table, as the lookup does.
++	 * A record can hold two names of one directory that differ only in
++	 * case, made without "nocase": take the one in the same case first.
++	 */
++	upcase = ntfs_nocase(sbi) ? sbi->upcase : NULL;
+ 	if (le)
+ 		*le = NULL;
+ 
+ 	/* Enumerate all names. */
+ next:
+ 	attr = ni_find_attr(ni, attr, le, ATTR_NAME, NULL, 0, NULL, mi);
+-	if (!attr)
+-		return NULL;
++	if (!attr) {
++		/* ni_find_attr() also returns NULL for a list it cannot follow. */
++		if (!other || is_bad_ni(ni))
++			return NULL;
++
++		if (le)
++			*le = other_le;
++		if (mi)
++			*mi = other_mi;
++		return other;
++	}
+ 
+ 	fname = resident_data_ex(attr, SIZEOF_ATTRIBUTE_FILENAME);
+ 	if (!fname)
+@@ -1669,9 +1692,21 @@ next:
+ 	if (uni->len != fname->name_len)
+ 		goto next;
+ 
+-	if (ntfs_cmp_names(uni->name, uni->len, fname->name, uni->len, NULL,
++	if (ntfs_cmp_names(uni->name, uni->len, fname->name, uni->len, upcase,
+ 			   false))
+ 		goto next;
++
++	if (upcase &&
++	    memcmp(uni->name, fname->name, uni->len * sizeof(__le16))) {
++		if (!other) {
++			other = fname;
++			if (le)
++				other_le = *le;
++			if (mi)
++				other_mi = *mi;
++		}
++		goto next;
++	}
+ 	return fname;
+ }
+ 
+diff --git a/fs/ntfs3/ntfs_fs.h b/fs/ntfs3/ntfs_fs.h
+index be069febe..2a1359494 100644
+--- a/fs/ntfs3/ntfs_fs.h
++++ b/fs/ntfs3/ntfs_fs.h
+@@ -1021,6 +1021,18 @@ static inline bool is_mounted(struct ntfs_sb_info *sbi)
+ 	return !!sbi->sb->s_root;
+ }
+ 
++/* ntfs_fs_reconfigure() may replace the options. */
++static inline bool ntfs_nocase(const struct ntfs_sb_info *sbi)
++{
++	bool nocase;
++
++	rcu_read_lock();
++	nocase = READ_ONCE(sbi->options)->nocase;
++	rcu_read_unlock();
++
++	return nocase;
++}
++
+ static inline bool ntfs_is_meta_file(struct ntfs_sb_info *sbi, CLST rno)
+ {
+ 	return rno < MFT_REC_FREE || rno == sbi->objid_no ||

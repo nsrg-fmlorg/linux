@@ -1,0 +1,34 @@
+diff --git a/fs/ntfs3/inode.c b/fs/ntfs3/inode.c
+index 94a15b630..7f8b91e52 100644
+--- a/fs/ntfs3/inode.c
++++ b/fs/ntfs3/inode.c
+@@ -561,7 +561,11 @@ end_enum:
+ 		inode->i_fop = &ntfs_dir_operations;
+ 		ni->i_valid = 0;
+ 	} else if (S_ISLNK(mode)) {
+-		ni->std_fa &= ~FILE_ATTRIBUTE_DIRECTORY;
++		/* A symlink to a directory is a directory with a reparse point. */
++		if (rec->flags & RECORD_FLAG_DIR)
++			ni->std_fa |= FILE_ATTRIBUTE_DIRECTORY;
++		else
++			ni->std_fa &= ~FILE_ATTRIBUTE_DIRECTORY;
+ 		inode->i_op = &ntfs_link_inode_operations;
+ 		inode->i_fop = NULL;
+ 		inode_nohighmem(inode);
+diff --git a/fs/ntfs3/xattr.c b/fs/ntfs3/xattr.c
+index 6c60c6644..4ed0979ef 100644
+--- a/fs/ntfs3/xattr.c
++++ b/fs/ntfs3/xattr.c
+@@ -983,8 +983,11 @@ set_new_fa:
+ 		/*
+ 		 * Thanks Mark Harmstone:
+ 		 * Keep directory bit consistency.
++		 * A symlink to a directory has the bit too.
+ 		 */
+-		if (S_ISDIR(inode->i_mode))
++		if (S_ISDIR(inode->i_mode) ||
++		    (S_ISLNK(inode->i_mode) &&
++		     (ni->std_fa & FILE_ATTRIBUTE_DIRECTORY)))
+ 			new_fa |= FILE_ATTRIBUTE_DIRECTORY;
+ 		else
+ 			new_fa &= ~FILE_ATTRIBUTE_DIRECTORY;

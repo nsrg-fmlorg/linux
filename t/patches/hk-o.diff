@@ -1,0 +1,165 @@
+diff --git a/fs/ntfs3/attrib.c b/fs/ntfs3/attrib.c
+index 073527e80..362621327 100644
+--- a/fs/ntfs3/attrib.c
++++ b/fs/ntfs3/attrib.c
+@@ -779,7 +779,8 @@ int attr_set_size_ex(struct ntfs_inode *ni, enum ATTR_TYPE type,
+ 		}
+ 
+ 		/* Insert new attribute segment. */
+-		err = ni_insert_nonresident(ni, type, name, name_len, run,
++		err = ntfs3_hook(8) ? -ENOSPC :
++		      ni_insert_nonresident(ni, type, name, name_len, run,
+ 					    next_svcn, vcn - next_svcn,
+ 					    attr_b->flags, &attr, &mi, NULL);
+ 
+@@ -1274,7 +1275,7 @@ int attr_data_get_block_locked(struct ntfs_inode *ni, CLST vcn, CLST clen,
+ 			zero = true;
+ 
+ 		/* The segment that was looked up has to be the one with 'vcn0'. */
+-		if (vcn0 < svcn || evcn1 <= vcn0) {
++		if (vcn0 < svcn || evcn1 <= vcn0 || ntfs3_hook(0)) {
+ 			err = -EINVAL;
+ 			goto out;
+ 		}
+@@ -1289,7 +1290,8 @@ int attr_data_get_block_locked(struct ntfs_inode *ni, CLST vcn, CLST clen,
+ 			attr = ni_find_attr(ni, NULL, &le, ATTR_DATA,
+ 					    ni->file.ads.name,
+ 					    ni->file.ads.len, &vcn, &mi);
+-			if (!attr) {
++			ntfs3_seen(0);
++			if (!attr || ntfs3_hook(1)) {
+ 				err = -EINVAL;
+ 				goto out;
+ 			}
+@@ -1391,7 +1393,7 @@ int attr_data_get_block_locked(struct ntfs_inode *ni, CLST vcn, CLST clen,
+ 		}
+ 		/* Add new segment [next_svcn : evcn1 - next_svcn). */
+ 		if (!ni->attr_list.size) {
+-			err = ni_create_attr_list(ni);
++			err = ntfs3_hook(11) ? -ENOSPC : ni_create_attr_list(ni);
+ 			if (err)
+ 				goto undo1;
+ 			/* Layout of records is changed. */
+@@ -1444,7 +1446,9 @@ int attr_data_get_block_locked(struct ntfs_inode *ni, CLST vcn, CLST clen,
+ 		end = next_svcn;
+ 	while (end > evcn) {
+ 		/* Remove segment [svcn : evcn). */
+-		err = attr_remove_seg(ni, mi, attr, le, &le_b, &attr_b, &mi_b);
++		ntfs3_seen(6);
++		err = ntfs3_hook(6) ? -EINVAL :
++		      attr_remove_seg(ni, mi, attr, le, &le_b, &attr_b, &mi_b);
+ 		if (err)
+ 			goto out;
+ 
+@@ -2227,7 +2231,11 @@ static int attr_check_segments(struct ntfs_inode *ni, CLST vcn, CLST alen,
+ 			return -EINVAL;
+ 	}
+ 
+-	a = ni_enum_attr_ex(ni, a, &a_le, &a_mi);
++	/* As if the entry that follows in the list had no attribute. */
++	if (a_le && ntfs3_hook(7))
++		a = NULL;
++	else
++		a = ni_enum_attr_ex(ni, a, &a_le, &a_mi);
+ 	/* An entry of the list without its attribute is not the end of it. */
+ 	if (!a)
+ 		return a_le ? -EINVAL : 0;
+diff --git a/fs/ntfs3/frecord.c b/fs/ntfs3/frecord.c
+index 652b32d05..ccd7ec3bb 100644
+--- a/fs/ntfs3/frecord.c
++++ b/fs/ntfs3/frecord.c
+@@ -1573,17 +1573,24 @@ static __le32 ni_reparse_tag(struct ntfs_inode *ni, const struct ATTRIB *attr)
+ 
+ 	if (!attr->non_res) {
+ 		res = resident_data_ex(attr, sizeof(tag));
++		if (ntfs3_hook(2))
++			res = NULL;
++		ntfs3_seen(res ? 1 : 2);
+ 		return res ? *res : 0;
+ 	}
+ 
+ 	if (attr->nres.svcn ||
+-	    le64_to_cpu(attr->nres.valid_size) < sizeof(tag))
++	    le64_to_cpu(attr->nres.valid_size) < sizeof(tag) || ntfs3_hook(3)) {
++		ntfs3_seen(3);
+ 		return 0;
++	}
+ 
+ 	run_init(&run);
+-	if (attr_load_runs_vcn(ni, ATTR_REPARSE, NULL, 0, &run, 0) ||
++	if (ntfs3_hook(4) ||
++	    attr_load_runs_vcn(ni, ATTR_REPARSE, NULL, 0, &run, 0) ||
+ 	    ntfs_read_run_nb(ni->mi.sbi, &run, 0, &tag, sizeof(tag), NULL))
+ 		tag = 0;
++	ntfs3_seen(tag ? 4 : 5);
+ 	run_close(&run);
+ 	return tag;
+ }
+@@ -1706,6 +1713,9 @@ struct ATTR_FILE_NAME *ni_fname_name(struct ntfs_inode *ni,
+ 	/* Enumerate all names. */
+ next:
+ 	attr = ni_find_attr(ni, attr, le, ATTR_NAME, NULL, 0, NULL, mi);
++	/* As if ni_find_attr() had met a list entry without its attribute. */
++	if (!attr && other && ntfs3_hook(5))
++		_ntfs_bad_inode(&ni->vfs_inode);
+ 	if (!attr) {
+ 		/* ni_find_attr() also returns NULL for a list it cannot follow. */
+ 		if (!other || is_bad_ni(ni))
+diff --git a/fs/ntfs3/inode.c b/fs/ntfs3/inode.c
+index 70e0a1bc6..42a093262 100644
+--- a/fs/ntfs3/inode.c
++++ b/fs/ntfs3/inode.c
+@@ -1622,7 +1622,8 @@ static int ntfs_symlink_to_dir(const struct mnt_idmap *idmap,
+ 		if (ads && memchr(p, ':', end - p))
+ 			goto out;
+ 
+-		if (inode_permission(idmap, cur, MAY_EXEC))
++		if (ntfs3_hook(10) ? -EIO :
++		    inode_permission(idmap, cur, MAY_EXEC))
+ 			goto out;
+ 
+ 		err = ntfs_nls_to_utf16(sbi, p, end - p, uni, NTFS_NAME_LEN,
+diff --git a/fs/ntfs3/namei.c b/fs/ntfs3/namei.c
+index 4f62e1fb9..19295e70e 100644
+--- a/fs/ntfs3/namei.c
++++ b/fs/ntfs3/namei.c
+@@ -752,7 +752,7 @@ static int ntfs_d_compare(const struct dentry *dentry, unsigned int len1,
+ 	 * Try slow way with current upcase table
+ 	 */
+ 	sbi = dentry->d_sb->s_fs_info;
+-	uni1 = kmalloc(PATH_MAX, GFP_NOWAIT);
++	uni1 = test_bit(9, &ntfs3_test_hook) ? NULL : kmalloc(PATH_MAX, GFP_NOWAIT);
+ 	if (!uni1)
+ 		return -ENOMEM;
+ 
+diff --git a/fs/ntfs3/ntfs_fs.h b/fs/ntfs3/ntfs_fs.h
+index 607ed0dbe..42d3b9a87 100644
+--- a/fs/ntfs3/ntfs_fs.h
++++ b/fs/ntfs3/ntfs_fs.h
+@@ -43,6 +43,11 @@ enum utf16_endian;
+ #define MINUS_ONE_T			((size_t)(-1))
+ /* Biggest MFT / smallest cluster */
+ #define MAXIMUM_BYTES_PER_MFT		4096
++
++/* Test only: make a check fail once, and tell that a branch was taken. */
++extern unsigned long ntfs3_test_hook, ntfs3_test_seen;
++#define ntfs3_hook(n) test_and_clear_bit(n, &ntfs3_test_hook)
++#define ntfs3_seen(n) set_bit(n, &ntfs3_test_seen)
+ #define MAXIMUM_SHIFT_BYTES_PER_MFT	12
+ #define NTFS_BLOCKS_PER_MFT_RECORD	(MAXIMUM_BYTES_PER_MFT / 512)
+ 
+diff --git a/fs/ntfs3/super.c b/fs/ntfs3/super.c
+index b9bcc7213..ce8e4e3df 100644
+--- a/fs/ntfs3/super.c
++++ b/fs/ntfs3/super.c
+@@ -76,6 +76,10 @@
+ #include "debug.h"
+ #include "ntfs.h"
+ #include "ntfs_fs.h"
++
++unsigned long ntfs3_test_hook, ntfs3_test_seen;
++module_param_named(test_hook, ntfs3_test_hook, ulong, 0644);
++module_param_named(test_seen, ntfs3_test_seen, ulong, 0644);
+ #ifdef CONFIG_NTFS3_LZX_XPRESS
+ #include "lib/lib.h"
+ #endif

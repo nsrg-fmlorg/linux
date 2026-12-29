@@ -298,13 +298,13 @@ def rec_state(name):
 	v = Vol(IMG); n, b = base_of(v, name); v.f.close(); used, size = struct.unpack_from('<II', b, 0x18); at = attrs(b)
 	da = [t for t in at if t['type'] == 0x80 and not t['raw'][9]]; x = da[0]['raw'] if da else b''
 	nonres = bool(da and da[0]['nonres'])
-	return {'free': size - used, 'list': any(t['type'] == 0x20 for t in at), 'pairs': len(x) - struct.unpack_from('<H', x, 0x20)[0] if nonres else None, 'runs': [(l, n_) for _, l, n_ in d.runs(x)][:3] if nonres else None}
+	return {'free': size - used, 'list': any(t['type'] == 0x20 for t in at), 'sparse': bool(nonres and struct.unpack_from('<H', x, 0x0c)[0] & 0x8000), 'pairs': len(x) - struct.unpack_from('<H', x, 0x20)[0] if nonres else None, 'runs': [(l, n_) for _, l, n_ in d.runs(x)][:3] if nonres else None}
 
-def room(how, opt):
+def room(how, opt, sparse=False, hook=None):
 	"""A file grows again when its record is full and its mapping pairs have 8 bytes: clusters of 512 bytes, and the only free run is above LCN 2^23, which takes 4 bytes."""
 	p = M + '/v'
 	for kind in ('one run', 'three runs'):
-		k7.CL = '-c 512'; fresh('6G'); k7.CL = ''; mnt()
+		k7.CL = '-c 512'; fresh('6G'); k7.CL = ''; mnt('sparse' if sparse else '')
 		with open(p, 'wb', 0) as f, open(M + '/x', 'wb', 0) as g:
 			for i in range(1 if kind == 'one run' else 3):
 				f.write(A[:4096]); os.fsync(f.fileno()); g.write(A[:4096]); os.fsync(g.fileno())
@@ -330,19 +330,113 @@ def room(how, opt):
 			note('  %s: no piece of 64 MiB in one run above LCN 2^23 among %d' % (kind, n)); continue
 		mnt(opt); os.unlink('%s/pad%03d' % (M, high[0]))
 		fd = os.open(p, os.O_WRONLY); want = A[:1 << 20] * 17
-		if how == 'fallocate':
-			r = err(lambda: d.falloc(fd, 0, 0, 17 << 20))
-		else:
-			r = err(lambda: None if os.write(fd, want) == len(want) else 'short')
-		r2 = err(lambda: os.fsync(fd)); r3 = err(lambda: os.close(fd)); sz = os.stat(p).st_size; os.sync(); u = tryum(); s3 = rec_state('v'); st = d.st(); mnt('force'); got = err(lambda: open(p, 'rb').read()); um()
+		def op():
+			if how == 'fallocate':
+				return err(lambda: d.falloc(fd, 0, 0, 17 << 20))
+			os.lseek(fd, 0, 0)
+			return err(lambda: None if os.write(fd, want) == len(want) else 'short')
+		if hook is not None:
+			seen(); hset(hook)
+		r = op()
+		if hook is not None:
+			r = '%s with the hook, which is %s, the short first run was %s; the file is %s; then once more: %s' % (r, 'still set' if hget() else 'used up', 'taken' if 8 in seen() else 'not taken', err(lambda: 'there, %d bytes' % os.fstat(fd).st_size), op())
+			open(HP + 'hook', 'w').write('0')
+		r2 = err(lambda: os.fsync(fd)); r3 = err(lambda: os.close(fd)); sz = err(lambda: os.stat(p).st_size); err(os.sync); u = tryum(); s3 = rec_state('v'); st = d.st(); mnt('force'); got = err(lambda: open(p, 'rb').read()); um()
 		rd = got if isinstance(got, str) else 'nothing' if not got else 'right' if got == want else 'zeroes' if not got.strip(bytes(1)) else 'WRONG'; n2 = len(got) if isinstance(got, bytes) else 0
-		lost = how != 'fallocate' and r == 'ok' and rd != 'right'
-		note('  %sthe file had %s (%s bytes for the mapping pairs); after truncate to 0: %s; links to fill the record: %s; then %s; the volume filled with %d files, the one at LCN %d removed; %s of 17 MiB%s: %s, fsync %s, close %s, size %d; then %s; umount %s; %s; after a new mount %d bytes, %s' % (
+		lost = how != 'fallocate' and r == 'ok' and rd != 'right' or 'marked but unused 0' not in st
+		note('  %sthe file had %s (%s bytes for the mapping pairs); after truncate to 0: %s; links to fill the record: %s; then %s; the volume filled with %d files, the one at LCN %d removed; %s of 17 MiB%s: %s, fsync %s, close %s, size %s; then %s; umount %s; %s; after a new mount %d bytes, %s' % (
 			'BAD ' if lost else '', kind, s0['pairs'], s1, sorted(set(rl)), s2, n, high[1], how, ' with -o ' + opt if opt else '', r, r2, r3, sz, s3, u, st, n2, rd)); dmesg(BADMSG, 6)
 
 def s_room():
 	"""A file grows again when its record is full and its mapping pairs have 8 bytes: clusters of 512 bytes, and the only free run is above LCN 2^23, which takes 4 bytes."""
 	room('fallocate', '')
+
+def s_rooms():
+	"""The same for a sparse file, where a hole is filled: write() and fallocate()."""
+	room('write', 'sparse', True); room('fallocate', 'sparse', True)
+
+def s_hund():
+	"""The way back when the rest of the runs finds no new segment: ni_insert_nonresident() fails once for a file that had no clusters, and ni_create_attr_list() once for a sparse one."""
+	if not hooks():
+		note('  no hooks in this kernel'); return
+	room('fallocate', '', False, 8); room('write', 'sparse', True, 11)
+
+def s_hdc():
+	"""With nocase, ntfs_d_compare() cannot compare two names for a while: a name is made beside an older negative dentry in the other case, and then that one is made too."""
+	if not hooks():
+		note('  no hooks in this kernel'); return
+	lo, up = '\u00e9t\u00e9', '\u00c9T\u00c9'
+	def mk(n):
+		return err(lambda: os.close(os.open(M + '/' + n, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)))
+	for what in ('create', 'link', 'rename'):
+		fresh('64M'); run(NOCASE); put(M + '/src', b'src'); s0 = err(lambda: os.stat(M + '/' + up) and None)
+		hset(9); r1 = mk(lo)
+		if what == 'create':
+			r2 = mk(up)
+		elif what == 'link':
+			r2 = err(lambda: os.link(M + '/src', M + '/' + up))
+		else:
+			r2 = err(lambda: os.rename(M + '/src', M + '/' + up))
+		open(HP + 'hook', 'w').write('0')
+		names = sorted(n for n in os.listdir(M) if n[0] != '$' and n != 'System Volume Information'); u = tryum(); two = lo in names and up in names
+		note('  %sstat %s: %s; then, while the names cannot be compared: create %s: %s; %s %s: %s; names %s; umount %s; %s' % ('BAD ' if two else '', ascii(up), s0, ascii(lo), r1, what, ascii(up), r2, ascii(names), u, d.st())); dmesg(BADMSG, 6)
+
+def s_hperm():
+	"""symlink() to a directory when the permission to search the directory cannot be read."""
+	if not hooks():
+		note('  no hooks in this kernel'); return
+	for bit in (None, 10):
+		fresh('64M'); mnt(); os.mkdir(M + '/sub')
+		if bit is not None:
+			hset(bit)
+		r = err(lambda: os.symlink('sub', M + '/l')); left = hget(); ex = os.path.lexists(M + '/l'); os.sync(); um(); k = ondisk(['l'])
+		note('  %s: symlink to sub: %s, the hook is %s; the link is %s, a %s; %s' % ('no hook' if bit is None else 'inode_permission() returns EIO', r, 'still set' if left else 'used up' if bit is not None else 'not set', 'there' if ex else 'not there', k.get('l'), d.st())); dmesg(BADMSG, 4)
+
+def s_dhandle():
+	"""readlink() of a symlink to a path on a drive through a file handle, after a new mount: its dentry is not connected to the root."""
+	import ctypes
+	libc = ctypes.CDLL(None, use_errno=True)
+	class FH(ctypes.Structure):
+		_fields_ = [('bytes', ctypes.c_uint), ('type', ctypes.c_int), ('h', ctypes.c_ubyte * 128)]
+	for opt in ('', 'native_symlink=rel'):
+		fresh('64M'); mnt(opt); os.makedirs(M + '/a/b'); os.mkdir(M + '/tgt'); put(M + '/tgt/f', b'in tgt'); q = M + '/a/b/l'
+		mk = err(lambda: os.symlink('C:/tgt/f', q)); byname = err(lambda: os.readlink(q)); fh = FH(); fh.bytes = 128; mid = ctypes.c_int()
+		if libc.name_to_handle_at(-100, q.encode(), ctypes.byref(fh), ctypes.byref(mid), 0):
+			note('  -o %s: name_to_handle_at: %s' % (opt, os.strerror(ctypes.get_errno()))); um(); continue
+		um(); mnt(opt); mfd = os.open(M, os.O_RDONLY); fd = libc.open_by_handle_at(mfd, ctypes.byref(fh), os.O_PATH | os.O_NOFOLLOW)
+		if fd < 0:
+			res = 'open_by_handle_at: ' + os.strerror(ctypes.get_errno())
+		else:
+			buf = ctypes.create_string_buffer(4096); n = libc.readlinkat(fd, b'', buf, 4096)
+			res = repr(buf.raw[:n].decode()) if n >= 0 else os.strerror(ctypes.get_errno()); os.close(fd)
+		os.close(mfd); after = err(lambda: os.readlink(q)); thru = err(lambda: open(q, 'rb').read().decode()); um()
+		note('  -o %s: symlink to C:/tgt/f at a/b/l: %s; readlink by name %r; after a new mount, readlink through a file handle: %s; then by name %r, read through it: %s' % (opt or '(nothing more)', mk, byname, res, after, thru)); dmesg(BADMSG, 4)
+
+def s_relsub():
+	"""Symlinks whose print name is empty, set through ntfs-3g: a relative one and one to a path on a drive. lstat() and readlink()."""
+	fresh('64M'); g3(); os.mkdir(M + '/sub'); put(M + '/sub/f', b'in sub')
+	for n, sub, flags in (('rel', 'sub\\f', 1), ('abs', '\\??\\C:\\sub\\f', 0)):
+		put(M + '/' + n, b''); sn = sub.encode('utf-16-le'); b = struct.pack('<HHHHI', 0, len(sn), len(sn), 0, flags) + sn
+		sh('setfattr -h -n system.ntfs_reparse_data -v 0x%s %s/%s' % ((struct.pack('<IHH', 0xA000000C, len(b), 0) + b).hex(), M, n))
+	g3um()
+	for opt in ('', 'native_symlink=rel'):
+		mnt(opt)
+		for n in ('rel', 'abs'):
+			q = M + '/' + n; ls = err(lambda: os.lstat(q).st_size); t = err(lambda: os.readlink(q)); f = err(lambda: open(q, 'rb').read(20).decode())
+			note('  %s-o %s: %s: lstat size %s, readlink %r (%d characters), through it %s' % ('' if ls == len(t) else 'BAD ', opt or '(nothing more)', n, ls, t, len(t), f))
+		um()
+	note('  ' + d.st()); dmesg(BADMSG, 6)
+
+def s_dcolon():
+	"""With ads, a symlink to a directory whose name begins or ends with a colon, and one to a stream."""
+	for opt in ('ads', ''):
+		fresh('64M'); mnt(opt); T = ['d:', ':d', 'sub/d:', 'f:s']; os.mkdir(M + '/sub'); put(M + '/f', b'f')
+		mkd = [err(lambda: os.mkdir(M + '/' + x)) for x in T[:3]]
+		mk = [err(lambda: os.symlink(x, '%s/l%d' % (M, i))) for i, x in enumerate(T)]; os.sync(); um(); od = ondisk(['l%d' % i for i in range(len(T))])
+		note('  -o %s: mkdir %s: %s' % (opt or '(nothing more)', T[:3], mkd))
+		for i, x in enumerate(T):
+			note('  -o %s: symlink to %r: %s, made as a %s' % (opt or '(nothing more)', x, mk[i], od.get('l%d' % i)))
+		note('  ' + d.st()); dmesg(BADMSG, 6)
 
 def s_roomw():
 	"""The same with write(): with and without delalloc. Is data lost after a write that returned no error?"""

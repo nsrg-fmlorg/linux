@@ -1,0 +1,152 @@
+diff --git a/fs/ntfs3/frecord.c b/fs/ntfs3/frecord.c
+index 083a37dc6..65dfc01ba 100644
+--- a/fs/ntfs3/frecord.c
++++ b/fs/ntfs3/frecord.c
+@@ -2863,6 +2863,38 @@ bool ni_remove_name_undo(struct ntfs_inode *dir_ni, struct ntfs_inode *ni,
+ 	return true;
+ }
+ 
++/*
++ * ni_check_new_name - With "nocase", check that a new name is not in the
++ * directory in another case.
++ *
++ * The lookup finds a name in any case, so the dentry of such a name is not
++ * negative.  It can be if it is older than the other name: the name was then
++ * made through a dentry of its own, because ntfs_d_compare() could not compare
++ * the two.  indx_insert_entry() does not look at the case of the names.
++ */
++int ni_check_new_name(struct ntfs_inode *dir_ni, const struct NTFS_DE *de)
++{
++	struct ntfs_sb_info *sbi = dir_ni->mi.sbi;
++	struct ntfs_fnd *fnd;
++	struct NTFS_DE *e;
++	int err, diff;
++
++	if (!ntfs_nocase(sbi))
++		return 0;
++
++	fnd = fnd_get();
++	if (!fnd)
++		return -ENOMEM;
++
++	err = indx_find(&dir_ni->dir, dir_ni, NULL, de + 1,
++			le16_to_cpu(de->key_size), sbi, &diff, &e, fnd);
++	if (!err && !diff)
++		err = -EEXIST;
++
++	fnd_put(fnd);
++	return err;
++}
++
+ /*
+  * ni_add_name - Add new name into MFT and into directory.
+  */
+diff --git a/fs/ntfs3/index.c b/fs/ntfs3/index.c
+index b002475e6..3fb6995c9 100644
+--- a/fs/ntfs3/index.c
++++ b/fs/ntfs3/index.c
+@@ -212,6 +212,19 @@ static inline NTFS_CMP_FUNC get_cmp_func(const struct INDEX_ROOT *root)
+ 	return NULL;
+ }
+ 
++/*
++ * get_order_func - The compare that gives an entry its place in the index.
++ *
++ * The order of the names in a directory does not depend on "nocase", and
++ * two names that differ only in case each have their place in it.
++ */
++static inline NTFS_CMP_FUNC get_order_func(const struct INDEX_ROOT *root)
++{
++	NTFS_CMP_FUNC cmp = get_cmp_func(root);
++
++	return cmp == &cmp_fnames ? &cmp_fnames_exact : cmp;
++}
++
+ struct bmp_buf {
+ 	struct ATTRIB *b;
+ 	struct mft_inode *mi;
+@@ -2147,7 +2160,7 @@ int indx_insert_entry(struct ntfs_index *indx, struct ntfs_inode *ni,
+ 		goto out;
+ 	}
+ 
+-	cmp = get_cmp_func(root);
++	cmp = get_order_func(root);
+ 	if (unlikely(!cmp)) {
+ 		WARN_ON_ONCE(1);
+ 		err = -EINVAL;
+@@ -2162,9 +2175,9 @@ int indx_insert_entry(struct ntfs_index *indx, struct ntfs_inode *ni,
+ 		 * Find the spot the tree where we want to
+ 		 * insert the new entry.
+ 		 */
+-		err = indx_find(indx, ni, root, new_de + 1,
+-				le16_to_cpu(new_de->key_size), ctx, &diff, &e,
+-				fnd);
++		err = indx_find_cmp(indx, ni, root, new_de + 1,
++				    le16_to_cpu(new_de->key_size), ctx, &diff,
++				    &e, fnd, cmp);
+ 		if (err)
+ 			goto out;
+ 
+@@ -2564,7 +2577,7 @@ int indx_delete_entry(struct ntfs_index *indx, struct ntfs_inode *ni,
+ 		goto out;
+ 	}
+ 
+-	cmp = get_cmp_func(root);
++	cmp = get_order_func(root);
+ 	if (unlikely(!cmp)) {
+ 		WARN_ON_ONCE(1);
+ 		err = -EINVAL;
+diff --git a/fs/ntfs3/inode.c b/fs/ntfs3/inode.c
+index cdf9a71f5..052d557ba 100644
+--- a/fs/ntfs3/inode.c
++++ b/fs/ntfs3/inode.c
+@@ -1678,6 +1678,10 @@ int ntfs_create_inode(const struct mnt_idmap *idmap, struct inode *dir,
+ 	if (err)
+ 		goto out4;
+ 
++	err = ni_check_new_name(dir_ni, new_de);
++	if (err)
++		goto out4;
++
+ 	mi_get_ref(&ni->mi, &new_de->ref);
+ 
+ 	fname = (struct ATTR_FILE_NAME *)(new_de + 1);
+@@ -2045,6 +2049,10 @@ int ntfs_link_inode(struct inode *inode, struct dentry *dentry)
+ 	if (err)
+ 		goto out;
+ 
++	err = ni_check_new_name(ntfs_i(d_inode(dentry->d_parent)), de);
++	if (err)
++		goto out;
++
+ 	err = ni_add_name(ntfs_i(d_inode(dentry->d_parent)), ni, de);
+ out:
+ 	kfree(de);
+diff --git a/fs/ntfs3/namei.c b/fs/ntfs3/namei.c
+index 4f62e1fb9..30a9908e6 100644
+--- a/fs/ntfs3/namei.c
++++ b/fs/ntfs3/namei.c
+@@ -587,6 +587,11 @@ static int ntfs_rename(const struct mnt_idmap *idmap, struct inode *dir,
+ 					 &target_de2, &undo_step);
+ 		if (err)
+ 			goto out_unlock;
++	} else {
++		/* The other names in the case of a target stay beside it. */
++		err = ni_check_new_name(new_dir_ni, new_de);
++		if (err)
++			goto out_unlock;
+ 	}
+ 
+ 	err = ni_rename(dir_ni, new_dir_ni, ni, de, new_de);
+diff --git a/fs/ntfs3/ntfs_fs.h b/fs/ntfs3/ntfs_fs.h
+index 9183879cc..10327f54d 100644
+--- a/fs/ntfs3/ntfs_fs.h
++++ b/fs/ntfs3/ntfs_fs.h
+@@ -651,6 +651,7 @@ bool ni_remove_name_undo(struct ntfs_inode *dir_ni, struct ntfs_inode *ni,
+ 			 struct NTFS_DE *de, struct NTFS_DE *de2,
+ 			 int undo_step);
+ 
++int ni_check_new_name(struct ntfs_inode *dir_ni, const struct NTFS_DE *de);
+ int ni_add_name(struct ntfs_inode *dir_ni, struct ntfs_inode *ni,
+ 		struct NTFS_DE *de);
+ 

@@ -1,39 +1,145 @@
 {
  "c": [
-  "kn"
+  "pm",
+  "m5a",
+  "m5b",
+  "z9",
+  "hz"
  ],
- "w": false,
+ "w": true,
  "b": [],
  "x": [
   {
-   "c": "kn",
+   "c": "pm",
    "k": "nplainm",
    "t": "kb",
-   "s": "ncmsg"
+   "s": "rooms"
   },
   {
-   "c": "kn",
-   "k": "nfnm",
+   "c": "m5a",
+   "k": "ngm4m",
    "t": "kb",
-   "s": "ncmsg ncrem negd"
+   "s": "room rooms"
   },
   {
-   "c": "kn",
-   "k": "nx22m",
+   "c": "m5a",
+   "k": "ngmm",
+   "t": "kb",
+   "s": "room roomw rooms"
+  },
+  {
+   "c": "m5a",
+   "k": "ngmm",
+   "t": "k7",
+   "s": "coll collsp collfail shole"
+  },
+  {
+   "c": "m5a",
+   "k": "ngmm",
+   "t": "k8",
+   "s": "full"
+  },
+  {
+   "c": "m5a",
+   "k": "ngcm",
+   "t": "k7",
+   "s": "coll collsp collst collss collfail shole"
+  },
+  {
+   "c": "m5b",
+   "k": "ngnm",
    "t": "kb",
    "s": "ncmsg ncrem negd lnk"
   },
   {
-   "c": "kn",
-   "k": "nfnm",
+   "c": "m5b",
+   "k": "ngnm",
    "t": "k7",
-   "s": "ncase ncase2 ncase5 ncase9"
+   "s": "ncase ncase2 ncase3 ncase4 ncase5 ncase6 ncase8 ncase9 nameu"
   },
   {
-   "c": "kn",
-   "k": "nx22m",
+   "c": "m5b",
+   "k": "ngnm",
+   "t": "k9",
+   "s": "dcase"
+  },
+  {
+   "c": "m5b",
+   "k": "ng1m",
+   "t": "k9",
+   "s": "wlinks native"
+  },
+  {
+   "c": "m5b",
+   "k": "ng1m",
    "t": "k7",
-   "s": "ncase ncase2 ncase5 ncase9 nameu"
+   "s": "ncolon"
+  },
+  {
+   "c": "m5b",
+   "k": "ng1m",
+   "t": "kb",
+   "s": "dhandle relsub unc"
+  },
+  {
+   "c": "m5b",
+   "k": "ngdm",
+   "t": "k9",
+   "s": "wlinks2 wlinks dbound dlong drace"
+  },
+  {
+   "c": "m5b",
+   "k": "ngdm",
+   "t": "k7",
+   "s": "dlink"
+  },
+  {
+   "c": "m5b",
+   "k": "ngdm",
+   "t": "kb",
+   "s": "lnk dcolon"
+  },
+  {
+   "c": "hz",
+   "k": "nx22m",
+   "t": "kb",
+   "s": "rooms dhandle relsub dcolon"
+  },
+  {
+   "c": "hz",
+   "k": "nhoxm",
+   "t": "kb",
+   "s": "hund hdc hperm"
+  },
+  {
+   "c": "hz",
+   "k": "nhzm",
+   "t": "kb",
+   "s": "hund hdc hperm haf2 haf hcs hnc hfrm hrp"
+  },
+  {
+   "c": "z9",
+   "k": "nz23m",
+   "t": "kb",
+   "s": "room roomw rooms ncmsg ncrem negd lnk dhandle relsub dcolon unc junrm"
+  },
+  {
+   "c": "z9",
+   "k": "nz23m",
+   "t": "k7",
+   "s": "ncase ncase2 ncase3 ncase4 ncase5 ncase6 ncase8 ncase9 nameu dlink ncolon coll collsp collfail shole"
+  },
+  {
+   "c": "z9",
+   "k": "nz23m",
+   "t": "k9",
+   "s": "wlinks2 wlinks native dbound dlong drace dcase"
+  },
+  {
+   "c": "z9",
+   "k": "nz23m",
+   "t": "k8",
+   "s": "full"
   }
  ]
 }
