@@ -20,6 +20,7 @@ warn() {
     [ $(grep -c ' CC ' $HOME/x) -gt 10 ] || { tail -20 $HOME/x; exit 1; }
     echo "$1 $c: exit $r, CC $(grep -c ' CC ' $HOME/x), CHECK $(grep -c ' CHECK ' $HOME/x)"; grep 'error:' $HOME/x || true
     grep -E 'warning:|error:' $HOME/x | sed -E "s/:[0-9]+(:[0-9]+)?:/:/; s/^/$c /" | sort -u >> $HOME/ws-now || true
+    [ $c != W=3 ] || { echo "-- raw $1 W=3 __compiletime_assert: $(grep -c '__compiletime_assert' $HOME/x) lines"; grep -B4 -A4 '__compiletime_assert' $HOME/x | head -30; echo "-- end raw"; }
   done
   sort -o $HOME/ws-now $HOME/ws-now
 }
@@ -83,7 +84,7 @@ kn) out nplainm; w $(all fn); out nfnm; git checkout -q .
    s sent-all.diff zhl-1.diff rp2-1.diff zfrm-1.diff $(all x | head -10); git add fs/ntfs3 Documentation/filesystems; git -c user.name=ci -c user.email=ci@ci commit -qm sent
    w x-11.diff; s $(all x | tail -11); out nx22m;;	# the six for nocase on the master, with the message of a remount; then all sets
 pm) out nplainm;;	# the master as it is
-m5a) w $(all gm | head -4); out ngm4m; w $(all gm | tail -3); out ngmm; git checkout -q .; w $(all gc); out ngcm;;	# the set for mapping pairs on the master, after four and after all seven; the collapse set on the master
+m5a) w $(all gm | head -4); out ngm4m; w $(all gm | sed -n 5,6p); out ngm6m; w $(all gm | tail -1); out ngmm; git checkout -q .; w $(all gc); out ngcm;;	# the set for mapping pairs on the master, after four and after all seven; the collapse set on the master
 m5b) w $(all gn); out ngnm; git checkout -q .; w $(all g1); out ng1m; git checkout -q .; w $(all gd); out ngdm;;	# nocase, junctions and drives, links to directories, each on the master
 z9) for f in $T/mbox/*.patch; do echo "-- checkpatch $(basename $f)"; perl scripts/checkpatch.pl --strict $f || true; done
    s sent-all.diff zhl-1.diff rp2-1.diff zfrm-1.diff; git add fs/ntfs3 Documentation/filesystems; git -c user.name=ci -c user.email=ci@ci commit -qm sent

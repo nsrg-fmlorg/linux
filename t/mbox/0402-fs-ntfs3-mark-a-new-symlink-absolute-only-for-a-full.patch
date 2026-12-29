@@ -1,0 +1,46 @@
+From 24a0fb7f770fa1ed6ca825c5a32b71b49a798f9f Mon Sep 17 00:00:00 2001
+From: Showta Ishizaki <zakinko@snowrabbit.org>
+Date: Tue, 29 Dec 2026 10:20:29 +0900
+Subject: [PATCH 402/403] fs/ntfs3: mark a new symlink absolute only for a full
+ path on a drive
+
+ntfs_create_reparse_buffer() takes any target whose second character is
+':' for an absolute Windows path: it clears SYMLINK_FLAG_RELATIVE and
+puts \??\ in front of the substitute name.  That includes "a:b" and
+"C:x", which are not full paths.
+
+Do this only for a drive letter, a ':' and a separator, as in C:/dir.
+ntfs_reparse_set_native_symlink() in fs/ntfs makes the same test.
+
+"ln -s C:data.txt l" used to store the substitute name \??\C:data.txt
+without SYMLINK_FLAG_RELATIVE and now stores C:data.txt with it.  A
+link to C:/Windows/System32/drivers/etc/hosts is stored as before, and
+Windows Server 2025 opens the file through it.
+
+Both were looked at with "fs/ntfs3: preserve colons in symlink targets"
+from Hungyu Lin applied.  Without it the names stored are cut at the
+':' when "ads" is set.
+
+Fixes: b1e9d89408f4 ("fs/ntfs3: correctly create symlink for relative path")
+Cc: stable@vger.kernel.org # needs the previous patch
+Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
+---
+ fs/ntfs3/inode.c | 2 +-
+ 1 file changed, 1 insertion(+), 1 deletion(-)
+
+diff --git a/fs/ntfs3/inode.c b/fs/ntfs3/inode.c
+index d6848e6dd..4145048e4 100644
+--- a/fs/ntfs3/inode.c
++++ b/fs/ntfs3/inode.c
+@@ -1429,7 +1429,7 @@ ntfs_create_reparse_buffer(struct ntfs_sb_info *sbi, const char *symname,
+ 	typeof(rp->SymbolicLinkReparseBuffer) *rs;
+ 	bool is_absolute;
+ 
+-	is_absolute = symname[0] && symname[1] == ':';
++	is_absolute = ntfs_path_on_drive(symname);
+ 
+ 	rp = kzalloc(ntfs_reparse_bytes(2 * size + 2, is_absolute), GFP_NOFS);
+ 	if (!rp)
+-- 
+2.54.0 (Apple Git-157)
+

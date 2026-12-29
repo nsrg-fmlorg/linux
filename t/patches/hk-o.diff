@@ -1,5 +1,5 @@
 diff --git a/fs/ntfs3/attrib.c b/fs/ntfs3/attrib.c
-index 073527e80..362621327 100644
+index 073527e80..ee56be41a 100644
 --- a/fs/ntfs3/attrib.c
 +++ b/fs/ntfs3/attrib.c
 @@ -779,7 +779,8 @@ int attr_set_size_ex(struct ntfs_inode *ni, enum ATTR_TYPE type,
@@ -40,7 +40,7 @@ index 073527e80..362621327 100644
  			if (err)
  				goto undo1;
  			/* Layout of records is changed. */
-@@ -1444,7 +1446,9 @@ int attr_data_get_block_locked(struct ntfs_inode *ni, CLST vcn, CLST clen,
+@@ -2062,7 +2064,9 @@ int attr_allocate_frame(struct ntfs_inode *ni, CLST frame, size_t compr_size,
  		end = next_svcn;
  	while (end > evcn) {
  		/* Remove segment [svcn : evcn). */
@@ -48,9 +48,9 @@ index 073527e80..362621327 100644
 +		ntfs3_seen(6);
 +		err = ntfs3_hook(6) ? -EINVAL :
 +		      attr_remove_seg(ni, mi, attr, le, &le_b, &attr_b, &mi_b);
- 		if (err)
- 			goto out;
- 
+ 		if (err) {
+ 			/* The segment before it is packed over it by now. */
+ 			_ntfs_bad_inode(&ni->vfs_inode);
 @@ -2227,7 +2231,11 @@ static int attr_check_segments(struct ntfs_inode *ni, CLST vcn, CLST alen,
  			return -EINVAL;
  	}
@@ -120,7 +120,7 @@ index 70e0a1bc6..42a093262 100644
  
  		err = ntfs_nls_to_utf16(sbi, p, end - p, uni, NTFS_NAME_LEN,
 diff --git a/fs/ntfs3/namei.c b/fs/ntfs3/namei.c
-index 4f62e1fb9..19295e70e 100644
+index 4f62e1fb9..7c3265fe9 100644
 --- a/fs/ntfs3/namei.c
 +++ b/fs/ntfs3/namei.c
 @@ -752,7 +752,7 @@ static int ntfs_d_compare(const struct dentry *dentry, unsigned int len1,

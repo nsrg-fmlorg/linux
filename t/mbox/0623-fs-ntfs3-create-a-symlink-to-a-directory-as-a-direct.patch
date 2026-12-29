@@ -1,0 +1,239 @@
+From ea4d24db5abba555ae67b574827502a04a2bbc46 Mon Sep 17 00:00:00 2001
+From: Showta Ishizaki <zakinko@snowrabbit.org>
+Date: Tue, 29 Dec 2026 04:20:00 +0900
+Subject: [PATCH 623/623] fs/ntfs3: create a symlink to a directory as a
+ directory
+
+Windows opens a symlink to a directory only if the link itself has
+FILE_ATTRIBUTE_DIRECTORY, and refuses one without it with "Access is
+denied".  ntfs3 creates every symlink as a file, because looking up the
+target with kern_path() hangs: the parent directory is locked by the VFS.
+
+Take a target that ends in '/', "." or ".." to be a directory, as the
+SMB client does for the same reason.  Resolve any other relative target
+below the parent with the index of this volume, and create the link
+with an index root and the directory flag when it is a directory.  The
+code that builds such a record was already there.
+
+The walk goes only where the caller may search, and not through "..",
+a mount point or another symlink.  From the dentries alone it cannot
+tell where a chroot or a bind mount ends, and the flag can be read back
+with the system.ntfs_attrib xattr, so going further would let anyone
+learn what is there.  Any other absolute target, a missing one, or one
+that needs any of those still gives a file, as before.  So does a
+target such as C:/dir, which is stored as a full path on a drive.
+
+If the last name of the target is itself a symlink or a junction to a
+directory, the new link is a directory too.  That is read from the flag
+of that link, which is not followed.
+
+symlink() fails with ENOMEM or EIO if the walk does, and does not make a
+file link then.
+
+link() on such a link fails with EPERM, as it does on one that Windows
+made ("fs/ntfs3: refuse a hard link to a symlink or junction to a
+directory").  It worked while the link was a file.
+
+Windows Server 2025 listed the target through links to "sub" and to
+"../src/target_dir/" that ntfs3 made this way.  It refused the same
+links made without the patch with "Access is denied".  It also listed
+the target through a link to a link to "sub", and through links to a
+junction and to a directory symlink that Windows had made.
+
+Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
+---
+ fs/ntfs3/inode.c | 149 ++++++++++++++++++++++++++++++++++++++---------
+ 1 file changed, 123 insertions(+), 26 deletions(-)
+
+diff --git a/fs/ntfs3/inode.c b/fs/ntfs3/inode.c
+index 7f8b91e52..3235c7aea 100644
+--- a/fs/ntfs3/inode.c
++++ b/fs/ntfs3/inode.c
+@@ -1554,6 +1554,114 @@ out:
+ 	return ERR_PTR(err);
+ }
+ 
++/*
++ * ntfs_symlink_to_dir - Does a new symlink point to a directory?
++ *
++ * Windows opens a symlink to a directory only if the link itself is a
++ * directory with a reparse point, and one to a file only if it is not.
++ *
++ * A target that ends in '/', "." or ".." names a directory, whatever is
++ * there.  Otherwise resolve a relative target below @dir with the index
++ * alone: @dir is locked by the VFS, so a path lookup through it would
++ * hang.  Go only where the caller may search, and not through "..",
++ * a mount point or another symlink: the dentries do not tell where a
++ * chroot or a bind mount ends, and nothing outside it may be probed.
++ * Anything else - an absolute target, one that is missing, or a stream -
++ * is taken to be a file, as before.
++ *
++ * A link to a symlink or junction to a directory is a directory as well.
++ * That is read from the link itself, which is not followed.
++ *
++ * Return: 1 for a directory, 0 for a file, -ENOMEM or -EIO if the target
++ * could not be looked up.
++ */
++static int ntfs_symlink_to_dir(const struct mnt_idmap *idmap,
++			       struct inode *dir, const char *symname)
++{
++	struct ntfs_sb_info *sbi = dir->i_sb->s_fs_info;
++	const char *base = kbasename(symname);
++	struct inode *cur, *next;
++	struct dentry *alias;
++	struct cpu_str *uni;
++	const char *p, *end;
++	int ret = 0;
++	int err = 0;
++
++	if (!*base || !strcmp(base, ".") || !strcmp(base, ".."))
++		return 1;
++
++	/* ntfs_create_reparse_buffer() stores these as absolute. */
++	if (*symname == '/' || ntfs_path_on_drive(symname))
++		return 0;
++
++	uni = kmalloc(PATH_MAX, GFP_KERNEL);
++	if (!uni)
++		return -ENOMEM;
++
++	cur = igrab(dir);
++	if (!cur)
++		goto out;
++
++	for (p = symname; *p; p = end) {
++		while (*p == '/')
++			p++;
++		if (!*p)
++			break;
++		end = strchrnul(p, '/');
++
++		if (end - p == 1 && p[0] == '.')
++			continue;
++
++		if (!S_ISDIR(cur->i_mode) ||
++		    (end - p == 2 && p[0] == '.' && p[1] == '.'))
++			goto out;
++
++		err = inode_permission(idmap, cur, MAY_EXEC);
++		if (err)
++			goto out;
++
++		err = ntfs_nls_to_utf16(sbi, p, end - p, uni, NTFS_NAME_LEN,
++					UTF16_HOST_ENDIAN);
++		if (err < 0)
++			goto out;
++
++		/* With "ads", "name:stream" names a stream, not a directory. */
++		if (uni->ads_len)
++			goto out;
++
++		ni_lock_dir(ntfs_i(cur));
++		next = dir_search(cur, uni);
++		ni_unlock(ntfs_i(cur));
++		if (IS_ERR_OR_NULL(next)) {
++			err = PTR_ERR_OR_ZERO(next);
++			goto out;
++		}
++
++		iput(cur);
++		cur = next;
++
++		alias = d_find_any_alias(cur);
++		if (alias) {
++			bool mounted = d_mountpoint(alias);
++
++			dput(alias);
++			if (mounted)
++				goto out;
++		}
++	}
++
++	ret = S_ISDIR(cur->i_mode) ||
++	      (S_ISLNK(cur->i_mode) &&
++	       (ntfs_i(cur)->std_fa & FILE_ATTRIBUTE_DIRECTORY));
++out:
++	/* Any other error says that the target is not there to look at. */
++	if (err == -ENOMEM || err == -EIO)
++		ret = err;
++	iput(cur);
++	kfree(uni);
++	return ret;
++}
++
+ /*
+  * ntfs_create_inode
+  *
+@@ -1594,12 +1702,20 @@ int ntfs_create_inode(const struct mnt_idmap *idmap, struct inode *dir,
+ 	struct REPARSE_DATA_BUFFER *rp = NULL;
+ 	struct posix_acl *default_acl, *acl;
+ 	bool rp_inserted = false;
++	int link_to_dir = 0;
+ 
+ 	/* New file will be resident or non resident. */
+ 	const bool new_file_resident = 1;
+ 
+ 	trace_ntfs3_create_inode(dir, dentry);
+ 
++	/* Before @dir_ni is locked: this searches it. */
++	if (S_ISLNK(mode)) {
++		link_to_dir = ntfs_symlink_to_dir(idmap, dir, symname);
++		if (link_to_dir < 0)
++			return link_to_dir;
++	}
++
+ 	/* This can read the default ACL of @dir, which needs its ni_lock. */
+ 	err = posix_acl_create(dir, &mode, &default_acl, &acl);
+ 	if (err)
+@@ -1635,33 +1751,13 @@ int ntfs_create_inode(const struct mnt_idmap *idmap, struct inode *dir,
+ 		if (dir->i_ino == MFT_REC_ROOT)
+ 			fa &= ~(FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM);
+ 	} else if (S_ISLNK(mode)) {
+-		/* It is good idea that link should be the same type (file/dir) as target */
+-		fa = FILE_ATTRIBUTE_REPARSE_POINT;
+-
+-		/*
+-		 * Linux: there are dir/file/symlink and so on.
+-		 * NTFS: symlinks are "dir + reparse" or "file + reparse"
+-		 * It is good idea to create:
+-		 * dir + reparse if 'symname' points to directory
+-		 * or
+-		 * file + reparse if 'symname' points to file
+-		 * Unfortunately kern_path hangs if symname contains 'dir'.
+-		 */
+-
+ 		/*
+-		 *	struct path path;
+-		 *
+-		 *	if (!kern_path(symname, LOOKUP_FOLLOW, &path)){
+-		 *		struct inode *target = d_inode(path.dentry);
+-		 *
+-		 *		if (S_ISDIR(target->i_mode))
+-		 *			fa |= FILE_ATTRIBUTE_DIRECTORY;
+-		 *		// if ( target->i_sb == sb ){
+-		 *		//	use relative path?
+-		 *		// }
+-		 *		path_put(&path);
+-		 *	}
++		 * NTFS: symlinks are "dir + reparse" or "file + reparse",
++		 * the same type as the target.
+ 		 */
++		fa = FILE_ATTRIBUTE_REPARSE_POINT;
++		if (link_to_dir)
++			fa |= FILE_ATTRIBUTE_DIRECTORY;
+ 	} else if (S_ISREG(mode)) {
+ 		if (sbi->options->sparse) {
+ 			/* Sparsed regular file, cause option 'sparse'. */
+@@ -1712,7 +1808,8 @@ int ntfs_create_inode(const struct mnt_idmap *idmap, struct inode *dir,
+ 	if (err)
+ 		goto out2;
+ 
+-	ni = ntfs_new_inode(sbi, ino, S_ISDIR(mode) ? RECORD_FLAG_DIR : 0);
++	ni = ntfs_new_inode(sbi, ino,
++			    (fa & FILE_ATTRIBUTE_DIRECTORY) ? RECORD_FLAG_DIR : 0);
+ 	if (IS_ERR(ni)) {
+ 		err = PTR_ERR(ni);
+ 		ni = NULL;
+-- 
+2.54.0 (Apple Git-157)
+

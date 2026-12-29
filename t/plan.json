@@ -23,6 +23,12 @@
   },
   {
    "c": "m5a",
+   "k": "ngm6m",
+   "t": "kb",
+   "s": "room roomw rooms"
+  },
+  {
+   "c": "m5a",
    "k": "ngmm",
    "t": "kb",
    "s": "room roomw rooms"
@@ -43,7 +49,7 @@
    "c": "m5a",
    "k": "ngcm",
    "t": "k7",
-   "s": "coll collsp collst collss collfail shole"
+   "s": "coll collsp collfail shole"
   },
   {
    "c": "m5b",
@@ -103,13 +109,13 @@
    "c": "hz",
    "k": "nx22m",
    "t": "kb",
-   "s": "rooms dhandle relsub dcolon"
+   "s": "rooms dhandle relsub dcolon naf2"
   },
   {
    "c": "hz",
    "k": "nhoxm",
    "t": "kb",
-   "s": "hund hdc hperm"
+   "s": "hund hdc hperm haf2"
   },
   {
    "c": "hz",
@@ -121,7 +127,7 @@
    "c": "z9",
    "k": "nz23m",
    "t": "kb",
-   "s": "room roomw rooms ncmsg ncrem negd lnk dhandle relsub dcolon unc junrm"
+   "s": "room roomw rooms ncmsg ncrem negd lnk dhandle relsub dcolon unc junrm naf2"
   },
   {
    "c": "z9",

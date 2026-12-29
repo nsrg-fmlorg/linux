@@ -1,5 +1,5 @@
 diff --git a/fs/ntfs3/attrib.c b/fs/ntfs3/attrib.c
-index 68cef4677..3216006e4 100644
+index 68cef4677..883866895 100644
 --- a/fs/ntfs3/attrib.c
 +++ b/fs/ntfs3/attrib.c
 @@ -711,8 +711,11 @@ add_alloc_in_same_attr_seg:
@@ -21,8 +21,8 @@ index 68cef4677..3216006e4 100644
  			    &attr_b, &mi_b);
 -	if (err)
 +	if (err) {
-+		/* Free the new clusters, if the record is as it was. */
-+		if (attr_b)
++		/* Nothing was packed.  Free the new clusters. */
++		if (err == -ENOSPC)
 +			goto undo1;
  		goto out;
 +	}

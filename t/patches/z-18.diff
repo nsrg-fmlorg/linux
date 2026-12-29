@@ -1,5 +1,5 @@
 diff --git a/fs/ntfs3/attrib.c b/fs/ntfs3/attrib.c
-index b8ba3bc30..4434af600 100644
+index edd0e525f..484d845cc 100644
 --- a/fs/ntfs3/attrib.c
 +++ b/fs/ntfs3/attrib.c
 @@ -2543,9 +2543,9 @@ int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)

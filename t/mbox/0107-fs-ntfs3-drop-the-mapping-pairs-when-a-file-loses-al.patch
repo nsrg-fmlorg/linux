@@ -1,0 +1,71 @@
+From 37c5043e7c351967878512313d856f0c79aff674 Mon Sep 17 00:00:00 2001
+From: Showta Ishizaki <zakinko@snowrabbit.org>
+Date: Fri, 25 Dec 2026 18:00:00 +0900
+Subject: [PATCH 107/107] fs/ntfs3: drop the mapping pairs when a file loses
+ all its clusters
+
+When a non-resident attribute is truncated to nothing,
+attr_set_size_ex() sets evcn to -1 and leaves the old mapping pairs in
+the record.  chkdsk on Windows reports such a record as corrupt:
+
+  Attribute record (80, "") from file record segment AD is corrupt.
+
+Richard Varone reports that it does more than that: on Windows 11 a
+program that opens such a file hangs in the open, and with this change
+the file opens and reads as empty.
+
+Pack the empty range instead, which mi_pack_runs() takes since "fs/ntfs3:
+restore an attribute without clusters after a failed extend".  It leaves
+only the zero byte that ends the mapping pairs and shrinks the attribute
+to it.
+
+The attribute then keeps 8 bytes for the mapping pairs, as that of a file
+with a single short run does.  If the MFT record is filled up after that,
+with hard links for example, a first new run may not fit into 8 bytes.
+The previous patch lets the file grow then.  Without it, a file that had
+more than 8 bytes of mapping pairs kept the room and could grow, and with
+this patch alone it could not.
+
+On a volume where 28 files were written and 19 of them truncated to
+nothing, chkdsk reported all 19 without the patch and none of them with
+it.  File contents were the same after a remount.
+
+Fixes: be71b5cba2e6 ("fs/ntfs3: Add attrib operations")
+Cc: <stable@vger.kernel.org> # needs the patches before it
+Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
+---
+ fs/ntfs3/attrib.c | 18 ++++++++++++++++--
+ 1 file changed, 16 insertions(+), 2 deletions(-)
+
+diff --git a/fs/ntfs3/attrib.c b/fs/ntfs3/attrib.c
+index 0c7775dc1..c28ed43b4 100644
+--- a/fs/ntfs3/attrib.c
++++ b/fs/ntfs3/attrib.c
+@@ -878,8 +878,22 @@ pack_runs:
+ 
+ 			le = (struct ATTR_LIST_ENTRY *)((u8 *)le - le_sz);
+ 		} else {
+-			attr->nres.evcn = cpu_to_le64((u64)vcn - 1);
+-			mi->dirty = true;
++			/*
++			 * Every cluster goes.  Setting evcn alone left the old
++			 * mapping pairs behind it, and chkdsk on Windows
++			 * reports such an attribute record as corrupt.  Pack
++			 * the empty range: that leaves only the zero which
++			 * ends the mapping pairs.
++			 */
++			err = attr_pack_seg(ni, mi, attr, run, 0, &le_b,
++					    &attr_b, &mi_b);
++			if (err == -ENOSPC) {
++				/* There is not even room for the zero. */
++				attr->nres.evcn = cpu_to_le64((u64)vcn - 1);
++				mi->dirty = true;
++			} else if (err) {
++				goto out;
++			}
+ 		}
+ 
+ 		attr_b->nres.alloc_size = cpu_to_le64(new_alloc_tmp);
+-- 
+2.54.0 (Apple Git-157)
+

@@ -1,0 +1,53 @@
+From 1079ad8730137ce2558ce5a819e719038c2e793c Mon Sep 17 00:00:00 2001
+From: Showta Ishizaki <zakinko@snowrabbit.org>
+Date: Tue, 29 Dec 2026 22:20:00 +0900
+Subject: [PATCH 605/623] fs/ntfs3: restore an attribute without clusters after
+ a failed extend
+
+attr_set_size_ex() packs the new runs into the record and, if they do
+not all fit, puts the rest into a new segment.  If that fails, because
+ni_create_attr_list() or ni_insert_nonresident() returns an error, it
+packs the runs which the segment had before once more, at restore_run.
+
+For an attribute that had no clusters this is a pack of no clusters,
+and mi_pack_runs() answers it with -ENOSPC: it takes "nothing was
+packed" for "no room".  attr_set_size_ex() then marks the inode bad, and
+the record keeps the runs of the clusters which undo_1 frees.
+
+Let mi_pack_runs() pack an empty range.  It leaves the zero that ends
+the mapping pairs and sets evcn to svcn - 1.  No other caller asks for
+an empty range.
+
+Fixes: 0e5b044cbf3a ("fs/ntfs3: Refactoring attr_set_size to restore after errors")
+Cc: stable@vger.kernel.org
+Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
+---
+ fs/ntfs3/record.c | 5 +++--
+ 1 file changed, 3 insertions(+), 2 deletions(-)
+
+diff --git a/fs/ntfs3/record.c b/fs/ntfs3/record.c
+index b1bf396ff..d7bc4c7e1 100644
+--- a/fs/ntfs3/record.c
++++ b/fs/ntfs3/record.c
+@@ -685,7 +685,8 @@ int mi_pack_runs(struct mft_inode *mi, struct ATTRIB *attr,
+ 	/* Pack as much as possible. */
+ 	err = run_pack(run, svcn, len, Add2Ptr(attr, run_off), avail, &plen);
+ 
+-	if (err >= 0 && !plen)
++	/* An empty range has nothing to pack: only the last zero is left. */
++	if (err >= 0 && !plen && len)
+ 		err = -ENOSPC;
+ 
+ 	if (err < 0) {
+@@ -698,7 +699,7 @@ int mi_pack_runs(struct mft_inode *mi, struct ATTRIB *attr,
+ 	memmove(next + new_run_size - run_size, next + dsize, tail);
+ 
+ 	attr->size = cpu_to_le32(asize + new_run_size - run_size);
+-	attr->nres.evcn = cpu_to_le64(svcn + plen - 1);
++	attr->nres.evcn = cpu_to_le64((u64)svcn + plen - 1);
+ 	rec->used = cpu_to_le32(used + new_run_size - run_size);
+ 	mi->dirty = true;
+ 
+-- 
+2.54.0 (Apple Git-157)
+

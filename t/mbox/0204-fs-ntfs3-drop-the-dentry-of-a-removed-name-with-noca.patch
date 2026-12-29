@@ -1,0 +1,74 @@
+From 5aa78a6e7107ad2d54016bf07ad14650318bf8b9 Mon Sep 17 00:00:00 2001
+From: Showta Ishizaki <zakinko@snowrabbit.org>
+Date: Tue, 29 Dec 2026 10:19:22 +0900
+Subject: [PATCH 204/206] fs/ntfs3: drop the dentry of a removed name with
+ "nocase"
+
+With "nocase" a dentry is hashed and compared without regard to case, so
+the negative dentry that unlink() leaves stands for the name in every
+case.  A directory can hold two names that differ only in case, made
+without "nocase" or by Windows.  After one of them is removed, the lookup
+of the other one finds that dentry and does not reach the directory.
+
+With the files "a" and "A", after unlink() of "a" an open() of "A" fails
+with ENOENT.  With O_CREAT it fails with EEXIST: the file is created
+under the name of the dentry, "a", and the index finds "A" for it.  It
+is the same with two directories and rmdir().
+
+Invalidate the dentry after unlink() and rmdir() if it is one of those,
+as ext4 and f2fs do for a directory with casefolding.
+
+Fixes: a3a956c78efa ("fs/ntfs3: Add option "nocase"")
+Cc: <stable@vger.kernel.org> # 7.3.x
+Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
+---
+ fs/ntfs3/namei.c | 19 +++++++++++++++++++
+ 1 file changed, 19 insertions(+)
+
+diff --git a/fs/ntfs3/namei.c b/fs/ntfs3/namei.c
+index 41a19b0e5..a51196b4c 100644
+--- a/fs/ntfs3/namei.c
++++ b/fs/ntfs3/namei.c
+@@ -173,6 +173,19 @@ static int ntfs_link(struct dentry *ode, struct inode *dir, struct dentry *de)
+ 	return err;
+ }
+ 
++/*
++ * ntfs_drop_nocase_name - Do not keep the dentry of a name that was removed.
++ *
++ * With "nocase" a dentry stands for the name in every case.  A negative
++ * one would hide a name that is still in the directory in another case
++ * from the next lookup.  ext4 and f2fs do the same for casefolding.
++ */
++static void ntfs_drop_nocase_name(struct dentry *dentry)
++{
++	if (dentry->d_op == &ntfs_dentry_ops)
++		d_invalidate(dentry);
++}
++
+ /*
+  * ntfs_unlink - inode_operations::unlink
+  */
+@@ -195,6 +208,9 @@ static int ntfs_unlink(struct inode *dir, struct dentry *dentry)
+ 		/* Remove general file/dir. */
+ 		err = ntfs_unlink_inode(dir, dentry);
+ 		ni_unlock(dir_ni);
++
++		if (!err)
++			ntfs_drop_nocase_name(dentry);
+ 	} else {
+ 		ni_lock(ni);
+ 		/* Remove ADS. */
+@@ -260,6 +276,9 @@ static int ntfs_rmdir(struct inode *dir, struct dentry *dentry)
+ 
+ 	ni_unlock(ni);
+ 
++	if (!err)
++		ntfs_drop_nocase_name(dentry);
++
+ 	return err;
+ }
+ 
+-- 
+2.54.0 (Apple Git-157)
+

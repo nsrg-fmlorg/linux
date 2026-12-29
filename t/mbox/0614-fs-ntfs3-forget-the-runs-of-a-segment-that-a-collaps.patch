@@ -1,0 +1,41 @@
+From 650079983885a451caf6337af7a69f170fbeded5 Mon Sep 17 00:00:00 2001
+From: Showta Ishizaki <zakinko@snowrabbit.org>
+Date: Fri, 25 Dec 2026 18:00:00 +0900
+Subject: [PATCH 614/623] fs/ntfs3: forget the runs of a segment that a
+ collapse removed
+
+If a collapse takes all clusters of a segment, attr_collapse_range() frees
+them and removes the segment, but the runs of the segment stay in
+ni->file.run.  If the range ends where that segment ends, the next ones are
+only shifted, and nothing clears the runs.  The file then still uses the
+freed clusters for the part that has moved there.
+
+fallocate() returned 0 here, but read() gave the old data until the next
+mount.  When another file had been written since, read() gave the data of
+that file.
+
+Forget the runs, as the other branch does.
+
+Fixes: be71b5cba2e6 ("fs/ntfs3: Add attrib operations")
+Cc: stable@vger.kernel.org
+Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
+---
+ fs/ntfs3/attrib.c | 2 ++
+ 1 file changed, 2 insertions(+)
+
+diff --git a/fs/ntfs3/attrib.c b/fs/ntfs3/attrib.c
+index c33a2731a..8e7cf1729 100644
+--- a/fs/ntfs3/attrib.c
++++ b/fs/ntfs3/attrib.c
+@@ -2390,6 +2390,8 @@ check_seg:
+ 				goto out;
+ 			}
+ 
++			/* The clusters are free now, forget the runs too. */
++			run_truncate(run, 0);
+ 			done += evcn1 - svcn;
+ 			if (evcn1 >= alen)
+ 				break;
+-- 
+2.54.0 (Apple Git-157)
+

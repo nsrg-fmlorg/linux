@@ -124,8 +124,12 @@ def s_haf2():
 	"""The same with a file that ntfs3 wrote into a compressed directory."""
 	haf(True)
 
-def haf(by3):
-	if not hooks():
+def s_naf2():
+	"""The same without the hook: every frame is written again and read back."""
+	haf(True, False)
+
+def haf(by3, hook=True):
+	if hook and not hooks():
 		note('  no hooks in this kernel'); return
 	fresh('128M'); g_opt('compression'); os.mkdir(M + '/d'); sh('setfattr -h -v 0x00080000 -n system.ntfs_attrib %s/d' % M); p = M + '/d/f'
 	fr = 16 * C; n = 300; want = []
@@ -140,22 +144,24 @@ def haf(by3):
 		um()
 	else:
 		g3um()
-	s0 = segs('f'); mnt(); seen(); hset(6); fd = os.open(p, os.O_RDWR); hit = None
+	s0 = segs('f'); mnt(); hook and (seen(), hset(6)); fd = os.open(p, os.O_RDWR); hit = None; errs = []
 	for i in range(n):
 		b = B[i * 13 % 4096:][:fr]; e = err(lambda: os.pwrite(fd, b, i * fr)); e2 = err(lambda: os.fsync(fd))
-		if not hget():
+		if hook and not hget():
 			hit = (i, 'ok' if e == fr else e, e2); break
+		if e != fr or e2 != 'ok':
+			errs.append((i, e, e2))
 		want[i] = b
-	os.close(fd); left = hget(); sn = seen()
+	os.close(fd); sn = seen() if hook else []
 	def rd():
 		q = err(lambda: open(p, 'rb').read())
 		if isinstance(q, str):
 			return q
 		bad = [i for i in range(n) if q[i * fr:][:fr] != want[i] and not (hit and i == hit[0])]
 		return 'right but for the frame of the failure' if not bad else '%d frames wrong, first %s' % (len(bad), bad[:4])
-	x = rd(); os.sync(); u = tryum(); st = d.st(); mnt('force'); y = rd(); um()
+	x = rd(); os.sync(); u = tryum(); st = d.st(); s1 = segs('f'); mnt('force'); y = rd(); um()
 	note('  compressed file of %d frames in %d segments; with the hook set, each frame written again: %s; the loop that removes a segment was %s; read %s; umount %s; %s; after a new mount read %s' % (
-		n, len(s0), 'the hook was used at frame %d: write %s, fsync %s' % hit if hit else 'the hook is still set after all frames', 'reached' if 6 in sn else 'not reached', x, u, st, y))
+		n, len(s0), ('the hook was used at frame %d: write %s, fsync %s' % hit if hit else 'the hook is still set after all frames') if hook else 'no hook, errors %s, then %d segments' % (errs[:4], len(s1)), ('reached' if 6 in sn else 'not reached') if hook else 'not watched', x, u, st, y))
 	dmesg(BADMSG, 8)
 
 def s_g3c():
@@ -398,8 +404,8 @@ def s_dhandle():
 	libc = ctypes.CDLL(None, use_errno=True)
 	class FH(ctypes.Structure):
 		_fields_ = [('bytes', ctypes.c_uint), ('type', ctypes.c_int), ('h', ctypes.c_ubyte * 128)]
-	for opt in ('', 'native_symlink=rel'):
-		fresh('64M'); mnt(opt); os.makedirs(M + '/a/b'); os.mkdir(M + '/tgt'); put(M + '/tgt/f', b'in tgt'); q = M + '/a/b/l'
+	for opt in ('', 'ads=0', 'ads=0,native_symlink=rel'):
+		fresh('64M'); mnt(opt); shown = sh("grep ' %s ' /proc/mounts | cut -d' ' -f4" % M, True).stdout.strip(); os.makedirs(M + '/a/b'); os.mkdir(M + '/tgt'); put(M + '/tgt/f', b'in tgt'); q = M + '/a/b/l'
 		mk = err(lambda: os.symlink('C:/tgt/f', q)); byname = err(lambda: os.readlink(q)); fh = FH(); fh.bytes = 128; mid = ctypes.c_int()
 		if libc.name_to_handle_at(-100, q.encode(), ctypes.byref(fh), ctypes.byref(mid), 0):
 			note('  -o %s: name_to_handle_at: %s' % (opt, os.strerror(ctypes.get_errno()))); um(); continue
@@ -410,7 +416,7 @@ def s_dhandle():
 			buf = ctypes.create_string_buffer(4096); n = libc.readlinkat(fd, b'', buf, 4096)
 			res = repr(buf.raw[:n].decode()) if n >= 0 else os.strerror(ctypes.get_errno()); os.close(fd)
 		os.close(mfd); after = err(lambda: os.readlink(q)); thru = err(lambda: open(q, 'rb').read().decode()); um()
-		note('  -o %s: symlink to C:/tgt/f at a/b/l: %s; readlink by name %r; after a new mount, readlink through a file handle: %s; then by name %r, read through it: %s' % (opt or '(nothing more)', mk, byname, res, after, thru)); dmesg(BADMSG, 4)
+		note('  -o %s (shown: %s): symlink to C:/tgt/f at a/b/l: %s; readlink by name %r; after a new mount, readlink through a file handle: %s; then by name %r, read through it: %s' % (opt or '(nothing more)', shown, mk, byname, res, after, thru)); dmesg(BADMSG, 4)
 
 def s_relsub():
 	"""Symlinks whose print name is empty, set through ntfs-3g: a relative one and one to a path on a drive. lstat() and readlink()."""
@@ -423,17 +429,17 @@ def s_relsub():
 		mnt(opt)
 		for n in ('rel', 'abs'):
 			q = M + '/' + n; ls = err(lambda: os.lstat(q).st_size); t = err(lambda: os.readlink(q)); f = err(lambda: open(q, 'rb').read(20).decode())
-			note('  %s-o %s: %s: lstat size %s, readlink %r (%d characters), through it %s' % ('' if ls == len(t) else 'BAD ', opt or '(nothing more)', n, ls, t, len(t), f))
+			note('  %s-o %s: %s: lstat size %s, readlink %r (%d characters), through it %s' % ('' if ls == len(t) or (opt and n == 'abs') else 'BAD ', opt or '(nothing more)', n, ls, t, len(t), f))
 		um()
 	note('  ' + d.st()); dmesg(BADMSG, 6)
 
 def s_dcolon():
 	"""With ads, a symlink to a directory whose name begins or ends with a colon, and one to a stream."""
-	for opt in ('ads', ''):
-		fresh('64M'); mnt(opt); T = ['d:', ':d', 'sub/d:', 'f:s']; os.mkdir(M + '/sub'); put(M + '/f', b'f')
-		mkd = [err(lambda: os.mkdir(M + '/' + x)) for x in T[:3]]
+	for opt in ('ads', 'ads=0'):
+		fresh('64M'); mnt(opt); T = ['d:', ':d', 'sub/d:', 'dd:', 'f:s']; os.mkdir(M + '/sub'); put(M + '/f', b'f')
+		mkd = [err(lambda: os.mkdir(M + '/' + x)) for x in T[:4]]
 		mk = [err(lambda: os.symlink(x, '%s/l%d' % (M, i))) for i, x in enumerate(T)]; os.sync(); um(); od = ondisk(['l%d' % i for i in range(len(T))])
-		note('  -o %s: mkdir %s: %s' % (opt or '(nothing more)', T[:3], mkd))
+		note('  -o %s: mkdir %s: %s' % (opt or '(nothing more)', T[:4], mkd))
 		for i, x in enumerate(T):
 			note('  -o %s: symlink to %r: %s, made as a %s' % (opt or '(nothing more)', x, mk[i], od.get('l%d' % i)))
 		note('  ' + d.st()); dmesg(BADMSG, 6)

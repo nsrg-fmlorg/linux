@@ -1,0 +1,67 @@
+From 64fc73cf5e32a97743c8705e413023fdbcb367ce Mon Sep 17 00:00:00 2001
+From: Showta Ishizaki <zakinko@snowrabbit.org>
+Date: Tue, 29 Dec 2026 16:28:14 +0900
+Subject: [PATCH 604/623] fs/ntfs3: free the new clusters when they do not fit
+ into the record
+
+attr_set_size_ex() allocates clusters, adds their count to vcn and then
+packs the runs into the MFT record.  If mi_pack_runs() fails, it goes to
+undo_1, which frees alen clusters from vcn on.  vcn is behind the new
+clusters by then, so nothing is freed: the clusters stay marked in the
+bitmap and belong to no file.  undo_2 steps vcn back before it gets
+there, this path does not.
+
+mi_pack_runs() fails with -ENOSPC when not even the first run fits.  That
+is so for a file that was truncated to nothing, has 8 bytes left for its
+mapping pairs in a record that is full, and gets a first run that needs
+9.  On a volume with clusters of 512 bytes, with the only free run above
+LCN 2^23, fallocate() of 17 MiB on such a file failed with ENOSPC and
+left 34816 clusters marked in the bitmap without an owner.  With this
+change it still fails with ENOSPC, and the bitmap is as before the call.
+
+attr_data_get_block_locked() does the same for a hole of a sparse file:
+if the pack fails it returns with the new clusters in the bitmap and in
+the run tree, but not in the record.  It has undo1 for the errors that
+come later, which frees the clusters and puts the hole back.  Go there.
+
+Fixes: 0e5b044cbf3a ("fs/ntfs3: Refactoring attr_set_size to restore after errors")
+Cc: stable@vger.kernel.org
+Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
+---
+ fs/ntfs3/attrib.c | 11 +++++++++--
+ 1 file changed, 9 insertions(+), 2 deletions(-)
+
+diff --git a/fs/ntfs3/attrib.c b/fs/ntfs3/attrib.c
+index 68cef4677..883866895 100644
+--- a/fs/ntfs3/attrib.c
++++ b/fs/ntfs3/attrib.c
+@@ -711,8 +711,11 @@ add_alloc_in_same_attr_seg:
+ pack_runs:
+ 		err = attr_pack_seg(ni, mi, attr, run, vcn - svcn, &le_b,
+ 				    &attr_b, &mi_b);
+-		if (err)
++		if (err) {
++			/* undo_1 frees the clusters from vcn on. */
++			vcn -= alen;
+ 			goto undo_1;
++		}
+ 
+ 		next_svcn = le64_to_cpu(attr->nres.evcn) + 1;
+ 		new_alloc_tmp = (u64)next_svcn << cluster_bits;
+@@ -1330,8 +1333,12 @@ int attr_data_get_block_locked(struct ntfs_inode *ni, CLST vcn, CLST clen,
+ repack:
+ 	err = attr_pack_seg(ni, mi, attr, run, max(end, evcn1) - svcn, &le_b,
+ 			    &attr_b, &mi_b);
+-	if (err)
++	if (err) {
++		/* Nothing was packed.  Free the new clusters. */
++		if (err == -ENOSPC)
++			goto undo1;
+ 		goto out;
++	}
+ 
+ 	attr_b->nres.total_size = cpu_to_le64(total_size);
+ 	inode_set_bytes(&ni->vfs_inode,
+-- 
+2.54.0 (Apple Git-157)
+

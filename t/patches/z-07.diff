@@ -1,5 +1,5 @@
 diff --git a/fs/ntfs3/attrib.c b/fs/ntfs3/attrib.c
-index cc5687cd5..b2f10e360 100644
+index f42fe1798..c33a2731a 100644
 --- a/fs/ntfs3/attrib.c
 +++ b/fs/ntfs3/attrib.c
 @@ -880,8 +880,22 @@ pack_runs:

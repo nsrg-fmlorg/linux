@@ -1,0 +1,68 @@
+From 38cf139d55ce61d96e1f1b2c7bd3f733026a910e Mon Sep 17 00:00:00 2001
+From: Showta Ishizaki <zakinko@snowrabbit.org>
+Date: Tue, 29 Dec 2026 07:20:00 +0900
+Subject: [PATCH 203/206] fs/ntfs3: find a name in the other case with "nocase"
+ after a mount
+
+With "nocase", a file is found by a name in another case only while its
+inode is already in the cache; after a fresh mount it is not:
+
+  # mount -o nocase /dev/vdb /mnt
+  # echo data > /mnt/file
+  # cat /mnt/FILE
+  data
+  # umount /mnt; mount -o nocase /dev/vdb /mnt
+  # cat /mnt/FILE
+  cat: /mnt/FILE: No such file or directory
+
+The index is searched without regard to case and gives the entry, but
+ntfs_read_mft() then compares the name that was looked up with the names
+in the MFT record byte for byte, finds none, and fails with ENOENT.
+
+Compare with the upcase table there too when "nocase" is set.  The system
+files are looked up by name while mounting, before $UpCase has been read,
+so guard the table with sb->s_root and keep the byte-for-byte compare until
+the root is set up; their names are ASCII and need no folding.
+
+This builds on the two patches before it.  Once the lookup finds the file
+by the other case, unlink() and rename() have to find it in the record
+too, or the file can be opened but removed by no name at all.  And where a
+directory has two names that differ only in case, the lookup has to get
+the entry in the same case, or it would now give the other file where it
+failed before.
+
+Reported-by: sulamufor <sulamufor@proton.me>
+Closes: https://lore.kernel.org/ntfs3/b-QfpgeIM7Dlb6u4_o6qJhNO7ulaAq_u3NdHYuIPiRICddaT6UipUPJOH7p1W9o4OQStfgJzX2sn3uQYdkygel1cEM5QlXo4TnCdSbsEgsc=@proton.me/
+Fixes: a3a956c78efa ("fs/ntfs3: Add option "nocase"")
+Cc: <stable@vger.kernel.org> # 7.3.x
+Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
+---
+ fs/ntfs3/inode.c | 10 +++++++++-
+ 1 file changed, 9 insertions(+), 1 deletion(-)
+
+diff --git a/fs/ntfs3/inode.c b/fs/ntfs3/inode.c
+index 3bb327122..15b6ebe2d 100644
+--- a/fs/ntfs3/inode.c
++++ b/fs/ntfs3/inode.c
+@@ -223,9 +223,17 @@ next_attr:
+ 			goto next_attr;
+ 
+ 		links += 1;
++		/*
++		 * With "nocase" the index gives the entry for any case.  Use
++		 * the upcase table only once the root is set up: the system
++		 * files looked up by name while mounting (before $UpCase is
++		 * read) must not reach the table before it is filled.
++		 */
+ 		if (name && name->len == fname->name_len &&
+ 		    !ntfs_cmp_names_cpu(name, (struct le_str *)&fname->name_len,
+-					NULL, false))
++					ntfs_nocase(sbi) && sb->s_root ?
++						sbi->upcase : NULL,
++					false))
+ 			is_match = true;
+ 
+ 		goto next_attr;
+-- 
+2.54.0 (Apple Git-157)
+

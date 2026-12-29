@@ -1,0 +1,117 @@
+From 5dcb7e37d03b3ab331784d04fd8d65dc0748dbcb Mon Sep 17 00:00:00 2001
+From: Showta Ishizaki <zakinko@snowrabbit.org>
+Date: Tue, 29 Dec 2026 17:52:25 +0900
+Subject: [PATCH 106/107] fs/ntfs3: take a short first run when a longer one
+ does not fit
+
+mi_pack_runs() returns -ENOSPC if the MFT record has no room for even
+the first run of a segment.  attr_set_size_ex() gives up then, although
+the volume has free clusters and free MFT records.  write() and
+fallocate() fail with ENOSPC.  With delalloc, write() has returned by
+then: the error comes from writeback, fsync() returns ENOSPC and the
+data is lost.
+
+It takes a full MFT record and a first run that needs more bytes than
+the mapping pairs have.  On a volume with clusters of 512 bytes, I
+truncated a file with one run to nothing, filled its record with hard
+links and left free clusters only above LCN 2^23.  The attribute had 8
+bytes for the mapping pairs, and a run of 17 MiB there takes 9.  write()
+of 17 MiB failed with ENOSPC; with delalloc it returned 17 MiB, fsync()
+failed with ENOSPC, and the file was empty after a new mount.  With this
+change both wrote the file, and it read back right after a new mount.
+
+Pack only the first 64 clusters in this case.  Their mapping pairs take
+at most 8 bytes on a volume with less than 2^39 clusters.  The rest of
+the run goes into a new segment, as it does when only a part of the runs
+fits.
+
+attr_data_get_block_locked() and attr_allocate_frame() pack the new
+clusters of a sparse or compressed file the same way and put the rest
+into a new segment too, so the three share attr_pack_part() for this.
+The same file made sparse failed in the same way when its hole was
+filled, and is written with this change.
+
+$MFT is left as it is.  Its $DATA has rules of its own for its segments,
+and its $BITMAP is extended while a free record is looked for, which a
+new segment needs as well.  The attribute list has one segment only.
+
+Fixes: 5a5aef1142cd ("fs/ntfs3: Fix heap overflow after ALIGN in mi_pack_runs()")
+Cc: stable@vger.kernel.org
+Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
+---
+ fs/ntfs3/attrib.c | 38 ++++++++++++++++++++++++++++++++------
+ 1 file changed, 32 insertions(+), 6 deletions(-)
+
+diff --git a/fs/ntfs3/attrib.c b/fs/ntfs3/attrib.c
+index 9e4154ed2..0c7775dc1 100644
+--- a/fs/ntfs3/attrib.c
++++ b/fs/ntfs3/attrib.c
+@@ -418,6 +418,32 @@ static int attr_pack_seg(struct ntfs_inode *ni, struct mft_inode *mi,
+ 			      le_b, attr_b, mi_b);
+ }
+ 
++/*
++ * attr_pack_part - attr_pack_seg() for a caller that puts what does not fit
++ * into another segment.
++ *
++ * mi_pack_runs() does not split a run, so it packs nothing if the record has
++ * no room for the first one.  Take the first 64 clusters of that run then.
++ * Their mapping pairs need at most 8 bytes on a volume with less than 2^39
++ * clusters, and 64 is a whole number of frames of a compressed file.
++ *
++ * Not for $MFT: a new segment needs a free record, and $MFT is extended while
++ * one is looked for.  Not for the attribute list, which has one segment.
++ */
++static int attr_pack_part(struct ntfs_inode *ni, struct mft_inode *mi,
++			  struct ATTRIB *attr, const struct runs_tree *run,
++			  CLST len, struct ATTR_LIST_ENTRY **le_b,
++			  struct ATTRIB **attr_b, struct mft_inode **mi_b)
++{
++	int err = attr_pack_seg(ni, mi, attr, run, len, le_b, attr_b, mi_b);
++
++	if (err != -ENOSPC || len <= 64 || ni->mi.rno == MFT_REC_MFT ||
++	    attr->type == ATTR_LIST)
++		return err;
++
++	return attr_pack_seg(ni, mi, attr, run, 64, le_b, attr_b, mi_b);
++}
++
+ /*
+  * attr_remove_seg - mi_remove_attr() for a segment, but not for the base one.
+  *
+@@ -707,8 +733,8 @@ add_alloc_in_same_attr_seg:
+ 			to_allocate = 0;
+ 
+ pack_runs:
+-		err = attr_pack_seg(ni, mi, attr, run, vcn - svcn, &le_b,
+-				    &attr_b, &mi_b);
++		err = attr_pack_part(ni, mi, attr, run, vcn - svcn, &le_b,
++				     &attr_b, &mi_b);
+ 		if (err) {
+ 			/* undo_1 frees the clusters from vcn on. */
+ 			vcn -= alen;
+@@ -1334,8 +1360,8 @@ int attr_data_get_block_locked(struct ntfs_inode *ni, CLST vcn, CLST clen,
+ 	}
+ 
+ repack:
+-	err = attr_pack_seg(ni, mi, attr, run, max(end, evcn1) - svcn, &le_b,
+-			    &attr_b, &mi_b);
++	err = attr_pack_part(ni, mi, attr, run, max(end, evcn1) - svcn, &le_b,
++			     &attr_b, &mi_b);
+ 	if (err) {
+ 		/* Nothing was packed.  Free the new clusters. */
+ 		if (err == -ENOSPC)
+@@ -1975,8 +2001,8 @@ int attr_allocate_frame(struct ntfs_inode *ni, CLST frame, size_t compr_size,
+ 	total_size += (u64)len << sbi->cluster_bits;
+ 
+ repack:
+-	err = attr_pack_seg(ni, mi, attr, run, max(end, evcn1) - svcn, &le_b,
+-			    &attr_b, &mi_b);
++	err = attr_pack_part(ni, mi, attr, run, max(end, evcn1) - svcn, &le_b,
++			     &attr_b, &mi_b);
+ 	if (err)
+ 		goto out;
+ 
+-- 
+2.54.0 (Apple Git-157)
+

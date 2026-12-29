@@ -1,5 +1,5 @@
 diff --git a/fs/ntfs3/attrib.c b/fs/ntfs3/attrib.c
-index cc82eaf5a..98a6976c7 100644
+index 95809aa1e..836b1fc85 100644
 --- a/fs/ntfs3/attrib.c
 +++ b/fs/ntfs3/attrib.c
 @@ -2156,6 +2156,93 @@ out:

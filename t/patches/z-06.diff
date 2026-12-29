@@ -1,5 +1,5 @@
 diff --git a/fs/ntfs3/attrib.c b/fs/ntfs3/attrib.c
-index 3216006e4..cc5687cd5 100644
+index 883866895..f42fe1798 100644
 --- a/fs/ntfs3/attrib.c
 +++ b/fs/ntfs3/attrib.c
 @@ -418,6 +418,32 @@ static int attr_pack_seg(struct ntfs_inode *ni, struct mft_inode *mi,
@@ -55,8 +55,8 @@ index 3216006e4..cc5687cd5 100644
 +	err = attr_pack_part(ni, mi, attr, run, max(end, evcn1) - svcn, &le_b,
 +			     &attr_b, &mi_b);
  	if (err) {
- 		/* Free the new clusters, if the record is as it was. */
- 		if (attr_b)
+ 		/* Nothing was packed.  Free the new clusters. */
+ 		if (err == -ENOSPC)
 @@ -1972,8 +1998,8 @@ int attr_allocate_frame(struct ntfs_inode *ni, CLST frame, size_t compr_size,
  	total_size += (u64)len << sbi->cluster_bits;
  
