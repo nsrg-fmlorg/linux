@@ -1761,6 +1761,7 @@ static int ipip6_changelink(struct net_device *dev, struct nlattr *tb[],
 	struct ip_tunnel_6rd ip6rd;
 #endif
 	__u32 fwmark = t->fwmark;
+	int hlen = t->hlen;
 	int err;
 
 	if (!rtnl_dev_link_net_capable(dev, net))
@@ -1773,6 +1774,7 @@ static int ipip6_changelink(struct net_device *dev, struct nlattr *tb[],
 		err = ip_tunnel_encap_setup(t, &ipencap);
 		if (err < 0)
 			return err;
+		ip_tunnel_hlen_changed(dev, t->hlen - hlen, !tb[IFLA_MTU]);
 	}
 
 	ipip6_netlink_parms(data, &p, &fwmark);
