@@ -1,7 +1,7 @@
 From 58073f27a28608627f0f877e97ff486c333c39d8 Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Tue, 29 Dec 2026 08:58:04 +0900
-Subject: [PATCH 11/12] cred: let a server say which Windows SIDs a process
+Subject: [PATCH 10/11] cred: let a server say which Windows SIDs a process
  acts with
 
 A file server for Windows clients knows the SIDs of the user that it acts
