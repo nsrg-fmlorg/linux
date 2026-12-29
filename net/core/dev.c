@@ -1938,7 +1938,7 @@ const char *netdev_cmd_to_name(enum netdev_cmd cmd)
 	N(SVLAN_FILTER_PUSH_INFO) N(SVLAN_FILTER_DROP_INFO)
 	N(PRE_CHANGEADDR) N(OFFLOAD_XSTATS_ENABLE) N(OFFLOAD_XSTATS_DISABLE)
 	N(OFFLOAD_XSTATS_REPORT_USED) N(OFFLOAD_XSTATS_REPORT_DELTA)
-	N(XDP_FEAT_CHANGE)
+	N(XDP_FEAT_CHANGE) N(FLUSH_SENDERS)
 	}
 #undef N
 	return "UNKNOWN_NETDEV_EVENT";
@@ -8828,6 +8828,13 @@ static int __netdev_reset_qdiscs(struct net_device *dev,
 	return 0;
 }
 
+static int __netdev_notify_flush(struct net_device *dev,
+				 struct netdev_nested_priv *priv)
+{
+	call_netdevice_notifiers(NETDEV_FLUSH_SENDERS, dev);
+	return 0;
+}
+
 /**
  * netdev_flush_senders - wait out the frames sent to a master before a change
  * @dev: master device
@@ -8837,8 +8844,12 @@ static int __netdev_reset_qdiscs(struct net_device *dev,
  * Ethernet header.  A sender decides and transmits in one RCU read side
  * section, to @dev or to a device stacked on it.  On return the senders
  * that decided before the call are done, and what they left in a qdisc of
- * @dev or of a device above it is dropped.  The caller keeps the change
- * from taking effect on transmits until then.
+ * @dev or of a device above it is dropped.  A frame can wait elsewhere on
+ * its way to a device: NETDEV_FLUSH_SENDERS is raised for @dev and for
+ * each device above it, and who holds such frames has let go of them when
+ * the notifier returns, or does so within an RCU read side section that
+ * began before.  The caller keeps the change from taking effect on
+ * transmits until then.
  */
 void netdev_flush_senders(struct net_device *dev)
 {
@@ -8848,6 +8859,10 @@ void netdev_flush_senders(struct net_device *dev)
 
 	ASSERT_RTNL();
 
+	synchronize_net();
+	/* RTNL keeps the devices above in place, and a notifier may sleep. */
+	__netdev_notify_flush(dev, &priv);
+	netdev_walk_all_upper_dev_rcu(dev, __netdev_notify_flush, &priv);
 	synchronize_net();
 	/* Without a qdisc that queues, here or above, the senders are done:
 	 * bond, team, bridge and vlan devices are IFF_NO_QUEUE.
