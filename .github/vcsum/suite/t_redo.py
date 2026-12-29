@@ -322,7 +322,8 @@ def routed(res):
     """tap0 and tap1 are two interfaces of this host, which forwards."""
     fd0 = tun_open("tap0", IFF_TAP | IFF_NO_PI | IFF_VNET_HDR, 10)
     fd1 = tun_open("tap1", IFF_TAP | IFF_NO_PI | IFF_VNET_HDR, 10)
-    sh("ip link set tap0 address 02:00:00:00:00:02 mtu 9000 up; "
+    # set -e: a step that fails stops here, and says which.
+    sh("set -e; ip link set tap0 address 02:00:00:00:00:02 mtu 9000 up; "
        "ip link set tap1 mtu 9000 up; ip addr add 192.0.2.254/24 dev tap0; "
        "ip addr add 198.51.100.254/24 dev tap1; "
        "ip neigh replace 192.0.2.2 lladdr 02:00:00:00:00:09 dev tap1; "
@@ -351,8 +352,10 @@ def routed(res):
                "awk '{printf \"%s=%s \", $1, $2}'; "
                "ip route get 192.0.2.2 from 198.51.100.2 iif tap0 | head -1; "
                "ip -s -o link show tap1 | head -c 300; "
+               "ip -s -o link show tap0 | head -c 300; "
+               "ip -o addr show; "
                "sysctl net.ipv4.ip_forward; ip neigh show dev tap1")[1]
-        return o.replace("\n", " | ")[:900]
+        return o.replace("\n", " | ")[:1500]
 
     def fwd(p, tag, **kw):
         drain(fd0, fd1)
