@@ -19,10 +19,10 @@ index fd8e2471a..f7bc8178e 100644
       - Perform file name lookups case-insensitively. A remount does
         not change this.
 diff --git a/fs/ntfs3/inode.c b/fs/ntfs3/inode.c
-index e80aabc53..29faa7af7 100644
+index 1e277cd21..62c8904db 100644
 --- a/fs/ntfs3/inode.c
 +++ b/fs/ntfs3/inode.c
-@@ -2209,7 +2209,8 @@ void ntfs_evict_inode(struct inode *inode)
+@@ -2210,7 +2210,8 @@ void ntfs_evict_inode(struct inode *inode)
  /*
   * ntfs_translate_junction
   *
@@ -32,7 +32,7 @@ index e80aabc53..29faa7af7 100644
   * On junctions, targets are always absolute (they include the drive
   * letter). We have no way of knowing if the target is for the current
   * mounted device or not so we just assume it is.
-@@ -2330,6 +2331,30 @@ static int ntfs_strip_nt_prefix(char *name, int len)
+@@ -2331,6 +2332,30 @@ static int ntfs_strip_nt_prefix(char *name, int len)
  	return len - prefix_len;
  }
  
@@ -63,7 +63,7 @@ index e80aabc53..29faa7af7 100644
  static noinline int ntfs_readlink_hlp(const struct dentry *link_de,
  				      struct inode *inode, char *buffer,
  				      int buflen)
-@@ -2344,6 +2369,7 @@ static noinline int ntfs_readlink_hlp(const struct dentry *link_de,
+@@ -2345,6 +2370,7 @@ static noinline int ntfs_readlink_hlp(const struct dentry *link_de,
  	struct REPARSE_DATA_BUFFER *rp;
  	const __le16 *uname;
  	bool nt_path = false;
@@ -71,7 +71,7 @@ index e80aabc53..29faa7af7 100644
  	struct ATTRIB *attr;
  
  	/* Reparse data present. Try to parse it. */
-@@ -2464,8 +2490,17 @@ static noinline int ntfs_readlink_hlp(const struct dentry *link_de,
+@@ -2465,8 +2491,17 @@ static noinline int ntfs_readlink_hlp(const struct dentry *link_de,
  			goto out;
  	}
  

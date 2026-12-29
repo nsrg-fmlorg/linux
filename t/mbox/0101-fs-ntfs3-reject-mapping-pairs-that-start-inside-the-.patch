@@ -1,0 +1,56 @@
+From 06cc320aa2ae4794c9f7e874d955b93b1db8583c Mon Sep 17 00:00:00 2001
+From: Showta Ishizaki <zakinko@snowrabbit.org>
+Date: Fri, 25 Dec 2026 18:00:00 +0900
+Subject: [PATCH 101/106] fs/ntfs3: reject mapping pairs that start inside the
+ attribute header
+
+mi_enum_attr() checks that run_off of a non-resident attribute is not
+past its end and not before its name, but not that it is past the
+header.  With run_off inside the header, the header fields are read as
+mapping pairs too, and whatever packs new runs at run_off writes over
+them.
+
+On a crafted volume whose empty $DATA has run_off 0x10, where svcn
+reads as the end of the runs, the file opens, and writing to it fails
+with mi_enum_attr and attr_set_size_ex errors.  An attribute shortened
+to its mapping pairs would be cut inside its header.
+
+Reject run_off below SIZEOF_NONRESIDENT, and below SIZEOF_NONRESIDENT_EX
+in a sparse or compressed attribute whose svcn is 0, where total_size is
+kept.
+
+ntfs3 and ntfs-3g put the mapping pairs after the header, so they do not
+write what is refused here.  One kind of attribute could be used until now
+and is refused: an empty sparse or compressed one with the short header
+and only zero bytes for mapping pairs.  I know of no program that writes
+it.
+
+Fixes: 4342306f0f0d ("fs/ntfs3: Add file operations and implementation")
+Cc: <stable@vger.kernel.org> # 7.3.x
+Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
+---
+ fs/ntfs3/record.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/fs/ntfs3/record.c b/fs/ntfs3/record.c
+index ac510b53a..b1bf396ff 100644
+--- a/fs/ntfs3/record.c
++++ b/fs/ntfs3/record.c
+@@ -327,6 +327,14 @@ struct ATTRIB *mi_enum_attr(struct ntfs_inode *ni, struct mft_inode *mi,
+ 	if (svcn > evcn + 1)
+ 		goto out;
+ 
++	/*
++	 * The mapping pairs follow the header. The header of a sparse or
++	 * compressed attribute is longer if svcn is 0, for total_size.
++	 */
++	if (t16 < (is_attr_ext(attr) && !svcn ? SIZEOF_NONRESIDENT_EX :
++						SIZEOF_NONRESIDENT))
++		goto out;
++
+ 	if (is_attr_ext(attr)) {
+ 		/* sparsed/compressed attribute. */
+ #ifdef CONFIG_NTFS3_64BIT_CLUSTER
+-- 
+2.54.0 (Apple Git-157)
+

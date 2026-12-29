@@ -1,0 +1,13 @@
+diff --git a/fs/ntfs3/inode.c b/fs/ntfs3/inode.c
+index c7e741f37..77e26557f 100644
+--- a/fs/ntfs3/inode.c
++++ b/fs/ntfs3/inode.c
+@@ -1425,7 +1425,7 @@ ntfs_create_reparse_buffer(struct ntfs_sb_info *sbi, const char *symname,
+ 	typeof(rp->SymbolicLinkReparseBuffer) *rs;
+ 	bool is_absolute;
+ 
+-	is_absolute = symname[0] && symname[1] == ':';
++	is_absolute = ntfs_path_on_drive(symname);
+ 
+ 	rp = kzalloc(ntfs_reparse_bytes(2 * size + 2, is_absolute), GFP_NOFS);
+ 	if (!rp)

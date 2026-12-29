@@ -1,8 +1,8 @@
 diff --git a/fs/ntfs3/inode.c b/fs/ntfs3/inode.c
-index d91ee7ef7..e80aabc53 100644
+index 67aa75413..1e277cd21 100644
 --- a/fs/ntfs3/inode.c
 +++ b/fs/ntfs3/inode.c
-@@ -1479,7 +1479,7 @@ ntfs_create_reparse_buffer(struct ntfs_sb_info *sbi, const char *symname,
+@@ -1480,7 +1480,7 @@ ntfs_create_reparse_buffer(struct ntfs_sb_info *sbi, const char *symname,
  	typeof(rp->SymbolicLinkReparseBuffer) *rs;
  	bool is_absolute;
  

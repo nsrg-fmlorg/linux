@@ -1,0 +1,56 @@
+From a74fc9f05afd7425e145411cd41032e432e45a7c Mon Sep 17 00:00:00 2001
+From: Showta Ishizaki <zakinko@snowrabbit.org>
+Date: Tue, 29 Dec 2026 17:52:25 +0900
+Subject: [PATCH 105/106] fs/ntfs3: take a short first run when a longer one
+ does not fit
+
+mi_pack_runs() returns -ENOSPC if the MFT record has no room for even
+the first run of a segment.  attr_set_size_ex() gives up then, although
+the volume has free clusters and free MFT records.  write() and
+fallocate() fail with ENOSPC.  With delalloc, write() has returned by
+then: the error comes from writeback, fsync() returns ENOSPC and the
+data is lost.
+
+It takes a full MFT record and a first run that needs more bytes than
+the mapping pairs have.  On a volume with clusters of 512 bytes, I
+truncated a file with one run to nothing, filled its record with hard
+links and left free clusters only above LCN 2^23.  The attribute had 8
+bytes for the mapping pairs, and a run of 17 MiB there takes 9.  write()
+of 17 MiB failed with ENOSPC; with delalloc it returned 17 MiB, fsync()
+failed with ENOSPC, and the file was empty after a new mount.  With this
+change both wrote the file, and it read back right after a new mount.
+
+Pack only the first 64 clusters in this case.  Their mapping pairs take
+at most 8 bytes on a volume with less than 2^39 clusters.  The rest of
+the run goes into a new segment, as it does when only a part of the runs
+fits.  $MFT has rules of its own for its segments and is left as it is.
+
+Fixes: 5a5aef1142cd ("fs/ntfs3: Fix heap overflow after ALIGN in mi_pack_runs()")
+Cc: stable@vger.kernel.org
+Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
+---
+ fs/ntfs3/attrib.c | 8 ++++++++
+ 1 file changed, 8 insertions(+)
+
+diff --git a/fs/ntfs3/attrib.c b/fs/ntfs3/attrib.c
+index bdf8eb126..3f91faf01 100644
+--- a/fs/ntfs3/attrib.c
++++ b/fs/ntfs3/attrib.c
+@@ -709,6 +709,14 @@ add_alloc_in_same_attr_seg:
+ pack_runs:
+ 		err = attr_pack_seg(ni, mi, attr, run, vcn - svcn, &le_b,
+ 				    &attr_b, &mi_b);
++		if (err == -ENOSPC && !is_mft && vcn - svcn > 64) {
++			/*
++			 * Not even the first run fits.  Its first 64 clusters
++			 * need less room, and the rest goes to a new segment.
++			 */
++			err = attr_pack_seg(ni, mi, attr, run, 64, &le_b,
++					    &attr_b, &mi_b);
++		}
+ 		if (err) {
+ 			/* undo_1 frees the clusters from vcn on. */
+ 			vcn -= alen;
+-- 
+2.54.0 (Apple Git-157)
+

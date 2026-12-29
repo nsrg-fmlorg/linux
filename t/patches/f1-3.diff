@@ -1,0 +1,172 @@
+diff --git a/Documentation/filesystems/ntfs3.rst b/Documentation/filesystems/ntfs3.rst
+index d230311c0..89113df34 100644
+--- a/Documentation/filesystems/ntfs3.rst
++++ b/Documentation/filesystems/ntfs3.rst
+@@ -124,6 +124,15 @@ this table marked with no it means default is without **no**.
+        Creating a file together with a stream in a single call, and
+        renaming a stream, are not supported. Enabled by default.
+ 
++   * - native_symlink=
++     - How readlink() gives the target of a symlink to a full path on a
++       drive, such as C:\\dir, whether Windows or Linux made the link.
++       With ``raw``, the default, it is given as it is stored, C:/dir,
++       which cannot be followed. With ``rel`` it is given as a path
++       relative to the link, on the assumption that the drive is this
++       volume, as is always done for junctions. lstat() reports the
++       length of the stored path with both.
++
+    * - nocase
+      - Perform file name lookups case-insensitively.
+ 
+diff --git a/fs/ntfs3/inode.c b/fs/ntfs3/inode.c
+index 77e26557f..b5eb8f1c8 100644
+--- a/fs/ntfs3/inode.c
++++ b/fs/ntfs3/inode.c
+@@ -2146,7 +2146,8 @@ void ntfs_evict_inode(struct inode *inode)
+ /*
+  * ntfs_translate_junction
+  *
+- * Translate a Windows junction target to the Linux equivalent.
++ * Translate the target of a Windows junction, or of a symlink to a path
++ * on a drive, to the Linux equivalent.
+  * On junctions, targets are always absolute (they include the drive
+  * letter). We have no way of knowing if the target is for the current
+  * mounted device or not so we just assume it is.
+@@ -2267,6 +2268,30 @@ static int ntfs_strip_nt_prefix(char *name, int len)
+ 	return len - prefix_len;
+ }
+ 
++/*
++ * ntfs_symlink_on_drive - Is a symlink target a full path on a drive?
++ * @rp:		reparse data of the link.
++ * @target:	link target, already with '\' turned into '/'.
++ *
++ * MS-FSCC 2.1.2.4: without SYMLINK_FLAG_RELATIVE the target is a full
++ * path name.  Windows writes it with a drive letter, as in C:/dir, which
++ * means nothing on this side.  A full path without a drive letter, such
++ * as a UNC name, is not one of these.
++ */
++static bool ntfs_symlink_on_drive(const struct REPARSE_DATA_BUFFER *rp,
++				  const char *target)
++{
++	if (rp->ReparseTag != IO_REPARSE_TAG_SYMLINK)
++		return false;
++	if (le32_to_cpu(rp->SymbolicLinkReparseBuffer.Flags) &
++	    SYMLINK_FLAG_RELATIVE)
++		return false;
++	/* A print name can have the prefix of a long path, \\?\C:\dir. */
++	if (!strncmp(target, "//?/", 4) || !strncmp(target, "/??/", 4))
++		target += 4;
++	return ntfs_path_on_drive(target);
++}
++
+ static noinline int ntfs_readlink_hlp(const struct dentry *link_de,
+ 				      struct inode *inode, char *buffer,
+ 				      int buflen)
+@@ -2281,6 +2306,7 @@ static noinline int ntfs_readlink_hlp(const struct dentry *link_de,
+ 	struct REPARSE_DATA_BUFFER *rp;
+ 	const __le16 *uname;
+ 	bool nt_path = false;
++	bool rel;
+ 	struct ATTRIB *attr;
+ 
+ 	/* Reparse data present. Try to parse it. */
+@@ -2401,8 +2427,17 @@ static noinline int ntfs_readlink_hlp(const struct dentry *link_de,
+ 			goto out;
+ 	}
+ 
+-	/* If this is a junction, translate the link target. */
+-	if (rp->ReparseTag == IO_REPARSE_TAG_MOUNT_POINT)
++	/* ntfs_fs_reconfigure() may replace the options. */
++	rcu_read_lock();
++	rel = READ_ONCE(sbi->options)->native_symlink_rel;
++	rcu_read_unlock();
++
++	/*
++	 * If this is a junction, translate the link target.  With
++	 * native_symlink=rel, also that of a symlink to a path on a drive.
++	 */
++	if (rp->ReparseTag == IO_REPARSE_TAG_MOUNT_POINT ||
++	    (rel && ntfs_symlink_on_drive(rp, buffer)))
+ 		err = ntfs_translate_junction(sb, link_de, buffer, err, buflen);
+ 
+ out:
+diff --git a/fs/ntfs3/ntfs_fs.h b/fs/ntfs3/ntfs_fs.h
+index be069febe..3b694563a 100644
+--- a/fs/ntfs3/ntfs_fs.h
++++ b/fs/ntfs3/ntfs_fs.h
+@@ -114,6 +114,7 @@ struct ntfs_mount_options {
+ 	unsigned ads : 1; /* ads support. */
+ 	unsigned ugm : 1; /* store user/group/mode in xattr. */
+ 	unsigned permissions : 1; /* Trust on-disk WSL uid, mode, devices. */
++	unsigned native_symlink_rel : 1; /* Translate absolute symlinks. */
+ };
+ 
+ /* Special value to unpack and deallocate. */
+diff --git a/fs/ntfs3/super.c b/fs/ntfs3/super.c
+index 506409d12..8e4ac8e06 100644
+--- a/fs/ntfs3/super.c
++++ b/fs/ntfs3/super.c
+@@ -259,6 +259,17 @@ static void put_mount_options_rcu(struct rcu_head *head)
+ 	put_mount_options(container_of(head, struct ntfs_mount_options, rcu));
+ }
+ 
++enum {
++	NATIVE_SYMLINK_RAW,
++	NATIVE_SYMLINK_REL,
++};
++
++static const struct constant_table ntfs_native_symlink_enums[] = {
++	{ "raw",	NATIVE_SYMLINK_RAW },
++	{ "rel",	NATIVE_SYMLINK_REL },
++	{}
++};
++
+ enum Opt {
+ 	Opt_uid,
+ 	Opt_gid,
+@@ -284,6 +295,7 @@ enum Opt {
+ 	Opt_ugm,
+ 	Opt_ugm_bool,
+ 	Opt_permissions,
++	Opt_native_symlink,
+ 	Opt_err,
+ };
+ 
+@@ -313,6 +325,8 @@ static const struct fs_parameter_spec ntfs_fs_parameters[] = {
+ 	fsparam_flag("ugm",		Opt_ugm),
+ 	fsparam_bool("ugm",		Opt_ugm_bool),
+ 	fsparam_flag("permissions",	Opt_permissions),
++	fsparam_enum("native_symlink",	Opt_native_symlink,
++		     ntfs_native_symlink_enums),
+ 	{}
+ };
+ // clang-format on
+@@ -355,7 +369,7 @@ static int ntfs_fs_parse_param(struct fs_context *fc,
+ 		pr_err("ntfs3: unknown option \"%s\". Use uid,gid,umask,"
+ 		       "dmask,fmask,sys_immutable,discard,force,sparse,"
+ 		       "nohidden,hide_dot_files,windows_names,showmeta,acl,"
+-		       "iocharset,nocase,delalloc,ads,ugm",
++		       "iocharset,nocase,delalloc,ads,ugm,native_symlink",
+ 		       param->key);
+ 		return -ENOPARAM;
+ 	}
+@@ -456,6 +470,9 @@ static int ntfs_fs_parse_param(struct fs_context *fc,
+ 	case Opt_permissions:
+ 		opts->permissions = 1;
+ 		break;
++	case Opt_native_symlink:
++		opts->native_symlink_rel = result.uint_32 == NATIVE_SYMLINK_REL;
++		break;
+ 	default:
+ 		/* Should not be here unless we forget add case. */
+ 		return -EINVAL;
+@@ -845,6 +862,8 @@ static int ntfs_show_options(struct seq_file *m, struct dentry *root)
+ 		seq_puts(m, ",ads");
+ 	if (opts->permissions)
+ 		seq_puts(m, ",permissions");
++	if (opts->native_symlink_rel)
++		seq_puts(m, ",native_symlink=rel");
+ 
+ 	return 0;
+ }

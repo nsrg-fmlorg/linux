@@ -1,8 +1,8 @@
 diff --git a/fs/ntfs3/inode.c b/fs/ntfs3/inode.c
-index 29faa7af7..e330815a6 100644
+index 62c8904db..f8bdfd41c 100644
 --- a/fs/ntfs3/inode.c
 +++ b/fs/ntfs3/inode.c
-@@ -556,7 +556,11 @@ end_enum:
+@@ -557,7 +557,11 @@ end_enum:
  		inode->i_fop = &ntfs_dir_operations;
  		ni->i_valid = 0;
  	} else if (S_ISLNK(mode)) {

@@ -74,6 +74,10 @@ k3) out nplainm; w undo-1.diff short-1.diff; out nusm; git checkout -q .; s sent
    w $(all x | head -5); out nx5m; w $(all x | tail -17); out nx22m;;	# the two for a failed extend on the master; then all sets as they are now, after all that is on the list
 un) out nplainm; w undo-1.diff; out nundom;;	# the clusters of a failed extend
 u2) out nplainm; git checkout -q .; s sent-all.diff zhl-1.diff rp2-1.diff; out nsrpm;;	# the master, and all that is on the list with the fix for $Reparse
+k4) for f in $T/mbox/*.patch; do echo "-- checkpatch $(basename $f)"; perl scripts/checkpatch.pl --strict $f || true; done
+   w $(all fm); out nfmm; git checkout -q .; w $(all fn); out nfnm; git checkout -q .; w $(all f1); out nf1m; git checkout -q .; w $(all fd); out nfdm; git checkout -q .
+   s sent-all.diff zhl-1.diff rp2-1.diff zfrm-1.diff; git add fs/ntfs3 Documentation/filesystems; git -c user.name=ci -c user.email=ci@ci commit -qm sent
+   w $(all x); out nx22m;;	# the four sets that changed, each on the master; then all sets after all that is on the list
 pm) out nplainm;;	# the master as it is
 o) w m5-1.diff; out nm1m; w m5-2.diff; out nm2m;;	# the first of the five, then the first two
 j) w m5-1.diff m5-2.diff m5-3.diff; out nm3m; w m5-4.diff; out nm4m; w m5-5.diff; out nn5m;;	# names in the other case, five on the master

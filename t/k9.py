@@ -5,7 +5,7 @@ import os, stat, struct, subprocess, sys, threading, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import ads, k7
 from k7 import *
-DL = kname in ('ndlm', 'ndl2m', 'nx22m')		# the kernels that make a link to a directory as a directory
+DL = kname in ('ndlm', 'ndl2m', 'nx22m', 'nfdm')		# the kernels that make a link to a directory as a directory
 
 def rp(a):
 	"""The reparse data of an attribute, in words."""

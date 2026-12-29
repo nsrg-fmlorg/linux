@@ -1,0 +1,31 @@
+diff --git a/Documentation/filesystems/ntfs3.rst b/Documentation/filesystems/ntfs3.rst
+index d230311c0..fd8e2471a 100644
+--- a/Documentation/filesystems/ntfs3.rst
++++ b/Documentation/filesystems/ntfs3.rst
+@@ -125,7 +125,8 @@ this table marked with no it means default is without **no**.
+        renaming a stream, are not supported. Enabled by default.
+ 
+    * - nocase
+-     - Perform file name lookups case-insensitively.
++     - Perform file name lookups case-insensitively. A remount does
++       not change this.
+ 
+    * - delalloc
+      - Delay block allocation for buffered writes until writeback,
+diff --git a/fs/ntfs3/super.c b/fs/ntfs3/super.c
+index 506409d12..4f41d210b 100644
+--- a/fs/ntfs3/super.c
++++ b/fs/ntfs3/super.c
+@@ -497,6 +497,12 @@ static int ntfs_fs_reconfigure(struct fs_context *fc)
+ 		return -EINVAL;
+ 	}
+ 
++	/*
++	 * ntfs_fill_super() chose the dentry operations by "nocase", and
++	 * they stay.  The index has to compare names as they do.
++	 */
++	new_opts->nocase = sbi->options->nocase;
++
+ 	sync_filesystem(sb);
+ 	old_opts = sbi->options;
+ 	/* pairs with the READ_ONCE() in ntfs_nls_to_utf16() */

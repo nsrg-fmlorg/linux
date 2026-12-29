@@ -1,5 +1,5 @@
 diff --git a/fs/ntfs3/inode.c b/fs/ntfs3/inode.c
-index 484afc439..d91ee7ef7 100644
+index 484afc439..67aa75413 100644
 --- a/fs/ntfs3/inode.c
 +++ b/fs/ntfs3/inode.c
 @@ -25,6 +25,72 @@ struct IGET5_PARAM {
@@ -85,7 +85,7 @@ index 484afc439..d91ee7ef7 100644
  	const struct ATTR_FILE_NAME *fname = NULL;
  	const struct INDEX_ROOT *root = NULL;
  	struct REPARSE_DATA_BUFFER rp; // 0x18 bytes
-@@ -374,9 +441,15 @@ next_attr:
+@@ -374,9 +441,16 @@ next_attr:
  			 * Normal symlink.
  			 * Assume one unicode symbol == one utf8.
  			 */
@@ -96,15 +96,16 @@ index 484afc439..d91ee7ef7 100644
 +					      &nt_path)) {
 +				ulen = le16_to_cpu(rp.SymbolicLinkReparseBuffer
 +							   .PrintNameLength);
-+			} else if (nt_path && ulen >= 4 * sizeof(u16)) {
-+				/* readlink() drops the \??\ before it. */
-+				ulen -= 4 * sizeof(u16);
++				nt_path = false;
 +			}
 +			inode->i_size = ulen / sizeof(u16);
++			/* readlink() drops the \??\ of a substitute name. */
++			if (nt_path && inode->i_size >= 4)
++				inode->i_size -= 4;
  			ni->i_valid = inode->i_size;
  			/* Clear directory bit. */
  			if (ni->ni_flags & NI_FLAG_DIR) {
-@@ -1382,6 +1455,20 @@ static inline u32 ntfs_reparse_bytes(u32 uni_len, bool is_absolute)
+@@ -1382,6 +1456,20 @@ static inline u32 ntfs_reparse_bytes(u32 uni_len, bool is_absolute)
  			SymbolicLinkReparseBuffer.PathBuffer);
  }
  
@@ -125,7 +126,7 @@ index 484afc439..d91ee7ef7 100644
  static struct REPARSE_DATA_BUFFER *
  ntfs_create_reparse_buffer(struct ntfs_sb_info *sbi, const char *symname,
  			   u32 size, u16 *nsize)
-@@ -2214,6 +2301,35 @@ out:
+@@ -2214,6 +2302,35 @@ out:
  	return err;
  }
  
@@ -161,7 +162,7 @@ index 484afc439..d91ee7ef7 100644
  static noinline int ntfs_readlink_hlp(const struct dentry *link_de,
  				      struct inode *inode, char *buffer,
  				      int buflen)
-@@ -2227,6 +2343,7 @@ static noinline int ntfs_readlink_hlp(const struct dentry *link_de,
+@@ -2227,6 +2344,7 @@ static noinline int ntfs_readlink_hlp(const struct dentry *link_de,
  	void *to_free = NULL;
  	struct REPARSE_DATA_BUFFER *rp;
  	const __le16 *uname;
@@ -169,7 +170,7 @@ index 484afc439..d91ee7ef7 100644
  	struct ATTRIB *attr;
  
  	/* Reparse data present. Try to parse it. */
-@@ -2268,32 +2385,11 @@ static noinline int ntfs_readlink_hlp(const struct dentry *link_de,
+@@ -2268,32 +2386,11 @@ static noinline int ntfs_readlink_hlp(const struct dentry *link_de,
  	/* Microsoft Tag. */
  	switch (rp->ReparseTag) {
  	case IO_REPARSE_TAG_MOUNT_POINT:
@@ -205,7 +206,7 @@ index 484afc439..d91ee7ef7 100644
  		break;
  
  	case IO_REPARSE_TAG_CLOUD:
-@@ -2362,6 +2458,12 @@ static noinline int ntfs_readlink_hlp(const struct dentry *link_de,
+@@ -2362,6 +2459,12 @@ static noinline int ntfs_readlink_hlp(const struct dentry *link_de,
  	/* Always set last zero. */
  	buffer[err] = 0;
  

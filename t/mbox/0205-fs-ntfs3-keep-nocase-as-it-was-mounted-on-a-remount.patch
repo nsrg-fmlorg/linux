@@ -1,0 +1,65 @@
+From e2719c23089488697e41eba70016904f790ddd28 Mon Sep 17 00:00:00 2001
+From: Showta Ishizaki <zakinko@snowrabbit.org>
+Date: Tue, 29 Dec 2026 17:53:33 +0900
+Subject: [PATCH 205/206] fs/ntfs3: keep "nocase" as it was mounted on a
+ remount
+
+ntfs_fill_super() installs ntfs_dentry_ops only if the volume is mounted
+with "nocase", and that cannot change while the volume is mounted.
+ntfs_fs_reconfigure() takes a new value of the option all the same.
+After "mount -o remount,nocase" the index compares names without regard
+to case, while the dcache still compares them byte by byte, and a
+negative dentry for "a" stays when "A" is made.
+
+On a volume mounted without "nocase" and then remounted with it, a new
+file "Gone" was found as "gone", but unlink("gone") failed with ENOENT.
+With "a" looked up before "A" was made, creating "a" failed with EEXIST
+only because the insert into the index met "A".  The next patch makes
+that insert compare the names exactly, and "a" would then be made beside
+"A".
+
+Keep the value of the mount.  /proc/mounts shows that the option has not
+changed.
+
+Fixes: a3a956c78efa ("fs/ntfs3: Add option "nocase"")
+Cc: <stable@vger.kernel.org> # 7.3.x
+Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
+---
+ Documentation/filesystems/ntfs3.rst | 3 ++-
+ fs/ntfs3/super.c                    | 6 ++++++
+ 2 files changed, 8 insertions(+), 1 deletion(-)
+
+diff --git a/Documentation/filesystems/ntfs3.rst b/Documentation/filesystems/ntfs3.rst
+index d230311c0..fd8e2471a 100644
+--- a/Documentation/filesystems/ntfs3.rst
++++ b/Documentation/filesystems/ntfs3.rst
+@@ -125,7 +125,8 @@ this table marked with no it means default is without **no**.
+        renaming a stream, are not supported. Enabled by default.
+ 
+    * - nocase
+-     - Perform file name lookups case-insensitively.
++     - Perform file name lookups case-insensitively. A remount does
++       not change this.
+ 
+    * - delalloc
+      - Delay block allocation for buffered writes until writeback,
+diff --git a/fs/ntfs3/super.c b/fs/ntfs3/super.c
+index 506409d12..4f41d210b 100644
+--- a/fs/ntfs3/super.c
++++ b/fs/ntfs3/super.c
+@@ -497,6 +497,12 @@ static int ntfs_fs_reconfigure(struct fs_context *fc)
+ 		return -EINVAL;
+ 	}
+ 
++	/*
++	 * ntfs_fill_super() chose the dentry operations by "nocase", and
++	 * they stay.  The index has to compare names as they do.
++	 */
++	new_opts->nocase = sbi->options->nocase;
++
+ 	sync_filesystem(sb);
+ 	old_opts = sbi->options;
+ 	/* pairs with the READ_ONCE() in ntfs_nls_to_utf16() */
+-- 
+2.54.0 (Apple Git-157)
+

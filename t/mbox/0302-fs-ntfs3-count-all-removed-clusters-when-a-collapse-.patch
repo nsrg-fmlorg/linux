@@ -1,0 +1,45 @@
+From c680ced0e542d10d05915f28924222e848828ae9 Mon Sep 17 00:00:00 2001
+From: Showta Ishizaki <zakinko@snowrabbit.org>
+Date: Fri, 25 Dec 2026 18:00:00 +0900
+Subject: [PATCH 302/305] fs/ntfs3: count all removed clusters when a collapse
+ splits a segment
+
+If the runs of a segment do not fit into it any more, attr_collapse_range()
+puts the rest into a new segment.  The condition for this subtracts the
+clusters taken from this segment and from the segments before it, but the
+length of the new segment subtracts only those taken from this one.  With
+clusters taken from a segment before, the length goes past the runs that
+are there, ni_insert_nonresident() fails, and the collapse ends with a bad
+inode after its clusters are free.
+
+I have not seen this happen.  It needs a segment whose runs do not fit any
+more although it got shorter.  A later patch puts the runs of a later
+segment into the first one, where there can be less room.
+
+Subtract all removed clusters, as the condition above does.
+
+Fixes: 2109b080240c ("fs/ntfs3: correct attr_collapse_range when file is too fragmented")
+Cc: <stable@vger.kernel.org> # 7.3.x
+Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
+---
+ fs/ntfs3/attrib.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/fs/ntfs3/attrib.c b/fs/ntfs3/attrib.c
+index ba4d1bf0c..ce211a017 100644
+--- a/fs/ntfs3/attrib.c
++++ b/fs/ntfs3/attrib.c
+@@ -2221,8 +2221,8 @@ check_seg:
+ 				err = ni_insert_nonresident(
+ 					ni, ATTR_DATA, ni->file.ads.name,
+ 					ni->file.ads.len, run, next_svcn,
+-					evcn1 - eat - next_svcn, a_flags, &attr,
+-					&mi, &le);
++					evcn1 - eat - done - next_svcn,
++					a_flags, &attr, &mi, &le);
+ 				if (err)
+ 					goto out;
+ 
+-- 
+2.54.0 (Apple Git-157)
+

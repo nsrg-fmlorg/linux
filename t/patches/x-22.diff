@@ -1,8 +1,8 @@
 diff --git a/fs/ntfs3/inode.c b/fs/ntfs3/inode.c
-index e330815a6..f36a57ca2 100644
+index f8bdfd41c..70e0a1bc6 100644
 --- a/fs/ntfs3/inode.c
 +++ b/fs/ntfs3/inode.c
-@@ -1549,6 +1549,118 @@ out:
+@@ -1550,6 +1550,118 @@ out:
  	return ERR_PTR(err);
  }
  
@@ -121,7 +121,7 @@ index e330815a6..f36a57ca2 100644
  /*
   * ntfs_create_inode
   *
-@@ -1589,12 +1701,20 @@ int ntfs_create_inode(const struct mnt_idmap *idmap, struct inode *dir,
+@@ -1590,12 +1702,20 @@ int ntfs_create_inode(const struct mnt_idmap *idmap, struct inode *dir,
  	struct REPARSE_DATA_BUFFER *rp = NULL;
  	struct posix_acl *default_acl, *acl;
  	bool rp_inserted = false;
@@ -142,7 +142,7 @@ index e330815a6..f36a57ca2 100644
  	/* This can read the default ACL of @dir, which needs its ni_lock. */
  	err = posix_acl_create(dir, &mode, &default_acl, &acl);
  	if (err)
-@@ -1630,33 +1750,13 @@ int ntfs_create_inode(const struct mnt_idmap *idmap, struct inode *dir,
+@@ -1631,33 +1751,13 @@ int ntfs_create_inode(const struct mnt_idmap *idmap, struct inode *dir,
  		if (dir->i_ino == MFT_REC_ROOT)
  			fa &= ~(FILE_ATTRIBUTE_HIDDEN | FILE_ATTRIBUTE_SYSTEM);
  	} else if (S_ISLNK(mode)) {
@@ -181,7 +181,7 @@ index e330815a6..f36a57ca2 100644
  	} else if (S_ISREG(mode)) {
  		if (sbi->options->sparse) {
  			/* Sparsed regular file, cause option 'sparse'. */
-@@ -1707,7 +1807,8 @@ int ntfs_create_inode(const struct mnt_idmap *idmap, struct inode *dir,
+@@ -1708,7 +1808,8 @@ int ntfs_create_inode(const struct mnt_idmap *idmap, struct inode *dir,
  	if (err)
  		goto out2;
  
