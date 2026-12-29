@@ -1,0 +1,17 @@
+diff --git a/fs/ntfs3/attrib.c b/fs/ntfs3/attrib.c
+index fc13a1a54..facdf3e04 100644
+--- a/fs/ntfs3/attrib.c
++++ b/fs/ntfs3/attrib.c
+@@ -641,8 +641,11 @@ int attr_set_size_ex(struct ntfs_inode *ni, enum ATTR_TYPE type,
+ 
+ pack_runs:
+ 		err = mi_pack_runs(mi, attr, run, vcn - svcn);
+-		if (err)
++		if (err) {
++			/* undo_1 frees the clusters from vcn on. */
++			vcn -= alen;
+ 			goto undo_1;
++		}
+ 
+ 		next_svcn = le64_to_cpu(attr->nres.evcn) + 1;
+ 		new_alloc_tmp = (u64)next_svcn << cluster_bits;

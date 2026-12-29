@@ -223,6 +223,31 @@ def s_seghdr():
 	for n in sorted(glob.glob(OUT + '/win-*.raw')):
 		sh('cp --sparse=always %s %s; truncate -s +4096 %s' % (n, IMG, IMG)); seg_dump('Windows, ' + os.path.basename(n)[4:-4])
 
+def s_junrm():
+	"""rmdir() and unlink() of a link to a directory that someone else made: junctions and directory symlinks of Windows, and a junction set through ntfs-3g."""
+	import stat
+	def go(what, names):
+		before = '%s %s' % (rindex.check(IMG), rindex.tags(IMG)); mnt('force')
+		for n in names:
+			p = M + '/' + n
+			try:
+				m = os.lstat(p).st_mode; t = 'symlink' if stat.S_ISLNK(m) else 'directory' if stat.S_ISDIR(m) else 'file'
+			except OSError as e:
+				note('  %s: %s: lstat %s' % (what, n, e.strerror)); continue
+			r = err(lambda: os.rmdir(p)); u = err(lambda: os.unlink(p)) if r != 'ok' else '-'
+			note('  %s: %s is a %s; rmdir: %s; unlink: %s; still there: %s' % (what, n, t, r, u, os.path.lexists(p)))
+		u = tryum(); note('  %s: umount %s; %s; $Reparse before: %s; after: %s %s' % (what, u, d.st(), before, rindex.check(IMG), rindex.tags(IMG))); dmesg(BADMSG, 6)
+	src = OUT + '/win-links.raw'
+	if os.path.exists(src):
+		sh('cp --sparse=always %s %s' % (src, IMG)); go('Windows', ['links/' + n for n in ('junc', 'mjunc', 'dsym', 'rdsym', 'fsym')])
+	else:
+		note('  no volume from Windows')
+	fresh('64M'); g3(); os.mkdir(M + '/sub'); os.mkdir(M + '/j0'); os.symlink('sub', M + '/g0')
+	sn = '\\??\\C:\\sub'.encode('utf-16-le'); pn = 'C:\\sub'.encode('utf-16-le')
+	b = struct.pack('<HHHH', 0, len(sn), len(sn) + 2, len(pn)) + sn + bytes(2) + pn + bytes(2)
+	sh('setfattr -h -n system.ntfs_reparse_data -v 0x%s %s/j0' % ((struct.pack('<IHH', 0xA0000003, len(b), 0) + b).hex(), M)); g3um()
+	go('ntfs-3g', ['j0', 'g0'])
+
 def s_negd():
 	"""With nocase, two names that differ only in case: remove one, then use the other."""
 	def others():
