@@ -1848,6 +1848,7 @@ enum netdev_reg_state {
  *			bonding and tunnels
  *	@netmem_tx:	device netmem TX mode
  *	@pacing_offload: enable EDT pacing offload.
+ *	@ipvlan:	device is an ipvlan or ipvtap device
  *
  *	@name:	This is the first field of the "visible" part of this structure
  *		(i.e. as seen by users in the "Space.c" file).  It is the name
@@ -2179,6 +2180,7 @@ struct net_device {
 		unsigned long		lltx:1;
 		unsigned long		netmem_tx:2;
 		unsigned long		pacing_offload:1;
+		unsigned long		ipvlan:1;
 	);
 	const struct net_device_ops *netdev_ops;
 	const struct header_ops *header_ops;
@@ -5664,6 +5666,11 @@ static inline bool netif_is_macsec(const struct net_device *dev)
 static inline bool netif_is_macvlan(const struct net_device *dev)
 {
 	return dev->priv_flags & IFF_MACVLAN;
+}
+
+static inline bool netif_is_ipvlan(const struct net_device *dev)
+{
+	return dev->ipvlan;
 }
 
 static inline bool netif_is_macvlan_port(const struct net_device *dev)
