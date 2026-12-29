@@ -1357,18 +1357,33 @@ static const struct net_device_ops gre_tap_netdev_ops = {
 	.ndo_fill_metadata_dst	= gre_fill_metadata_dst,
 };
 
-static int erspan_tunnel_init(struct net_device *dev)
+static void erspan_calc_hlen(struct ip_tunnel *tunnel)
 {
-	struct ip_tunnel *tunnel = netdev_priv(dev);
-
 	if (tunnel->erspan_ver == 0)
 		tunnel->tun_hlen = 4; /* 4-byte GRE hdr. */
 	else
 		tunnel->tun_hlen = 8; /* 8-byte GRE hdr. */
 
+	WRITE_ONCE(tunnel->hlen, tunnel->tun_hlen + tunnel->encap_hlen +
+				 erspan_hdr_len(tunnel->erspan_ver));
+}
+
+/* The lengths of the device follow tunnel->hlen, which was *hlen. */
+static void erspan_hlen_update(struct net_device *dev, int *hlen, bool set_mtu)
+{
+	struct ip_tunnel *tunnel = netdev_priv(dev);
+
+	erspan_calc_hlen(tunnel);
+	ipgre_hlen_changed(dev, tunnel->hlen - *hlen, set_mtu);
+	*hlen = tunnel->hlen;
+}
+
+static int erspan_tunnel_init(struct net_device *dev)
+{
+	struct ip_tunnel *tunnel = netdev_priv(dev);
+
+	erspan_calc_hlen(tunnel);
 	tunnel->parms.iph.protocol = IPPROTO_GRE;
-	tunnel->hlen = tunnel->tun_hlen + tunnel->encap_hlen +
-		       erspan_hdr_len(tunnel->erspan_ver);
 
 	dev->features		|= GRE_FEATURES;
 	dev->hw_features	|= GRE_FEATURES;
@@ -1514,6 +1529,7 @@ static int erspan_changelink(struct net_device *dev, struct nlattr *tb[],
 	u32 index = t->index;
 	u16 hwid = t->hwid;
 	u8 dir = t->dir;
+	int hlen = t->hlen;
 	int err;
 
 	if (!rtnl_dev_link_net_capable(dev, t->net))
@@ -1530,8 +1546,13 @@ static int erspan_changelink(struct net_device *dev, struct nlattr *tb[],
 		return err;
 
 	err = erspan_netlink_parms(dev, data, tb, &p, &fwmark);
-	if (!err)
+	if (!err) {
+		/* ip_tunnel_encap_setup() left the ERSPAN header out of
+		 * t->hlen, and the version may be another.
+		 */
+		erspan_hlen_update(dev, &hlen, !tb[IFLA_MTU]);
 		err = ip_tunnel_changelink(dev, tb, &p, fwmark);
+	}
 	if (err < 0) {
 		/* erspan_netlink_parms() stores what it reads before it has
 		 * checked all of it, and the flags that go with a version
@@ -1541,6 +1562,7 @@ static int erspan_changelink(struct net_device *dev, struct nlattr *tb[],
 		t->index = index;
 		t->hwid = hwid;
 		t->dir = dir;
+		erspan_hlen_update(dev, &hlen, !tb[IFLA_MTU]);
 		return err;
 	}
 
