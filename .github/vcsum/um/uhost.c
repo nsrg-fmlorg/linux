@@ -46,7 +46,7 @@ static void send_gre(void)
 int main(void)
 {
 	char line[2048];
-	int pfd[2], sent = 0;
+	int pfd[2], sent = 0, st = 0;
 	FILE *f;
 	pid_t pid;
 
@@ -60,7 +60,7 @@ int main(void)
 		execl("./uml", "./uml", "mem=160M", "initrd=uinit.cpio",
 		      "rdinit=/init",
 		      "vec0:transport=gre,src=127.0.0.1,dst=127.0.0.2,vec=0",
-		      "con=null", "con0=fd:0,fd:1", "TMPDIR=/dev/shm",
+		      "con=null", "con0=null,fd:1", "TMPDIR=/dev/shm",
 		      (char *)NULL);
 		perror("exec ./uml");
 		_exit(1);
@@ -76,7 +76,7 @@ int main(void)
 			send_gre();
 		}
 	}
-	waitpid(pid, NULL, 0);
-	printf("HOST-DONE\n");
+	waitpid(pid, &st, 0);
+	printf("HOST-DONE uml wait status 0x%x\n", st);
 	return 0;
 }
