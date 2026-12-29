@@ -1,0 +1,87 @@
+name: vm
+
+on:
+  push:
+    branches: [nfs4-acl-sid-vm]
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  BASE: eff2527c79d4b233fb7b57dcd499dcf2945a3f1c
+
+jobs:
+  vm:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 90
+    env:
+      CCACHE_DIR: /home/runner/.cache/ccache
+      CCACHE_MAXSIZE: 2G
+      CCACHE_COMPILERCHECK: content
+      CCACHE_SLOPPINESS: time_macros,include_file_mtime,include_file_ctime
+      KBUILD_BUILD_TIMESTAMP: '2026-01-01'
+      KBUILD_BUILD_HOST: ci
+      KBUILD_BUILD_USER: ci
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Apply the series to the base
+        run: |
+          cp -r .github "$RUNNER_TEMP/gh"
+          git fetch -q --depth 1 origin $BASE
+          git checkout -q $BASE
+          git -c user.name=ci -c user.email=ci@invalid am -q "$RUNNER_TEMP"/gh/ci/series/*.patch "$RUNNER_TEMP"/gh/ci/ci-only/*.patch
+          mkdir -p .github && cp -r "$RUNNER_TEMP"/gh/. .github/
+
+      - uses: actions/cache/restore@v4
+        with:
+          path: /home/runner/.cache/ccache
+          key: ccache-vm-${{ github.run_id }}
+          restore-keys: |
+            ccache-vm-
+
+      - name: Install packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends \
+            build-essential ccache bc bison flex libelf-dev libssl-dev dwarves \
+            python3-pip qemu-system-x86 acl kmod
+          sudo pip3 install --break-system-packages virtme-ng
+          sudo chmod 666 /dev/kvm
+
+      - name: Build
+        run: |
+          cat .github/ci/kconfig .github/ci/kconfig.vfs > "$RUNNER_TEMP/k"
+          vng --kconfig $(sed -e '/^#/d' -e '/^$/d' -e 's/^/--configitem /' "$RUNNER_TEMP/k")
+          make -s CC='ccache gcc' olddefconfig
+          grep -E 'CONFIG_(FS_NFS4_SID|TMPFS_XATTR|TMPFS_NFS4_ACL)' .config
+          make CC='ccache gcc' -s -j$(nproc) bzImage modules
+          ccache -s | head -4
+
+      - uses: actions/cache/save@v4
+        with:
+          path: /home/runner/.cache/ccache
+          key: ccache-vm-${{ github.run_id }}
+
+      - name: Run
+        env:
+          IN: ${{ secrets.VM_IN }}
+        run: |
+          mkdir -p /var/tmp/out
+          printf '%s' "$IN" | base64 -d | tar xJf - -C /var/tmp
+          unset IN
+          bash /var/tmp/s/g "$PWD" 3>&1 > /var/tmp/out/go.log 2>&1
+
+      - name: Pack
+        if: always()
+        env:
+          K: ${{ secrets.VM_KEY }}
+        run: tar czf - -C /var/tmp out 2>/dev/null | openssl enc -aes-256-cbc -pbkdf2 -pass env:K -out r.enc
+
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: r
+          path: r.enc
+          retention-days: 3
