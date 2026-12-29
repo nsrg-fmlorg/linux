@@ -711,8 +711,11 @@ add_alloc_in_same_attr_seg:
 pack_runs:
 		err = attr_pack_seg(ni, mi, attr, run, vcn - svcn, &le_b,
 				    &attr_b, &mi_b);
-		if (err)
+		if (err) {
+			/* undo_1 frees the clusters from vcn on. */
+			vcn -= alen;
 			goto undo_1;
+		}
 
 		next_svcn = le64_to_cpu(attr->nres.evcn) + 1;
 		new_alloc_tmp = (u64)next_svcn << cluster_bits;
