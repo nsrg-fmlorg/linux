@@ -364,6 +364,25 @@ def s_ncrem():
 		note('  %smounted with "%s" (nocase in /proc/mounts: %s), stat old: %s; then remount,%s (nocase: %s): stat a: %s; create A: %s; create a with O_EXCL: %s; mkdir B: %s; stat b: %s; stat old: %s; stat OLD: %s; a new file Gone: stat Gone: %s, stat gone: %s, unlink gone: %s, then stat Gone: %s, read Gone: %s; names %s; umount %s; %s' % (
 			'BAD ' if two and o1 else '', first or 'no option', o0, p0, then, o1, s1, r1, r2, r3, s2, p1, p2, g0, g1, g2, g3, g4, names, u, d.st())); dmesg(BADMSG, 4)
 
+def s_ncmsg():
+	"""What a remount says when it asks for nocase, by mount(8) and by mount(2), and when it does not ask."""
+	import ctypes
+	libc = ctypes.CDLL(None, use_errno=True)
+	def opt():
+		return 'nocase' in [l.split()[3] for l in open('/proc/mounts') if l.split()[1] == M][0].split(',')
+	def raw(data):
+		r = libc.mount(b'none', M.encode(), None, 32, data.encode() if data is not None else None)
+		return 'ok' if r == 0 else os.strerror(ctypes.get_errno())
+	for first, how, arg in (('', 'mount(8)', 'nocase'), ('nocase', 'mount(8)', 'nocase'), ('nocase', 'mount(8)', 'rw'), ('', 'mount(8)', 'rw'),
+			('', 'mount(2)', 'nocase'), ('nocase', 'mount(2)', 'nocase'), ('nocase', 'mount(2)', None), ('nocase', 'mount(2)', 'discard'), ('', 'mount(2)', None)):
+		fresh('64M'); mnt(first); o0 = opt(); sh('dmesg -C')
+		if how == 'mount(8)':
+			r = sh('mount -o remount,%s %s' % (arg, M), True); res = 'exit %d, it printed %r' % (r.returncode, (r.stdout + r.stderr).strip())
+		else:
+			res = raw(arg)
+		o1 = opt(); k = [l.split('] ', 1)[-1] for l in sh('dmesg', True).stdout.splitlines() if 'nocase' in l]; u = tryum()
+		note('  mounted with "%s" (nocase: %s); remount by %s with %s: %s; nocase then: %s; kernel log: %s; umount %s' % (first or 'no option', o0, how, repr(arg), res, o1, k or 'nothing about nocase', u))
+
 def s_lnk():
 	"""link() on a symlink to a directory and on one to a file."""
 	fresh('64M'); mnt(); os.mkdir(M + '/sub'); put(M + '/f', b'f'); os.symlink('sub', M + '/l'); os.symlink('f', M + '/lf'); r = {}

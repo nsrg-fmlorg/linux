@@ -13,10 +13,10 @@ index d230311c0..fd8e2471a 100644
     * - delalloc
       - Delay block allocation for buffered writes until writeback,
 diff --git a/fs/ntfs3/super.c b/fs/ntfs3/super.c
-index 506409d12..4f41d210b 100644
+index 506409d12..05723ca36 100644
 --- a/fs/ntfs3/super.c
 +++ b/fs/ntfs3/super.c
-@@ -497,6 +497,12 @@ static int ntfs_fs_reconfigure(struct fs_context *fc)
+@@ -497,6 +497,14 @@ static int ntfs_fs_reconfigure(struct fs_context *fc)
  		return -EINVAL;
  	}
  
@@ -24,6 +24,8 @@ index 506409d12..4f41d210b 100644
 +	 * ntfs_fill_super() chose the dentry operations by "nocase", and
 +	 * they stay.  The index has to compare names as they do.
 +	 */
++	if (new_opts->nocase && !sbi->options->nocase)
++		warnf(fc, "ntfs3: \"nocase\" cannot be turned on by a remount");
 +	new_opts->nocase = sbi->options->nocase;
 +
  	sync_filesystem(sb);

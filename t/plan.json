@@ -1,15 +1,39 @@
 {
  "c": [
-  "hx"
+  "kn"
  ],
  "w": false,
  "b": [],
  "x": [
   {
-   "c": "hx",
-   "k": "nhxm",
+   "c": "kn",
+   "k": "nplainm",
    "t": "kb",
-   "s": "haf2 haf hcs hnc hfrm"
+   "s": "ncmsg"
+  },
+  {
+   "c": "kn",
+   "k": "nfnm",
+   "t": "kb",
+   "s": "ncmsg ncrem negd"
+  },
+  {
+   "c": "kn",
+   "k": "nx22m",
+   "t": "kb",
+   "s": "ncmsg ncrem negd lnk"
+  },
+  {
+   "c": "kn",
+   "k": "nfnm",
+   "t": "k7",
+   "s": "ncase ncase2 ncase5 ncase9"
+  },
+  {
+   "c": "kn",
+   "k": "nx22m",
+   "t": "k7",
+   "s": "ncase ncase2 ncase5 ncase9 nameu"
   }
  ]
 }

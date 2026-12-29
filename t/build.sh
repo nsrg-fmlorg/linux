@@ -79,6 +79,9 @@ k4) for f in $T/mbox/*.patch; do echo "-- checkpatch $(basename $f)"; perl scrip
    s sent-all.diff zhl-1.diff rp2-1.diff zfrm-1.diff; git add fs/ntfs3 Documentation/filesystems; git -c user.name=ci -c user.email=ci@ci commit -qm sent
    w $(all x); out nx22m;;	# the four sets that changed, each on the master; then all sets after all that is on the list
 hx) s sent-all.diff zhl-1.diff rp2-1.diff zfrm-1.diff $(all x) hk-new.diff; out nhxm;;	# all sets as they are now, with the test hooks
+kn) out nplainm; w $(all fn); out nfnm; git checkout -q .
+   s sent-all.diff zhl-1.diff rp2-1.diff zfrm-1.diff $(all x | head -10); git add fs/ntfs3 Documentation/filesystems; git -c user.name=ci -c user.email=ci@ci commit -qm sent
+   w x-11.diff; s $(all x | tail -11); out nx22m;;	# the six for nocase on the master, with the message of a remount; then all sets
 pm) out nplainm;;	# the master as it is
 o) w m5-1.diff; out nm1m; w m5-2.diff; out nm2m;;	# the first of the five, then the first two
 j) w m5-1.diff m5-2.diff m5-3.diff; out nm3m; w m5-4.diff; out nm4m; w m5-5.diff; out nn5m;;	# names in the other case, five on the master
