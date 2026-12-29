@@ -1860,6 +1860,8 @@ static void bond_ether_setup(struct net_device *bond_dev)
 	ether_setup(bond_dev);
 	bond_dev->flags |= IFF_MASTER | flags;
 	bond_dev->priv_flags &= ~IFF_TX_SKB_SHARING;
+	/* As in bond_setup(): ether_setup() has made it ETH_DATA_LEN. */
+	bond_dev->max_mtu = ETH_MAX_MTU;
 }
 
 void bond_xdp_set_features(struct net_device *bond_dev)
