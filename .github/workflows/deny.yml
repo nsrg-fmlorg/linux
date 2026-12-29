@@ -1,0 +1,94 @@
+name: deny
+
+on:
+  push:
+    branches-ignore: [master]
+  workflow_dispatch:
+
+concurrency:
+  group: ${{ github.workflow }}-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  test:
+    runs-on: ubuntu-24.04
+    timeout-minutes: 75
+    strategy:
+      fail-fast: false
+      matrix:
+        # debug: with KASAN, lockdep and the RCU checks.
+        kind: [plain, debug]
+    env:
+      CCACHE_DIR: /home/runner/.cache/ccache
+      CCACHE_MAXSIZE: 2G
+      CCACHE_COMPILERCHECK: content
+      KBUILD_BUILD_TIMESTAMP: '2026-01-01'
+      KBUILD_BUILD_HOST: ci
+      KBUILD_BUILD_USER: ci
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 3
+      - uses: actions/cache/restore@v4
+        with:
+          path: /home/runner/.cache/ccache
+          key: ccache-deny-${{ matrix.kind }}-${{ github.run_id }}
+          restore-keys: |
+            ccache-deny-${{ matrix.kind }}-
+      - name: Install packages
+        run: |
+          sudo apt-get update -q
+          sudo apt-get install -qy --no-install-recommends \
+            build-essential ccache bc bison flex libelf-dev libssl-dev dwarves sparse \
+            python3-pip qemu-system-x86 nfs-kernel-server rpcbind xfsprogs e2fsprogs kmod
+          sudo pip3 install --break-system-packages virtme-ng
+          sudo chmod 666 /dev/kvm
+      - name: Configure
+        run: |
+          items='SECURITY=y SECURITYFS=y SECURITY_NFS4DENY=y SUNRPC=y NFSD=y NFSD_V4=y NFS_FS=y NFS_V3=y NFS_V4=y NFS_V4_2=y
+            TMPFS=y TMPFS_XATTR=y TMPFS_POSIX_ACL=y EXT4_FS=y EXT4_FS_POSIX_ACL=y EXT4_FS_SECURITY=y XFS_FS=y
+            XFS_POSIX_ACL=y VIRTIO_BLK=y'
+          [ ${{ matrix.kind }} = debug ] && items="$items KASAN=y PROVE_LOCKING=y PROVE_RCU=y DEBUG_ATOMIC_SLEEP=y DEBUG_KMEMLEAK=y"
+          vng --kconfig $(for i in $items; do echo --configitem CONFIG_$i; done)
+          make -s CC='ccache gcc' olddefconfig
+          for i in $items; do grep -qx "CONFIG_$i" .config || { echo "not set: $i"; bad=1; }; done
+          exit ${bad:-0}
+      - name: Build
+        run: make CC='ccache gcc' -s -j$(nproc) bzImage; ccache -s | head -6
+      - uses: actions/cache/save@v4
+        with:
+          path: /home/runner/.cache/ccache
+          key: ccache-deny-${{ matrix.kind }}-${{ github.run_id }}
+      - name: Strictest checks
+        if: matrix.kind == 'plain'
+        run: |
+          touch security/nfs4deny/nfs4deny.c
+          make W=123 C=2 CF=-D__CHECK_ENDIAN__ security/nfs4deny/nfs4deny.o > w.log 2>&1 || true
+          echo "== about the new file"; grep -A6 'nfs4deny\.[ch]:' w.log || echo none
+          git format-patch -1 --stdout HEAD~1 > p.patch
+          ./scripts/checkpatch.pl --strict --no-tree p.patch || true
+      - name: Test
+        run: |
+          L="$RUNNER_TEMP/logs"; mkdir -p "$L"; bad=0
+          boot() { # filesystem stage lsm=
+            f="$L/$1-$2.log"; echo "::group::$1 $2"
+            d=; [ $1 = tmpfs ] || d="--disk $RUNNER_TEMP/$1.img"
+            m=; [ ${{ matrix.kind }} = plain ] && m=modes
+            timeout 1500 vng --run . --user root --cpus 4 --memory 4G $d --append "lsm=$3" \
+              --exec "env FS=$1 STAGE=$2 MODES=$m sh .github/ci/run.sh .github/ci/test-deny.sh" 2>&1 | tr -d '\r' | tee "$f"
+            echo "::endgroup::"
+            grep -q 'PASS: no kernel complaint' "$f" && ! grep -q 'FAIL:' "$f" || { bad=1; echo "BAD $1 $2"; }
+          }
+          boot tmpfs first nfs4deny
+          for fs in ext4 xfs; do
+            truncate -s 2G "$RUNNER_TEMP/$fs.img"
+            boot $fs first nfs4deny; boot $fs off none; boot $fs last nfs4deny
+          done
+          grep -h -c '^PASS' "$L"/*.log | paste -sd+ | bc
+          exit $bad
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: logs-${{ matrix.kind }}
+          path: ${{ runner.temp }}/logs
+          retention-days: 5
