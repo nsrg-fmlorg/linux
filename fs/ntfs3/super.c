@@ -499,6 +499,12 @@ static int ntfs_fs_reconfigure(struct fs_context *fc)
 		return -EINVAL;
 	}
 
+	/*
+	 * ntfs_fill_super() chose the dentry operations by "nocase", and
+	 * they stay.  The index has to compare names as they do.
+	 */
+	new_opts->nocase = sbi->options->nocase;
+
 	sync_filesystem(sb);
 	old_opts = sbi->options;
 	/* pairs with the READ_ONCE() in ntfs_nls_to_utf16() */
