@@ -711,6 +711,14 @@ add_alloc_in_same_attr_seg:
 pack_runs:
 		err = attr_pack_seg(ni, mi, attr, run, vcn - svcn, &le_b,
 				    &attr_b, &mi_b);
+		if (err == -ENOSPC && !is_mft && vcn - svcn > 64) {
+			/*
+			 * Not even the first run fits.  Its first 64 clusters
+			 * need less room, and the rest goes to a new segment.
+			 */
+			err = attr_pack_seg(ni, mi, attr, run, 64, &le_b,
+					    &attr_b, &mi_b);
+		}
 		if (err) {
 			/* undo_1 frees the clusters from vcn on. */
 			vcn -= alen;
