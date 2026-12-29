@@ -1,6 +1,6 @@
 # deny.py TEST DIR: the denials in security.nfs4deny, against the mode and the
 # POSIX ACL alone, which are measured, and a model of the list.
-import errno, os, random, struct, subprocess, sys, time
+import ctypes, errno, os, random, struct, subprocess, sys, time
 L, P = 'security.nfs4deny', 'system.posix_acl_access'
 O, G, U, DG, AG, OTHER, NU = 2101, 3100, 2106, 3200, 3400, 3300, 2107
 OWNER, GROUP, ALL, USER, NGROUP = range(5)
@@ -138,6 +138,12 @@ def inherited(aces, isdir):
         r.append((t, fl, w, m, i))
     return r
 
+def linkfd(fd, p):
+    # os.link() does not ask for AT_SYMLINK_FOLLOW
+    c = ctypes.CDLL(None, use_errno=True)
+    if c.linkat(-100, b'/proc/self/fd/%d' % fd, -100, p.encode(), 0x400):
+        raise OSError(ctypes.get_errno(), p)
+
 def inherit(d):
     random.seed(6); n = wrong = 0
     for k in range(400):
@@ -148,7 +154,7 @@ def inherit(d):
         os.mkdir(top + '/d'); os.close(os.open(top + '/f', os.O_CREAT, 0o644))
         os.mkdir(top + '/d/d'); os.mkfifo(top + '/d/p'); os.symlink('f', top + '/l')
         fd = os.open(top, os.O_TMPFILE | os.O_RDWR, 0o644)
-        os.link('/proc/self/fd/%d' % fd, top + '/t', follow_symlinks=True); os.close(fd)
+        linkfd(fd, top + '/t'); os.close(fd)
         a = inherited(aces, True)
         for f, want in ('/d', a), ('/f', inherited(aces, False)), ('/t', inherited(aces, False)), \
                 ('/d/d', inherited(a, True)), ('/d/p', inherited(a, False)), ('/l', []):

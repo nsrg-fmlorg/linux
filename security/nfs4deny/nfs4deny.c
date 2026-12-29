@@ -61,7 +61,7 @@ struct nfs4deny_list {
  * does, so that a value read before is not kept.
  */
 struct nfs4deny_inode {
-	spinlock_t			lock;
+	spinlock_t			lock;	/* for gen and list */
 	unsigned int			gen;
 	struct nfs4deny_list __rcu	*list;
 };

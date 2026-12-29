@@ -47,7 +47,7 @@ jobs:
         run: |
           items='SECURITY=y SECURITYFS=y SECURITY_NFS4DENY=y SUNRPC=y NFSD=y NFSD_V4=y NFS_FS=y NFS_V3=y NFS_V4=y NFS_V4_2=y
             TMPFS=y TMPFS_XATTR=y TMPFS_POSIX_ACL=y EXT4_FS=y EXT4_FS_POSIX_ACL=y EXT4_FS_SECURITY=y XFS_FS=y
-            XFS_POSIX_ACL=y VIRTIO_BLK=y'
+            XFS_POSIX_ACL=y VIRTIO_BLK=y NAMESPACES=y USER_NS=y'
           [ ${{ matrix.kind }} = debug ] && items="$items KASAN=y PROVE_LOCKING=y PROVE_RCU=y DEBUG_ATOMIC_SLEEP=y DEBUG_KMEMLEAK=y"
           vng --kconfig $(for i in $items; do echo --configitem CONFIG_$i; done)
           make -s CC='ccache gcc' olddefconfig

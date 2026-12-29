@@ -21,10 +21,11 @@ first)
 	umount $B.i
 	mkdir -p /run/nfs && mount -t tmpfs tmpfs /var/lib/nfs; mkdir -p /var/lib/nfs/rpc_pipefs /var/lib/nfs/v4recovery
 	touch /var/lib/nfs/etab /var/lib/nfs/rmtab; mount -t nfsd nfsd /proc/fs/nfsd; ip link set lo up
-	rpcbind 2>/dev/null; rpc.mountd; exportfs -o rw,no_root_squash,insecure,fsid=7 127.0.0.1:$B
+	rpcbind 2>/dev/null; rpc.mountd; exportfs -o rw,no_root_squash,insecure,fsid=0 127.0.0.1:$B
 	rpc.nfsd 4 || echo "FAIL: nfsd"
 	for v in 4.2 3; do
-		mount -t nfs -o vers=$v,nolock,noac,sec=sys 127.0.0.1:$B $B.n && { echo "NFS $v"; t nfs $B.n; umount $B.n; } || echo "FAIL: NFS $v"
+		[ $v = 3 ] && p=$B || p=/
+		mount -t nfs -o vers=$v,nolock,noac,sec=sys 127.0.0.1:$p $B.n && { echo "NFS $v"; t nfs $B.n; umount $B.n; } || echo "FAIL: NFS $v"
 	done
 	rpc.nfsd 0; exportfs -ua ;;
 off)	t off $B; t plant $B ;;
