@@ -1,0 +1,18 @@
+diff --git a/fs/ntfs3/attrib.c b/fs/ntfs3/attrib.c
+index facdf3e04..52ee33db0 100644
+--- a/fs/ntfs3/attrib.c
++++ b/fs/ntfs3/attrib.c
+@@ -641,6 +641,13 @@ add_alloc_in_same_attr_seg:
+ 
+ pack_runs:
+ 		err = mi_pack_runs(mi, attr, run, vcn - svcn);
++		if (err == -ENOSPC && !is_mft && vcn - svcn > 64) {
++			/*
++			 * Not even the first run fits.  Its first 64 clusters
++			 * need less room, and the rest goes to a new segment.
++			 */
++			err = mi_pack_runs(mi, attr, run, 64);
++		}
+ 		if (err) {
+ 			/* undo_1 frees the clusters from vcn on. */
+ 			vcn -= alen;

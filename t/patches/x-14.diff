@@ -1,0 +1,15 @@
+diff --git a/fs/ntfs3/attrib.c b/fs/ntfs3/attrib.c
+index 651cbf844..f36bbd039 100644
+--- a/fs/ntfs3/attrib.c
++++ b/fs/ntfs3/attrib.c
+@@ -2352,8 +2352,8 @@ check_seg:
+ 				err = ni_insert_nonresident(
+ 					ni, ATTR_DATA, ni->file.ads.name,
+ 					ni->file.ads.len, run, next_svcn,
+-					evcn1 - eat - next_svcn, a_flags, &attr,
+-					&mi, &le);
++					evcn1 - eat - done - next_svcn,
++					a_flags, &attr, &mi, &le);
+ 				if (err)
+ 					goto out;
+ 

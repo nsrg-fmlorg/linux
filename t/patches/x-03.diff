@@ -1,0 +1,246 @@
+diff --git a/fs/ntfs3/attrib.c b/fs/ntfs3/attrib.c
+index 5cbaeed92..68cef4677 100644
+--- a/fs/ntfs3/attrib.c
++++ b/fs/ntfs3/attrib.c
+@@ -377,6 +377,73 @@ static int attr_set_size_res(struct ntfs_inode *ni, struct ATTRIB *attr,
+ 	return 0;
+ }
+ 
++/*
++ * attr_find_base - Look up the base attribute segment again.
++ *
++ * A segment before it in the same MFT record has changed its size or was
++ * removed, so it is at another place now.
++ */
++static int attr_find_base(struct ntfs_inode *ni, enum ATTR_TYPE type,
++			  const __le16 *name, u8 name_len,
++			  struct ATTR_LIST_ENTRY **le_b, struct ATTRIB **attr_b,
++			  struct mft_inode **mi_b)
++{
++	*le_b = NULL;
++	*attr_b = ni_find_attr(ni, NULL, le_b, type, name, name_len, NULL,
++			       mi_b);
++	if (*attr_b)
++		return 0;
++
++	_ntfs_bad_inode(&ni->vfs_inode);
++	return -EINVAL;
++}
++
++/*
++ * attr_pack_seg - mi_pack_runs() for a segment.
++ *
++ * Looks up the base segment again if this moves it.
++ */
++static int attr_pack_seg(struct ntfs_inode *ni, struct mft_inode *mi,
++			 struct ATTRIB *attr, const struct runs_tree *run,
++			 CLST len, struct ATTR_LIST_ENTRY **le_b,
++			 struct ATTRIB **attr_b, struct mft_inode **mi_b)
++{
++	bool moves = *attr_b && mi == *mi_b && attr < *attr_b;
++	int err = mi_pack_runs(mi, attr, run, len);
++
++	if (err || !moves)
++		return err;
++
++	return attr_find_base(ni, attr->type, attr_name(attr), attr->name_len,
++			      le_b, attr_b, mi_b);
++}
++
++/*
++ * attr_remove_seg - mi_remove_attr() for a segment, but not for the base one.
++ *
++ * The sizes are in the base segment, and the callers still write them.
++ * Looks up the base segment again if this moves it. @le is the entry of
++ * @attr in the attribute list.
++ */
++static int attr_remove_seg(struct ntfs_inode *ni, struct mft_inode *mi,
++			   struct ATTRIB *attr,
++			   const struct ATTR_LIST_ENTRY *le,
++			   struct ATTR_LIST_ENTRY **le_b,
++			   struct ATTRIB **attr_b, struct mft_inode **mi_b)
++{
++	bool moves = *attr_b && mi == *mi_b && attr < *attr_b;
++
++	if (attr == *attr_b || (moves && !le))
++		return -EINVAL;
++
++	mi_remove_attr(NULL, mi, attr);
++	if (!moves)
++		return 0;
++
++	return attr_find_base(ni, le->type, le_name(le), le->name_len, le_b,
++			      attr_b, mi_b);
++}
++
+ /*
+  * attr_set_size_ex - Change the size of attribute.
+  *
+@@ -642,7 +709,8 @@ add_alloc_in_same_attr_seg:
+ 			to_allocate = 0;
+ 
+ pack_runs:
+-		err = mi_pack_runs(mi, attr, run, vcn - svcn);
++		err = attr_pack_seg(ni, mi, attr, run, vcn - svcn, &le_b,
++				    &attr_b, &mi_b);
+ 		if (err)
+ 			goto undo_1;
+ 
+@@ -754,7 +822,8 @@ pack_runs:
+ 		new_alloc_tmp = (u64)vcn << cluster_bits;
+ 
+ 		if (vcn > svcn) {
+-			err = mi_pack_runs(mi, attr, run, vcn - svcn);
++			err = attr_pack_seg(ni, mi, attr, run, vcn - svcn,
++					    &le_b, &attr_b, &mi_b);
+ 			if (err)
+ 				goto out;
+ 		} else if (le && le->vcn) {
+@@ -770,7 +839,10 @@ pack_runs:
+ 				goto bad_inode;
+ 			}
+ 
+-			mi_remove_attr(NULL, mi, attr);
++			err = attr_remove_seg(ni, mi, attr, le, &le_b, &attr_b,
++					      &mi_b);
++			if (err)
++				goto bad_inode;
+ 
+ 			if (!al_remove_le(ni, le)) {
+ 				err = -EINVAL;
+@@ -1256,7 +1328,8 @@ int attr_data_get_block_locked(struct ntfs_inode *ni, CLST vcn, CLST clen,
+ 	}
+ 
+ repack:
+-	err = mi_pack_runs(mi, attr, run, max(end, evcn1) - svcn);
++	err = attr_pack_seg(ni, mi, attr, run, max(end, evcn1) - svcn, &le_b,
++			    &attr_b, &mi_b);
+ 	if (err)
+ 		goto out;
+ 
+@@ -1332,7 +1405,9 @@ repack:
+ 		end = next_svcn;
+ 	while (end > evcn) {
+ 		/* Remove segment [svcn : evcn). */
+-		mi_remove_attr(NULL, mi, attr);
++		err = attr_remove_seg(ni, mi, attr, le, &le_b, &attr_b, &mi_b);
++		if (err)
++			goto out;
+ 
+ 		if (!al_remove_le(ni, le)) {
+ 			err = -EINVAL;
+@@ -1369,7 +1444,8 @@ repack:
+ 
+ 	evcn1 = evcn + 1;
+ 	attr->nres.svcn = cpu_to_le64(next_svcn);
+-	err = mi_pack_runs(mi, attr, run, evcn1 - next_svcn);
++	err = attr_pack_seg(ni, mi, attr, run, evcn1 - next_svcn, &le_b,
++			    &attr_b, &mi_b);
+ 	if (err)
+ 		goto out;
+ 
+@@ -1889,7 +1965,8 @@ int attr_allocate_frame(struct ntfs_inode *ni, CLST frame, size_t compr_size,
+ 	total_size += (u64)len << sbi->cluster_bits;
+ 
+ repack:
+-	err = mi_pack_runs(mi, attr, run, max(end, evcn1) - svcn);
++	err = attr_pack_seg(ni, mi, attr, run, max(end, evcn1) - svcn, &le_b,
++			    &attr_b, &mi_b);
+ 	if (err)
+ 		goto out;
+ 
+@@ -1946,7 +2023,12 @@ repack:
+ 		end = next_svcn;
+ 	while (end > evcn) {
+ 		/* Remove segment [svcn : evcn). */
+-		mi_remove_attr(NULL, mi, attr);
++		err = attr_remove_seg(ni, mi, attr, le, &le_b, &attr_b, &mi_b);
++		if (err) {
++			/* The segment before it is packed over it by now. */
++			_ntfs_bad_inode(&ni->vfs_inode);
++			goto out;
++		}
+ 
+ 		if (!al_remove_le(ni, le)) {
+ 			err = -EINVAL;
+@@ -1983,7 +2065,8 @@ repack:
+ 
+ 	evcn1 = evcn + 1;
+ 	attr->nres.svcn = cpu_to_le64(next_svcn);
+-	err = mi_pack_runs(mi, attr, run, evcn1 - next_svcn);
++	err = attr_pack_seg(ni, mi, attr, run, evcn1 - next_svcn, &le_b,
++			    &attr_b, &mi_b);
+ 	if (err)
+ 		goto out;
+ 
+@@ -2138,6 +2221,16 @@ int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
+ 	evcn1 = le64_to_cpu(attr_b->nres.evcn) + 1;
+ 
+ 	if (svcn <= vcn && vcn < evcn1) {
++		if (svcn == vcn && end >= evcn1) {
++			/*
++			 * The range takes all clusters of the base segment,
++			 * which has the sizes and cannot be removed. No
++			 * record and no cluster has changed yet.
++			 */
++			up_write(&ni->file.run_lock);
++			return -EOPNOTSUPP;
++		}
++
+ 		attr = attr_b;
+ 		le = le_b;
+ 		mi = mi_b;
+@@ -2209,7 +2302,9 @@ check_seg:
+ 				}
+ 			}
+ 
+-			err = mi_pack_runs(mi, attr, run, evcn1 - svcn - eat);
++			err = attr_pack_seg(ni, mi, attr, run,
++					    evcn1 - svcn - eat, &le_b, &attr_b,
++					    &mi_b);
+ 			if (err)
+ 				goto out;
+ 
+@@ -2234,7 +2329,11 @@ check_seg:
+ 			u16 le_sz;
+ 
+ 			/* Delete this attribute segment. */
+-			mi_remove_attr(NULL, mi, attr);
++			err = attr_remove_seg(ni, mi, attr, le, &le_b, &attr_b,
++					      &mi_b);
++			if (err)
++				goto out;
++
+ 			if (!le)
+ 				break;
+ 
+@@ -2486,7 +2585,8 @@ int attr_punch_hole(struct ntfs_inode *ni, u64 vbo, u64 bytes, u32 *frame_size)
+ 		}
+ 
+ 		/* Update run in attribute segment. */
+-		err = mi_pack_runs(mi, attr, run, evcn1 - svcn);
++		err = attr_pack_seg(ni, mi, attr, run, evcn1 - svcn, &le_b,
++				    &attr_b, &mi_b);
+ 		if (err)
+ 			goto done;
+ 		next_svcn = le64_to_cpu(attr->nres.evcn) + 1;
+@@ -2563,7 +2663,8 @@ undo_punch:
+ 	 * Restore packed runs.
+ 	 * 'mi_pack_runs' should not fail, cause we restore original.
+ 	 */
+-	if (mi_pack_runs(mi, attr, &run2, evcn1 - svcn))
++	if (attr_pack_seg(ni, mi, attr, &run2, evcn1 - svcn, &le_b, &attr_b,
++			  &mi_b))
+ 		goto bad_inode;
+ 
+ 	goto done;
+@@ -2713,7 +2814,8 @@ int attr_insert_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
+ 		goto out;
+ 
+ 	/* Try to pack in current record as much as possible. */
+-	err = mi_pack_runs(mi, attr, run, evcn1 + len - svcn);
++	err = attr_pack_seg(ni, mi, attr, run, evcn1 + len - svcn, &le_b,
++			    &attr_b, &mi_b);
+ 	if (err)
+ 		goto out;
+ 

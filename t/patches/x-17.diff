@@ -1,0 +1,15 @@
+diff --git a/fs/ntfs3/attrib.c b/fs/ntfs3/attrib.c
+index 6e3a9699e..073527e80 100644
+--- a/fs/ntfs3/attrib.c
++++ b/fs/ntfs3/attrib.c
+@@ -2549,6 +2549,10 @@ int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
+ 			err = attr_pack_seg(ni, mi, attr, run,
+ 					    evcn1 - svcn - eat, &le_b, &attr_b,
+ 					    &mi_b);
++			/* The same as in attr_pack_runs(), see there for the 64. */
++			if (err == -ENOSPC && evcn1 - svcn - eat > 64)
++				err = attr_pack_seg(ni, mi, attr, run, 64,
++						    &le_b, &attr_b, &mi_b);
+ 			if (err)
+ 				goto out;
+ 

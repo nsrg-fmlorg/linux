@@ -70,6 +70,8 @@ i) s sent-all.diff zhl-1.diff; git add fs/ntfs3 Documentation/filesystems; git -
    s rp2-1.diff nc-1.diff nc5-2.diff nc5-3.diff nc5-4.diff $(all zmap) $(all zcol) $(all zstr) $(all z01) $(all dlv) zfrm-1.diff zhdr-1.diff hk-old.diff; out nhallm; git checkout -q .
    s $(all y) hk-new.diff; out nhfixm;;	# the frame with the two fixes of others that a write into a hole needs; all sets as reviewed and as they are now
 lv) s lin-1.diff; w m1-1.diff; out n011lm; w m1-2.diff m1-3.diff; out n01lm;;	# junctions and drives after the diff for colons from the list
+k3) out nplainm; w undo-1.diff short-1.diff; out nusm; git checkout -q .; s sent-all.diff zhl-1.diff rp2-1.diff zfrm-1.diff; git add fs/ntfs3 Documentation/filesystems; git -c user.name=ci -c user.email=ci@ci commit -qm sent
+   w $(all x | head -5); out nx5m; w $(all x | tail -17); out nx22m;;	# the two for a failed extend on the master; then all sets as they are now, after all that is on the list
 un) out nplainm; w undo-1.diff; out nundom;;	# the clusters of a failed extend
 u2) out nplainm; git checkout -q .; s sent-all.diff zhl-1.diff rp2-1.diff; out nsrpm;;	# the master, and all that is on the list with the fix for $Reparse
 pm) out nplainm;;	# the master as it is

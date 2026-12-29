@@ -5,7 +5,7 @@ import os, stat, struct, subprocess, sys, threading, time
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 import ads, k7
 from k7 import *
-DL = kname in ('ndlm', 'ndl2m')		# the kernels that make a link to a directory as a directory
+DL = kname in ('ndlm', 'ndl2m', 'nx22m')		# the kernels that make a link to a directory as a directory
 
 def rp(a):
 	"""The reparse data of an attribute, in words."""
@@ -103,6 +103,23 @@ def s_wlinks():
 
 NAT = ('C:/dir/f', 'C:data.txt', 'a:b', 'C:x', '/etc/hosts', 'dir/f', 'C:/', 'T:/dir', 'C:/x', 'c:/dir/f', 'C:\\dir\\f', 'dir', 'dir/', './dir', '../s/t1', '..', '.', 'dir/..', '/', '//srv/share/x', 'missing', 'missing/', 'a b', 'a\tb',
        '\u304b\u306a', '\U0001f600', 'x' * 100, 'x' * 255, 'd/' * 100 + 'e', '1:', ':', '::', 'C:', 'C:/dir/../dir/f', 'CC:/dir/f', '9:/dir/f', 'C:/dir/f:s', 'dir/f:s', 'C://dir//f', 'C:/DIR/F', 'Z:/dir/f', '-', 'C:/' + 'y' * 200)
+
+def s_wlinks2():
+	"""A link to a link to a directory, a link to a junction that Windows made, and a target like C:/dir: what ntfs3 stores, and what Windows makes of it."""
+	src = OUT + '/win-links.raw'
+	if not os.path.exists(src):
+		note('  no volume from Windows'); return
+	sh('cp --sparse=always %s %s' % (src, IMG)); mnt(); lin = M + '/lin'; os.makedirs(lin + '/sub'); put(lin + '/sub/inside', b'inside sub'); put(lin + '/data.txt', b'data.txt in lin')
+	os.rename(M + '/links/junc', lin + '/wjunc'); os.rename(M + '/links/dsym', lin + '/wdsym'); os.rename(M + '/links/fsym', lin + '/wfsym')
+	T = (('d1', 'sub'), ('d2', 'd1'), ('d3', 'd2'), ('dj', 'wjunc'), ('ds', 'wdsym'), ('f1', 'data.txt'), ('f2', 'f1'), ('fw', 'wfsym'), ('none', 'missing'), ('d1s', 'd1/'), ('thru', 'd1/inside'))
+	mk = {n: err(lambda: os.symlink(t, lin + '/' + n)) for n, t in T}; os.sync(); um(); b = rec_of([n for n, _ in T]); mnt(); dt = types(lin)
+	for n, t in T:
+		note('  %s -> %s: %s; %s' % (n, t, mk[n], b.get(n)))
+	for n in sorted(dt):
+		note('  %s: %s' % (n, look(lin + '/' + n, dt)[:300]))
+	um(); note('  ' + d.st()); dmesg(BADMSG, 8); sh('cp --sparse=always %s %s/back-dl2-%s.raw' % (IMG, OUT, kname))
+	fresh('64M'); mnt(); os.makedirs(M + '/C:/dir'); os.mkdir(M + '/x'); r = [err(lambda: os.symlink(t, M + '/' + n)) for n, t in (('lc', 'C:/dir'), ('lx', 'x'))]; os.sync(); um(); b = rec_of(['lc', 'lx'])
+	note('  with a directory C: that holds dir: ln -s C:/dir lc: %s; %s' % (r[0], b.get('lc'))); note('  ln -s x lx: %s; %s' % (r[1], b.get('lx'))); note('  ' + d.st()); dmesg(BADMSG, 4)
 
 def s_native():
 	"""Links with and without a drive, as they are stored and as they read back with native_symlink=raw and rel."""

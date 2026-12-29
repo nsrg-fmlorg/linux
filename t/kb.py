@@ -335,14 +335,19 @@ def s_roomw():
 	room('write', ''); room('write', 'delalloc')
 
 def s_ncrem():
-	"""nocase switched on by a remount: can a name be made next to the same name in the other case?"""
-	for first in ('', 'nocase'):
-		fresh('64M'); mnt(first); sh('mount -o remount,%s %s' % ('nocase' if not first else 'nocase', M)); opts = [l.split()[3] for l in open('/proc/mounts') if l.split()[1] == M][0]
-		s1 = err(lambda: os.stat(M + '/a') and None); r1 = err(lambda: os.close(os.open(M + '/A', os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)))
-		r2 = err(lambda: os.close(os.open(M + '/a', os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644))); r3 = err(lambda: os.mkdir(M + '/B')); s2 = err(lambda: os.stat(M + '/b') and None)
+	"""nocase switched on or off by a remount: can a name be made next to the same name in the other case, and is a name still found in the other case?"""
+	def opt():
+		return 'nocase' in [l.split()[3] for l in open('/proc/mounts') if l.split()[1] == M][0].split(',')
+	def mk(n):
+		return err(lambda: os.close(os.open(M + '/' + n, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o644)))
+	def st(n):
+		return err(lambda: os.stat(M + '/' + n) and None)
+	for first, then in (('', 'nocase'), ('nocase', 'nocase'), ('nocase', 'rw'), ('', 'rw')):
+		fresh('64M'); mnt(first); o0 = opt(); put(M + '/Old', b'old'); p0 = st('old'); sh('mount -o remount,%s %s' % (then, M)); o1 = opt()
+		s1 = st('a'); r1 = mk('A'); r2 = mk('a'); r3 = err(lambda: os.mkdir(M + '/B')); s2 = st('b'); p1 = st('old'); p2 = st('OLD')
 		names = sorted(n for n in os.listdir(M) if n[0] != '$' and n != 'System Volume Information'); u = tryum(); two = 'a' in names and 'A' in names
-		note('  %smounted with "%s", then remount,nocase (nocase in /proc/mounts: %s): stat a: %s; create A: %s; create a with O_EXCL: %s; mkdir B: %s; stat b: %s; names %s; umount %s; %s' % (
-			'BAD ' if two else '', first or 'no option', 'nocase' in opts.split(','), s1, r1, r2, r3, s2, names, u, d.st())); dmesg(BADMSG, 4)
+		note('  %smounted with "%s" (nocase in /proc/mounts: %s), stat old: %s; then remount,%s (nocase: %s): stat a: %s; create A: %s; create a with O_EXCL: %s; mkdir B: %s; stat b: %s; stat old: %s; stat OLD: %s; names %s; umount %s; %s' % (
+			'BAD ' if two and o1 else '', first or 'no option', o0, p0, then, o1, s1, r1, r2, r3, s2, p1, p2, names, u, d.st())); dmesg(BADMSG, 4)
 
 def s_lnk():
 	"""link() on a symlink to a directory and on one to a file."""
