@@ -16,6 +16,7 @@
 #include <linux/fsnotify.h>
 #include <linux/fsverity.h>
 #include <linux/mount.h>
+#include <linux/nfs4_acl.h>
 #include <linux/posix_acl.h>
 #include <linux/ratelimit.h>
 #include <linux/list_lru.h>
@@ -289,6 +290,9 @@ int inode_init_always_gfp(struct super_block *sb, struct inode *inode, gfp_t gfp
 #ifdef CONFIG_FS_POSIX_ACL
 	inode->i_acl = inode->i_default_acl = ACL_NOT_CACHED;
 #endif
+#ifdef CONFIG_FS_NFS4_ACL
+	RCU_INIT_POINTER(inode->i_nfs4_acl, NULL);
+#endif
 
 #ifdef CONFIG_FSNOTIFY
 	inode->i_fsnotify_mask = 0;
@@ -373,6 +377,7 @@ void __destroy_inode(struct inode *inode)
 	if (inode->i_default_acl && !is_uncached_acl(inode->i_default_acl))
 		posix_acl_release(inode->i_default_acl);
 #endif
+	nfs4_inode_acl_free(inode);
 	this_cpu_dec(nr_inodes);
 }
 EXPORT_SYMBOL(__destroy_inode);

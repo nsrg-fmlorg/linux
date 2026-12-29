@@ -770,6 +770,9 @@ struct inode {
 	struct posix_acl	*i_acl;
 	struct posix_acl	*i_default_acl;
 #endif
+#ifdef CONFIG_FS_NFS4_ACL
+	struct nfs4_inode_acl	__rcu *i_nfs4_acl;
+#endif
 	kuid_t			i_uid;
 	kgid_t			i_gid;
 
@@ -2160,6 +2163,11 @@ extern loff_t vfs_dedupe_file_range_one(struct file *src_file, loff_t src_pos,
 #define IS_POSIXACL(inode)	__IS_FLG(inode, SB_POSIXACL)
 #else
 #define IS_POSIXACL(inode)	0
+#endif
+#ifdef CONFIG_FS_NFS4_ACL
+#define IS_NFS4ACL(inode)	((inode)->i_sb->s_iflags & SB_I_NFS4ACL)
+#else
+#define IS_NFS4ACL(inode)	0
 #endif
 
 #define IS_DEADDIR(inode)	((inode)->i_flags & S_DEAD)

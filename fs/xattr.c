@@ -21,6 +21,7 @@
 #include <linux/fsnotify.h>
 #include <linux/audit.h>
 #include <linux/vmalloc.h>
+#include <linux/nfs4_acl.h>
 #include <linux/posix_acl_xattr.h>
 #include <linux/rhashtable.h>
 
@@ -1612,6 +1613,10 @@ ssize_t simple_xattr_list(struct inode *inode, struct list_head *xattrs,
 	int err = 0;
 
 	err = posix_acl_listxattr(inode, &buffer, &remaining_size);
+	if (err)
+		return err;
+
+	err = nfs4_acl_listxattr(inode, &buffer, &remaining_size);
 	if (err)
 		return err;
 

@@ -15,8 +15,15 @@
 #define XATTR_NAME_NFSV4_SACL "system.nfs4_sacl"
 
 struct dentry;
+struct iattr;
+struct inode;
 struct mnt_idmap;
+struct nfs4_inode_acl;
 struct super_block;
+struct xattr_handler;
+
+/* What the VFS takes.  The limited ACL can be three times as long. */
+#define NFS4_ACL_MAX_ACES 512
 
 enum nfs4_acl_whotype {
 	NFS4_ACL_WHO_NAMED = 0,
@@ -85,6 +92,25 @@ struct nfs4_acl *vfs_get_nfs4_acl(struct dentry *dentry,
 int vfs_set_nfs4_acl_locked(const struct mnt_idmap *idmap,
 			    struct dentry *dentry, enum nfs4_acl_type type,
 			    struct nfs4_acl *acl);
+
+/* For a filesystem that leaves its ACLs to the VFS, with SB_I_NFS4ACL. */
+struct nfs4_acl *nfs4_acl_inode_get(struct inode *inode);
+int nfs4_acl_inode_set(const struct mnt_idmap *idmap, struct inode *inode,
+		       const struct nfs4_acl *acl);
+struct nfs4_inode_acl *nfs4_acl_setattr_prepare(const struct mnt_idmap *idmap,
+						struct inode *inode,
+						const struct iattr *attr);
+void nfs4_acl_setattr_commit(struct inode *inode, struct nfs4_inode_acl *ia);
+void nfs4_acl_setattr_abort(struct nfs4_inode_acl *ia);
+int nfs4_acl_create(struct inode *dir, struct inode *inode);
+extern const struct xattr_handler nfs4_acl_xattr_handler;
+
+/* For the VFS */
+int nfs4_acl_permission(const struct mnt_idmap *idmap, struct inode *inode,
+			int mask);
+void nfs4_inode_acl_free(struct inode *inode);
+int nfs4_acl_listxattr(struct inode *inode, char **buffer,
+		       ssize_t *remaining_size);
 #else
 static inline bool sb_has_nfs4_acl(const struct super_block *sb,
 				   enum nfs4_acl_type type)
@@ -109,6 +135,43 @@ static inline int vfs_set_nfs4_acl_locked(const struct mnt_idmap *idmap,
 					  struct nfs4_acl *acl)
 {
 	return -EOPNOTSUPP;
+}
+
+static inline struct nfs4_inode_acl *
+nfs4_acl_setattr_prepare(const struct mnt_idmap *idmap, struct inode *inode,
+			 const struct iattr *attr)
+{
+	return NULL;
+}
+
+static inline void nfs4_acl_setattr_commit(struct inode *inode,
+					   struct nfs4_inode_acl *ia)
+{
+}
+
+static inline void nfs4_acl_setattr_abort(struct nfs4_inode_acl *ia)
+{
+}
+
+static inline int nfs4_acl_create(struct inode *dir, struct inode *inode)
+{
+	return 0;
+}
+
+static inline int nfs4_acl_permission(const struct mnt_idmap *idmap,
+				      struct inode *inode, int mask)
+{
+	return -EAGAIN;
+}
+
+static inline void nfs4_inode_acl_free(struct inode *inode)
+{
+}
+
+static inline int nfs4_acl_listxattr(struct inode *inode, char **buffer,
+				     ssize_t *remaining_size)
+{
+	return 0;
 }
 #endif
 

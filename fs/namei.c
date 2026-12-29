@@ -35,6 +35,7 @@
 #include <linux/fcntl.h>
 #include <linux/device_cgroup.h>
 #include <linux/fs_struct.h>
+#include <linux/nfs4_acl.h>
 #include <linux/posix_acl.h>
 #include <linux/hash.h>
 #include <linux/bitops.h>
@@ -403,7 +404,7 @@ static int check_acl(const struct mnt_idmap *idmap,
 /*
  * Very quick optimistic "we know we have no ACL's" check.
  *
- * Note that this is purely for ACL_TYPE_ACCESS, and purely
+ * Note that this is purely for ACL_TYPE_ACCESS and NFSv4 ACLs, and purely
  * for the "we have cached that there are no ACLs" case.
  *
  * If this returns true, we know there are no ACLs. But if
@@ -412,6 +413,10 @@ static int check_acl(const struct mnt_idmap *idmap,
  */
 static inline bool no_acl_inode(struct inode *inode)
 {
+#ifdef CONFIG_FS_NFS4_ACL
+	if (unlikely(rcu_access_pointer(inode->i_nfs4_acl)))
+		return false;
+#endif
 #ifdef CONFIG_FS_POSIX_ACL
 	return likely(!READ_ONCE(inode->i_acl));
 #else
@@ -459,8 +464,16 @@ static int acl_permission_check(const struct mnt_idmap *idmap,
 	if (!((mask & 7) * 0111 & ~mode)) {
 		if (no_acl_inode(inode))
 			return 0;
-		if (!IS_POSIXACL(inode))
+		if (!IS_POSIXACL(inode) && !IS_NFS4ACL(inode))
 			return 0;
+	}
+
+	/* An NFSv4 ACL has the last word on everybody, the owner included. */
+	if (unlikely(IS_NFS4ACL(inode))) {
+		int error = nfs4_acl_permission(idmap, inode, mask);
+
+		if (error != -EAGAIN)
+			return error;
 	}
 
 	/* Are we the owner? If so, ACL's don't matter */
