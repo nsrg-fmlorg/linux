@@ -163,7 +163,7 @@ jobs:
           (cd $W/cpio && find . | cpio -o -H newc --quiet) > $W/uinit.cpio
           cp ${{ runner.temp }}/um/linux $W/uml
           cd $W && sudo timeout 120 ./uhost | tee out.txt
-          d=$(awk '/rx_dropped:/{print $NF}' out.txt)
+          d=$(awk '/rx_dropped:/{print $NF}' out.txt | tr -d '\r')
           echo "# um: rx_dropped $d (expect 5)"
           test "$d" = 5
 
