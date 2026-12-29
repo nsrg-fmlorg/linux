@@ -71,6 +71,7 @@ i) s sent-all.diff zhl-1.diff; git add fs/ntfs3 Documentation/filesystems; git -
    s $(all y) hk-new.diff; out nhfixm;;	# the frame with the two fixes of others that a write into a hole needs; all sets as reviewed and as they are now
 lv) s lin-1.diff; w m1-1.diff; out n011lm; w m1-2.diff m1-3.diff; out n01lm;;	# junctions and drives after the diff for colons from the list
 un) out nplainm; w undo-1.diff; out nundom;;	# the clusters of a failed extend
+u2) out nplainm; git checkout -q .; s sent-all.diff zhl-1.diff rp2-1.diff; out nsrpm;;	# the master, and all that is on the list with the fix for $Reparse
 pm) out nplainm;;	# the master as it is
 o) w m5-1.diff; out nm1m; w m5-2.diff; out nm2m;;	# the first of the five, then the first two
 j) w m5-1.diff m5-2.diff m5-3.diff; out nm3m; w m5-4.diff; out nm4m; w m5-5.diff; out nn5m;;	# names in the other case, five on the master

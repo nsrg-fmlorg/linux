@@ -18,6 +18,11 @@ foreach ($v in Get-ChildItem $In -Filter back-*.vhd) {
 				$q = cmd /c "dir /a ""$($l.FullName)"" 2>&1" | Select-String 'inside|File Not Found|denied|cannot|small|hosts|data' | Select-Object -First 2; "  cmd dir: $($q -join ' | ')"
 			}
 		}
+		if (Test-Path 'T:\d\f') {
+			$f = Get-Item 'T:\d\f'; "T:\d\f: $($f.Attributes), $($f.Length) bytes"
+			try { "  sha256 " + (Get-FileHash -Algorithm SHA256 $f.FullName -ErrorAction Stop).Hash } catch { "  error: $($_.Exception.Message)" }
+			"  compact: " + ((compact /q $f.FullName | Where-Object { $_ -match '\S' } | Select-Object -Last 3) -join ' | ')
+		}
 		"## chkdsk"; chkdsk T: | Where-Object { $_ -match '\S' } | Select-Object -Last 25; "chkdsk exit $LASTEXITCODE"
 	} *>&1 | Tee-Object "$Out\windows-$($v.BaseName).txt"
 	"select vdisk file=""$($v.FullName)""`ndetach vdisk" | Set-Content dp.txt

@@ -223,6 +223,19 @@ def s_seghdr():
 	for n in sorted(glob.glob(OUT + '/win-*.raw')):
 		sh('cp --sparse=always %s %s; truncate -s +4096 %s' % (n, IMG, IMG)); seg_dump('Windows, ' + os.path.basename(n)[4:-4])
 
+def s_wlinksg3():
+	"""A compressed file of several segments that ntfs-3g wrote on a volume of Windows, kept as ntfs-3g left it for Windows to read and check."""
+	import hashlib
+	src = OUT + '/win-links.raw'
+	if not os.path.exists(src):
+		note('  no volume from Windows'); return
+	fr = 16 * C; sh('cp --sparse=always %s %s' % (src, IMG)); g_opt('compression'); os.mkdir(M + '/d'); sh('setfattr -h -v 0x00080000 -n system.ntfs_attrib %s/d' % M); h = hashlib.sha256(); n = 0
+	with open(M + '/d/f', 'wb', 0) as f:
+		for i in range(300):
+			b = b''.join(b'%06d text %d ' % (i, k // 40) for k in range(6000))[:fr - 5000] + A[i * 5000 % (1 << 20):][:5000]; f.write(b); h.update(b); n += len(b)
+	g3um(); sh('cp --sparse=always %s %s/back-g3c-%s.raw' % (IMG, OUT, kname))
+	note('  d/f: %d bytes, sha256 %s' % (n, h.hexdigest().upper())); seg_dump('ntfs-3g on the volume of Windows, compressed, 300 frames')
+
 def s_junrm():
 	"""rmdir() and unlink() of a link to a directory that someone else made: junctions and directory symlinks of Windows, and a junction set through ntfs-3g."""
 	import stat

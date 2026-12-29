@@ -118,7 +118,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { pattern: 'out-*-k9-wlinks*', path: back, merge-multiple: true }
+        with: { pattern: 'out-*-wlinks*', path: back, merge-multiple: true }
       - shell: pwsh
         run: ./t/rd.ps1 back win
       - uses: actions/upload-artifact@v4
