@@ -24,6 +24,7 @@ concurrency:
 
 jobs:
   build:
+    if: inputs.stages != '["um"]'
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     steps:
@@ -132,3 +133,38 @@ jobs:
           name: vcsum-${{ inputs.kcsan && 'kcsan' || inputs.debug && 'debug' || 'plain' }}-${{ strategy.job-index }}
           path: ${{ runner.temp }}/vcsum
           retention-days: 30
+
+  # stages '["um"]': UML's vector driver in legacy receive mode, run on
+  # the runner itself.  One GRE frame that fails the header check and
+  # four good ones, sent in one burst.
+  um:
+    if: inputs.stages == '["um"]'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 1
+      - name: Build UML
+        run: |
+          O=${{ runner.temp }}/um
+          make -s O=$O ARCH=um defconfig > /dev/null
+          scripts/config --file $O/.config -e UML_NET_VECTOR -e STATIC_LINK \
+            -e BLK_DEV_INITRD -e DEVTMPFS -d DEBUG_INFO -d MODULES \
+            -e PRINTK_TIME -d IPV6 -d UML_NET_VDE -d UML_NET_PCAP -d SOUND
+          make -s O=$O ARCH=um olddefconfig > /dev/null
+          make -s O=$O ARCH=um -j"$(nproc)" linux
+          grep -E '^CONFIG_(UML_NET_VECTOR|STATIC_LINK)=' $O/.config
+      - name: Run
+        run: |
+          W=${{ runner.temp }}/umrun; mkdir -p $W/cpio
+          cc -O2 -static -o $W/cpio/init .github/vcsum/um/uinit.c
+          cc -O2 -o $W/uhost .github/vcsum/um/uhost.c
+          (cd $W/cpio && find . | cpio -o -H newc --quiet) > $W/uinit.cpio
+          cp ${{ runner.temp }}/um/linux $W/uml
+          cd $W && sudo timeout 120 ./uhost | tee out.txt
+          d=$(awk '/rx_dropped:/{print $NF}' out.txt)
+          p=$(awk '/rx_packets:/{print $NF}' out.txt)
+          echo "# um: rx_dropped $d rx_packets $p (expect 1 and 4)"
+          test "$d" = 1 && test "$p" = 4
+
