@@ -6,6 +6,22 @@
 from t_rest import *
 
 MCAST = b"\x01\x00\x5e\x00\x00\x01"
+BCAST = b"\xff" * 6
+
+
+def partial_for(fd, tag, wait):
+    """partial_on() that ends at its time.  With senders that do not stop,
+    the tun stays readable, and on a slow kernel partial_on() never
+    returned."""
+    got = []
+    end = time.time() + wait
+    while True:
+        left = end - time.time()
+        if left <= 0 or not select.select([fd], [], [], left)[0]:
+            return got
+        b = os.read(fd, 70000)
+        if tag in b:
+            got.append("PARTIAL" if b[0] & F_NEEDS_CSUM else "complete")
 
 
 def ipvlan_stacked(res):
@@ -34,17 +50,23 @@ def ipvlan_stacked(res):
         os.close(fd)
 
 
-def ipvlan_window(res, cid, mcast, secs=10):
+def ipvlan_window(res, cid, mcast, secs=10, more=0):
     """Senders on an ipvlan over a team; an L3 tun joins the team, is made
-    its active port and leaves, again and again."""
+    its active port and leaves, again and again.  With more, that many
+    further ipvlans share the port and the frames are broadcast: the work
+    copies each frame to every one of them before it sends it on, so the
+    frames wait in it for long."""
     sh("ip link add e0 type veth peer name e1; ip link set e1 up")
     team("t0")
     port("t0", "e0")
     sh("ip link set t0 up", check=True)
     sh("ip link add link t0 name iv0 type ipvlan mode l2; ip link set iv0 up",
        check=True)
+    for i in range(more):
+        sh("ip link add link t0 name ivm%d type ipvlan mode l2; "
+           "ip link set ivm%d up" % (i, i), check=True)
     fd = l3tun("tunT")
-    tag = b"IVWIN%03d" % (1 if mcast else 0)
+    tag = b"IVWIN%03d" % (more + (1 if mcast else 0))
     stop = threading.Event()
     sent = [0]
 
@@ -52,7 +74,7 @@ def ipvlan_window(res, cid, mcast, secs=10):
         s = psock("iv0")
         p, d = frame(tag)
         if mcast:
-            d = d[:10] + MCAST + d[16:]
+            d = d[:10] + (BCAST if more else MCAST) + d[16:]
         while not stop.is_set():
             if ssend(s, d) is None:
                 sent[0] += 1
@@ -66,21 +88,22 @@ def ipvlan_window(res, cid, mcast, secs=10):
     while time.time() - t0 < secs:
         port("t0", "tunT")
         active("t0", "tunT")
-        bad += partial_on(fd, tag, 0.01).count("PARTIAL")
+        bad += partial_for(fd, tag, 0.01).count("PARTIAL")
         active("t0", "e0")
         sh("ip link set tunT nomaster")
         rounds += 1
-        bad += partial_on(fd, tag, 0.01).count("PARTIAL")
+        bad += partial_for(fd, tag, 0.01).count("PARTIAL")
     stop.set()
     for t in th:
         t.join()
-    bad += partial_on(fd, tag, 0.3).count("PARTIAL")
+    bad += partial_for(fd, tag, 0.3).count("PARTIAL")
     os.close(fd)
     sh("ip link del iv0; ip link del t0; ip link del e0")
     res.line(bad == 0, "flush2/ipvlan/" + cid,
              "an L3 tun made the active port of a team below an ipvlan and "
              "released, %d times in %d s, two senders of %s frames on the "
-             "ipvlan" % (rounds, secs, "multicast" if mcast else "unicast"),
+             "ipvlan" % (rounds, secs, "broadcast (%d more ipvlans)" % more
+                         if more else "multicast" if mcast else "unicast"),
              "nothing PARTIAL on the tun",
              "%d PARTIAL, %d sent" % (bad, sent[0]))
 
@@ -146,6 +169,8 @@ def main():
     for f in (ipvlan_stacked,
               lambda r: ipvlan_window(r, "window-unicast", False),
               lambda r: ipvlan_window(r, "window-multicast", True),
+              lambda r: ipvlan_window(r, "window-broadcast-many", True,
+                                      more=64),
               nfqueue):
         try:
             f(res)
