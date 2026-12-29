@@ -131,6 +131,9 @@ TEST(correct_lsm_list_modules)
 		case LSM_ID_IPE:
 			name = "ipe";
 			break;
+		case LSM_ID_NFS4DENY:
+			name = "nfs4deny";
+			break;
 		default:
 			name = "INVALID";
 			break;

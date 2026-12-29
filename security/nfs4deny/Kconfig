@@ -1,0 +1,16 @@
+# SPDX-License-Identifier: GPL-2.0-only
+config SECURITY_NFS4DENY
+	bool "Denials of NFSv4 ACLs"
+	depends on SECURITY
+	help
+	  A POSIX ACL can only allow.  Someone in a group that is to be kept
+	  out still gets in when another of their groups is allowed.
+
+	  This keeps the denials of an NFSv4 ACL in an extended attribute,
+	  security.nfs4deny, and enforces them after the mode and the POSIX
+	  ACL allowed an access.  It works on any filesystem that stores
+	  extended attributes in the security namespace.
+
+	  A kernel without this does not enforce the denials.
+
+	  If you are unsure how to answer this question, answer N.
