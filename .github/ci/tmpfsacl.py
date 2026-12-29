@@ -52,7 +52,8 @@ E13 = errno.EACCES
 if len(sys.argv) > 2:
     N = sys.argv[2]
     p = new('over'); q = N + '/over'
-    v = acl(ace(1, 0, W, str(D)), ace(0, 0, R | W, str(A)), ace(0, GRP, R, str(S)), *BASE)
+    # nfsd takes the group flag off GROUP@.
+    v = acl(ace(1, 0, W, str(D)), ace(0, 0, R | W, str(A)), ace(0, GRP, R, str(S)), BASE[0], ace(0, 0, 0x120081, 'GROUP@'), BASE[2])
     os.setxattr(q, X, v)
     ok('set over NFS, shown locally', os.getxattr(p, X) == v, parse(os.getxattr(p, X)))
     ok('shown over NFS', os.getxattr(q, X) == v, parse(os.getxattr(q, X)))

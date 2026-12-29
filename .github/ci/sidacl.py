@@ -35,6 +35,10 @@ def parse(b):
     return r
 BASE = [ace(0, 0, 0x16019f, 'OWNER@'), ace(0, GRP, 0x120081, 'GROUP@'),
         ace(0, 0, 0x120081, 'EVERYONE@')]
+def same(a, b):
+    # nfsd takes the group flag off GROUP@, which RFC 8881 6.2.1.5 has it ignore.
+    f = lambda v: [(t, fl & ~GRP if w[-1] == '@' else fl, m, w) for t, fl, m, w in parse(v)]
+    return f(a) == f(b)
 def ok(d, v, more=''):
     print('PASS:' if v else 'FAIL:', d, '' if v else more, flush=True)
 def err(fn, *a):
@@ -80,8 +84,8 @@ if len(sys.argv) > 2:
     v = acl(ace(1, 0, R, SATO), ace(0, GRP, R | W, SALES), *BASE)
     r = err(os.setxattr, q, X, v)
     ok('NFS: SID set', r == 0, r)
-    ok('NFS: SID stored', os.getxattr(p, X) == v, parse(os.getxattr(p, X)))
-    ok('NFS: SID shown', os.getxattr(q, X) == v, parse(os.getxattr(q, X)))
+    ok('NFS: SID stored', same(os.getxattr(p, X), v), parse(os.getxattr(p, X)))
+    ok('NFS: SID shown', same(os.getxattr(q, X), v), parse(os.getxattr(q, X)))
     ok('NFS: a local caller is refused by it', can(p, A, [OTHER], [SATO]) == E13)
     ok('NFS: unknown over NFS, so refused', can(q, B, [OTHER]) == E13)
     os.setxattr(p, X, acl(ace(1, 0, R, '%d+%s' % (A, SATO)), *BASE))
@@ -180,6 +184,7 @@ def unpriv():
 ok('not for everybody', child(unpriv) == errno.EPERM)
 def userns():
     ids(A, [OTHER])
+    libc.prctl(4, 1, 0, 0, 0)  # dumpable, or uid_map is root's
     if libc.unshare(0x10000000):
         raise OSError(97, '')
     open('/proc/self/uid_map', 'w').write('0 %d 1' % A)

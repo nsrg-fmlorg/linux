@@ -91,6 +91,9 @@ jobs:
   configs:
     runs-on: ubuntu-24.04
     timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix: { part: ['0010', '0011', tmpfs, final] }
     steps:
       - uses: actions/checkout@v4
       - name: Fetch the base
@@ -101,8 +104,8 @@ jobs:
       - uses: actions/cache@v4
         with:
           path: /home/runner/.cache/ccache
-          key: ccache-configs-${{ github.run_id }}
-          restore-keys: ccache-configs-
+          key: ccache-configs-${{ matrix.part }}-${{ github.run_id }}
+          restore-keys: ccache-configs-${{ matrix.part }}-
       - run: |
           sudo apt-get update -q
           sudo apt-get install -qy --no-install-recommends build-essential ccache bc bison flex libelf-dev libssl-dev
@@ -112,8 +115,9 @@ jobs:
           run() { bash "$RUNNER_TEMP/gh/ci/configs.sh" "$@" || rc=1; }
           for p in "$RUNNER_TEMP"/gh/ci/series/*.patch; do
             git -c user.name=ci -c user.email=ci@invalid am -q "$p"
-            run "$(basename $p | cut -c1-4)" y/y m/m y/m m/y y/n n/y y/y/CONFIG_NFSD_V4=n
+            n=$(basename $p | cut -c1-4)
+            [ $n != ${{ matrix.part }} ] || run $n y/y m/m y/m m/y y/n n/y y/y/CONFIG_NFSD_V4=n
           done
-          run tmpfs n/n/CONFIG_TMPFS_XATTR=y/CONFIG_TMPFS_NFS4_ACL=y m/m/CONFIG_TMPFS_XATTR=y/CONFIG_TMPFS_NFS4_ACL=y y/y/CONFIG_TMPFS_XATTR=y/CONFIG_TMPFS_NFS4_ACL=y/CONFIG_FS_NFS4_SID=y
-          run final m/n n/m y/y/CONFIG_NFSD_V4_POSIX_ACLS=y m/m/CONFIG_NFSD_V4_POSIX_ACLS=y
+          [ ${{ matrix.part }} != tmpfs ] || run tmpfs n/n/CONFIG_TMPFS_XATTR=y/CONFIG_TMPFS_NFS4_ACL=y m/m/CONFIG_TMPFS_XATTR=y/CONFIG_TMPFS_NFS4_ACL=y y/y/CONFIG_TMPFS_XATTR=y/CONFIG_TMPFS_NFS4_ACL=y/CONFIG_FS_NFS4_SID=y
+          [ ${{ matrix.part }} != final ] || run final m/n n/m y/y/CONFIG_NFSD_V4_POSIX_ACLS=y m/m/CONFIG_NFSD_V4_POSIX_ACLS=y
           exit $rc
