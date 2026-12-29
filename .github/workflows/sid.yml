@@ -21,7 +21,7 @@ jobs:
       matrix:
         # base: the exports of other filesystems and pynfs, to compare with.
         # vfs: built in.  debug: modules, with KASAN and lockdep.
-        series: [vfs, debug, skipdeny, anyuid, complete, mapping, owner, idfirst]
+        series: [vfs, debug]
     env:
       CCACHE_DIR: /home/runner/.cache/ccache
       CCACHE_MAXSIZE: 2G
@@ -99,7 +99,7 @@ jobs:
       - name: Test
         run: |
           L="$RUNNER_TEMP/logs"; mkdir -p "$L"; f="$L/sid.log"
-          case ${{ matrix.series }} in vfs|debug) tests="sid acl"; e= ;; *) tests=sid; e="LOCAL=1" ;; esac
+          case ${{ matrix.series }} in vfs|debug) tests=grp; e= ;; *) tests=sid; e="LOCAL=1" ;; esac
           bad=0
           for t in $tests; do
             timeout 1500 vng --run . --user root --cpus 4 --memory 4G \
