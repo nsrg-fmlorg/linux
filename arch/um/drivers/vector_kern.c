@@ -881,7 +881,10 @@ static int vector_legacy_rx(struct vector_private *vp)
 				if (header_check < 0) {
 					vp->dev->stats.rx_dropped++;
 					dev_kfree_skb_irq(skb);
-					return 0;
+					/* A frame was read: 0 would tell
+					 * vector_poll() that none is left.
+					 */
+					return pkt_len;
 				}
 				if (header_check > 0) {
 					skb->ip_summed = CHECKSUM_UNNECESSARY;
