@@ -1510,6 +1510,10 @@ static int erspan_changelink(struct net_device *dev, struct nlattr *tb[],
 	struct ip_tunnel *t = netdev_priv(dev);
 	struct ip_tunnel_parm_kern p;
 	__u32 fwmark = t->fwmark;
+	u8 ver = t->erspan_ver;
+	u32 index = t->index;
+	u16 hwid = t->hwid;
+	u8 dir = t->dir;
 	int err;
 
 	if (!rtnl_dev_link_net_capable(dev, t->net))
@@ -1526,12 +1530,19 @@ static int erspan_changelink(struct net_device *dev, struct nlattr *tb[],
 		return err;
 
 	err = erspan_netlink_parms(dev, data, tb, &p, &fwmark);
-	if (err < 0)
+	if (!err)
+		err = ip_tunnel_changelink(dev, tb, &p, fwmark);
+	if (err < 0) {
+		/* erspan_netlink_parms() stores what it reads before it has
+		 * checked all of it, and the flags that go with a version
+		 * are only taken below.
+		 */
+		t->erspan_ver = ver;
+		t->index = index;
+		t->hwid = hwid;
+		t->dir = dir;
 		return err;
-
-	err = ip_tunnel_changelink(dev, tb, &p, fwmark);
-	if (err < 0)
-		return err;
+	}
 
 	ip_tunnel_flags_copy(t->parms.i_flags, p.i_flags);
 	ip_tunnel_flags_copy(t->parms.o_flags, p.o_flags);
