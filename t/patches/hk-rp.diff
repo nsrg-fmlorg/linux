@@ -1,0 +1,31 @@
+diff --git a/fs/ntfs3/frecord.c b/fs/ntfs3/frecord.c
+index 652b32d05..de1c9a376 100644
+--- a/fs/ntfs3/frecord.c
++++ b/fs/ntfs3/frecord.c
+@@ -1573,17 +1573,24 @@ static __le32 ni_reparse_tag(struct ntfs_inode *ni, const struct ATTRIB *attr)
+ 
+ 	if (!attr->non_res) {
+ 		res = resident_data_ex(attr, sizeof(tag));
++		if (ntfs3_hook(2))
++			res = NULL;
++		ntfs3_seen(res ? 1 : 2);
+ 		return res ? *res : 0;
+ 	}
+ 
+ 	if (attr->nres.svcn ||
+-	    le64_to_cpu(attr->nres.valid_size) < sizeof(tag))
++	    le64_to_cpu(attr->nres.valid_size) < sizeof(tag) || ntfs3_hook(3)) {
++		ntfs3_seen(3);
+ 		return 0;
++	}
+ 
+ 	run_init(&run);
+-	if (attr_load_runs_vcn(ni, ATTR_REPARSE, NULL, 0, &run, 0) ||
++	if (ntfs3_hook(4) ||
++	    attr_load_runs_vcn(ni, ATTR_REPARSE, NULL, 0, &run, 0) ||
+ 	    ntfs_read_run_nb(ni->mi.sbi, &run, 0, &tag, sizeof(tag), NULL))
+ 		tag = 0;
++	ntfs3_seen(tag ? 4 : 5);
+ 	run_close(&run);
+ 	return tag;
+ }

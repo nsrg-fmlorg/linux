@@ -3,12 +3,32 @@
 param([string]$Out, [string[]]$Which = @('compressed', 'sparse', 'spread-compressed', 'files', 'segments', 'links'))
 $ErrorActionPreference = 'Stop'
 Add-Type -TypeDefinition @'
-using System; using System.IO; using System.ComponentModel; using System.Runtime.InteropServices; using Microsoft.Win32.SafeHandles;
+using System; using System.IO; using System.Text; using System.ComponentModel; using System.Runtime.InteropServices; using Microsoft.Win32.SafeHandles;
 public static class St {
 	[DllImport("kernel32.dll", SetLastError = true)]
 	static extern bool DeviceIoControl(SafeFileHandle h, uint c, byte[] i, int il, byte[] o, int ol, out int r, IntPtr v);
 	public static void Ctl(FileStream f, uint c, byte[] i) {
 		int r; if (!DeviceIoControl(f.SafeFileHandle, c, i, i.Length, null, 0, out r, IntPtr.Zero)) throw new Win32Exception();
+	}
+	[DllImport("kernel32.dll", SetLastError = true, CharSet = CharSet.Unicode)]
+	static extern SafeFileHandle CreateFile(string n, uint a, uint s, IntPtr sa, uint d, uint f, IntPtr t);
+	[DllImport("ntdll.dll")]
+	static extern int RtlAdjustPrivilege(int p, bool on, bool thread, out bool was);
+	// A reparse point with the two names as given (MS-FSCC 2.1.2.4 symbolic link, 2.1.2.5 mount point).
+	public static void Rp(string path, bool dir, uint tag, string sub, string print, uint flags) {
+		bool was; RtlAdjustPrivilege(35, true, false, out was);	// SeCreateSymbolicLinkPrivilege
+		if (dir) Directory.CreateDirectory(path); else File.WriteAllBytes(path, new byte[0]);
+		byte[] s = Encoding.Unicode.GetBytes(sub), p = Encoding.Unicode.GetBytes(print);
+		bool sym = tag == 0xA000000C; int h = sym ? 12 : 8, z = sym ? 0 : 2;
+		var b = new byte[8 + h + s.Length + z + p.Length + z];
+		BitConverter.GetBytes(tag).CopyTo(b, 0); BitConverter.GetBytes((ushort)(b.Length - 8)).CopyTo(b, 4);
+		BitConverter.GetBytes((ushort)s.Length).CopyTo(b, 10); BitConverter.GetBytes((ushort)(s.Length + z)).CopyTo(b, 12); BitConverter.GetBytes((ushort)p.Length).CopyTo(b, 14);
+		if (sym) BitConverter.GetBytes(flags).CopyTo(b, 16);
+		s.CopyTo(b, 8 + h); p.CopyTo(b, 8 + h + s.Length + z);
+		using (var f = CreateFile(path, 0x40000000, 7, IntPtr.Zero, 3, 0x02200000, IntPtr.Zero)) {
+			if (f.IsInvalid) throw new Win32Exception();
+			int r; if (!DeviceIoControl(f, 0x900A4, b, b.Length, null, 0, out r, IntPtr.Zero)) throw new Win32Exception();	// FSCTL_SET_REPARSE_POINT
+		}
 	}
 	public static FileStream Open(string p) { return new FileStream(p, FileMode.OpenOrCreate, FileAccess.ReadWrite, FileShare.ReadWrite, 1); }
 	public static byte[] Data(int seed, int n) {	// 48 KiB of every 64 are text, the rest random
@@ -36,6 +56,27 @@ foreach ($n in $Which) {
 		}
 		New-Item -ItemType SymbolicLink -Path T:\links\psym -Target T:\src\target_dir | Out-Null
 		foreach ($l in Get-ChildItem -Force T:\links) { "$($l.Name): $($l.Attributes), $($l.LinkType) -> $($l.Target)"; fsutil reparsepoint query $l.FullName | Select-Object -First 14 }
+		chkdsk T: | Select-String 'no problems|error|corrupt'
+		"select vdisk file=""$v""`ndetach vdisk" | Set-Content dp.txt
+		diskpart /s dp.txt | Select-Object -Last 2
+		continue
+	}
+	if ($n -eq 'nt') {	# links whose print name is empty or has a prefix: Windows itself writes the first kind for a volume mount point
+		New-Item -ItemType Directory T:\src\target_dir, T:\nt | Out-Null
+		[IO.File]::WriteAllText('T:\src\small', 'small file'); [IO.File]::WriteAllText('T:\src\target_dir\inside', 'inside target_dir')
+		$SYM = [uint32]2684354572; $MP = [uint32]2684354563	# IO_REPARSE_TAG_SYMLINK 0xA000000C, IO_REPARSE_TAG_MOUNT_POINT 0xA0000003 (MS-FSCC 2.1.2.1)
+		$g = ((mountvol C:\ /L) | Where-Object { $_ -match 'Volume' } | Select-Object -First 1).Trim()
+		New-Item -ItemType Directory T:\nt\vmp | Out-Null; mountvol T:\nt\vmp $g; "mountvol to ${g}: $LASTEXITCODE"
+		$made = @(
+			@('sym-abs-noprint', $true, $SYM, '\??\T:\src\target_dir', '', 0),
+			@('sym-unc-noprint', $true, $SYM, '\??\UNC\server\share\dir', '', 0),
+			@('sym-rel-noprint', $false, $SYM, '..\src\small', '', 1),
+			@('junc-guid-noprint', $true, $MP, ('\??\' + $g.Substring(4)), '', 0),
+			@('junc-abs-noprint', $true, $MP, '\??\T:\src\target_dir', '', 0)
+		)
+		foreach ($m in $made) { try { [St]::Rp("T:\nt\$($m[0])", $m[1], $m[2], $m[3], $m[4], $m[5]) } catch { "Rp $($m[0]): $_" } }
+		cmd /c 'mklink /D T:\nt\sym-unc \\server\share\dir'; cmd /c 'mklink /D T:\nt\sym-long \\?\T:\src\target_dir'; cmd /c 'mklink /D T:\nt\sym-abs T:\src\target_dir'
+		foreach ($l in Get-ChildItem -Force T:\nt) { "$($l.Name): $($l.Attributes)"; fsutil reparsepoint query $l.FullName | Select-Object -First 14 }
 		chkdsk T: | Select-String 'no problems|error|corrupt'
 		"select vdisk file=""$v""`ndetach vdisk" | Set-Content dp.txt
 		diskpart /s dp.txt | Select-Object -Last 2

@@ -1,0 +1,129 @@
+From 182cd6b5ef3b73018770044028b55aecf1a3f7f6 Mon Sep 17 00:00:00 2001
+From: Showta Ishizaki <zakinko@snowrabbit.org>
+Date: Fri, 25 Dec 2026 18:00:00 +0900
+Subject: [PATCH 17/25] fs/ntfs3: use the attribute list of the base inode for
+ streams
+
+The attribute list belongs to the base inode.  The functions in attrib.c
+which move the borders of the segments mark ni->attr_list dirty, but for an
+alternative data stream ni is the inode of the stream, and its list is
+always empty.  The changed list is then not written to the disk.
+
+With a stream of 900 clusters in four segments, collapsing ten clusters
+around the border of the first two segments returned 0, and the stream
+could be read until the next mount.  After that, reading it returned EIO.
+In a sparse stream, punching out the first cluster of a segment and
+writing to it again fails with EINVAL sometimes, with the same result.
+
+The same functions look at ni->attr_list in four more places.  Two ask if
+there is a list before they add a segment, and for a stream call
+ni_create_attr_list() although the base inode has one.  Two check the size
+of a list entry against the start of the list before they step back, and
+for a stream that start is NULL, so the check never fails.
+
+Use the list of the base inode in all of them.  For the unnamed data
+stream, ni->base is ni itself.
+
+Fixes: be310476e886 ("fs/ntfs3: Add basic support for alternative data streams")
+Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
+---
+ fs/ntfs3/attrib.c | 20 ++++++++++----------
+ 1 file changed, 10 insertions(+), 10 deletions(-)
+
+diff --git a/fs/ntfs3/attrib.c b/fs/ntfs3/attrib.c
+index 594cb87d4..159481c7c 100644
+--- a/fs/ntfs3/attrib.c
++++ b/fs/ntfs3/attrib.c
+@@ -834,7 +834,7 @@ pack_runs:
+ 			 * the same size. Validate the on-disk size before using
+ 			 * it to step back.
+ 			 */
+-			if (le_sz > PtrOffset(ni->attr_list.le, le)) {
++			if (le_sz > PtrOffset(ni->base->attr_list.le, le)) {
+ 				err = -EINVAL;
+ 				goto bad_inode;
+ 			}
+@@ -1384,7 +1384,7 @@ repack:
+ 			goto ok;
+ 		}
+ 		/* Add new segment [next_svcn : evcn1 - next_svcn). */
+-		if (!ni->attr_list.size) {
++		if (!ni->base->attr_list.size) {
+ 			err = ni_create_attr_list(ni);
+ 			if (err)
+ 				goto undo1;
+@@ -1483,7 +1483,7 @@ repack:
+ 		goto out;
+ 
+ 	le->vcn = cpu_to_le64(next_svcn);
+-	ni->attr_list.dirty = true;
++	ni->base->attr_list.dirty = true;
+ 	mi->dirty = true;
+ 	next_svcn = le64_to_cpu(attr->nres.evcn) + 1;
+ 
+@@ -2019,7 +2019,7 @@ repack:
+ 			goto ok;
+ 		}
+ 		/* Add new segment [next_svcn : evcn1 - next_svcn). */
+-		if (!ni->attr_list.size) {
++		if (!ni->base->attr_list.size) {
+ 			err = ni_create_attr_list(ni);
+ 			if (err)
+ 				goto out;
+@@ -2101,7 +2101,7 @@ repack:
+ 		goto out;
+ 
+ 	le->vcn = cpu_to_le64(next_svcn);
+-	ni->attr_list.dirty = true;
++	ni->base->attr_list.dirty = true;
+ 	mi->dirty = true;
+ 
+ 	next_svcn = le64_to_cpu(attr->nres.evcn) + 1;
+@@ -2489,7 +2489,7 @@ int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
+ 			attr->nres.evcn = cpu_to_le64(evcn1 - 1 - len);
+ 			if (le) {
+ 				le->vcn = attr->nres.svcn;
+-				ni->attr_list.dirty = true;
++				ni->base->attr_list.dirty = true;
+ 			}
+ 			mi->dirty = true;
+ 			goto next_attr;
+@@ -2533,7 +2533,7 @@ int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
+ 				attr->nres.svcn = cpu_to_le64(vcn);
+ 				if (le && attr->nres.svcn != le->vcn) {
+ 					le->vcn = attr->nres.svcn;
+-					ni->attr_list.dirty = true;
++					ni->base->attr_list.dirty = true;
+ 				}
+ 			}
+ 
+@@ -2603,7 +2603,7 @@ packed:
+ 			if (evcn1 >= alen)
+ 				break;
+ 
+-			if (le_sz > PtrOffset(ni->attr_list.le, le)) {
++			if (le_sz > PtrOffset(ni->base->attr_list.le, le)) {
+ 				err = -EINVAL;
+ 				goto out;
+ 			}
+@@ -3057,7 +3057,7 @@ int attr_insert_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
+ 		le64_add_cpu(&attr->nres.evcn, len);
+ 		if (le) {
+ 			le->vcn = attr->nres.svcn;
+-			ni->attr_list.dirty = true;
++			ni->base->attr_list.dirty = true;
+ 		}
+ 		mi->dirty = true;
+ 	}
+@@ -3154,7 +3154,7 @@ undo_insert_range:
+ 		le64_sub_cpu(&attr->nres.evcn, len);
+ 		if (le) {
+ 			le->vcn = attr->nres.svcn;
+-			ni->attr_list.dirty = true;
++			ni->base->attr_list.dirty = true;
+ 		}
+ 		mi->dirty = true;
+ 	}
+-- 
+2.54.0 (Apple Git-157)
+

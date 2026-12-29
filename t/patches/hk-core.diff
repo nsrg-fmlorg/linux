@@ -1,0 +1,31 @@
+diff --git a/fs/ntfs3/ntfs_fs.h b/fs/ntfs3/ntfs_fs.h
+index 607ed0dbe..42d3b9a87 100644
+--- a/fs/ntfs3/ntfs_fs.h
++++ b/fs/ntfs3/ntfs_fs.h
+@@ -43,6 +43,11 @@ enum utf16_endian;
+ #define MINUS_ONE_T			((size_t)(-1))
+ /* Biggest MFT / smallest cluster */
+ #define MAXIMUM_BYTES_PER_MFT		4096
++
++/* Test only: make a check fail once, and tell that a branch was taken. */
++extern unsigned long ntfs3_test_hook, ntfs3_test_seen;
++#define ntfs3_hook(n) test_and_clear_bit(n, &ntfs3_test_hook)
++#define ntfs3_seen(n) set_bit(n, &ntfs3_test_seen)
+ #define MAXIMUM_SHIFT_BYTES_PER_MFT	12
+ #define NTFS_BLOCKS_PER_MFT_RECORD	(MAXIMUM_BYTES_PER_MFT / 512)
+ 
+diff --git a/fs/ntfs3/super.c b/fs/ntfs3/super.c
+index 2c809ff28..a1d3e31a7 100644
+--- a/fs/ntfs3/super.c
++++ b/fs/ntfs3/super.c
+@@ -76,6 +76,10 @@
+ #include "debug.h"
+ #include "ntfs.h"
+ #include "ntfs_fs.h"
++
++unsigned long ntfs3_test_hook, ntfs3_test_seen;
++module_param_named(test_hook, ntfs3_test_hook, ulong, 0644);
++module_param_named(test_seen, ntfs3_test_seen, ulong, 0644);
+ #ifdef CONFIG_NTFS3_LZX_XPRESS
+ #include "lib/lib.h"
+ #endif

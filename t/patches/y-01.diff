@@ -1,0 +1,148 @@
+From 0b8046ccd9f1ee6467aa53acfe4d3f3e87951a82 Mon Sep 17 00:00:00 2001
+From: Showta Ishizaki <zakinko@snowrabbit.org>
+Date: Tue, 29 Dec 2026 03:30:00 +0900
+Subject: [PATCH 01/25] fs/ntfs3: remove the $Reparse entry of a deleted file
+ by its tag
+
+The key of an entry in $Extend/$Reparse is the reparse tag followed by
+the file reference, and the index is ordered by the whole key.  When a
+file with a reparse point is deleted, ni_delete_all() calls
+ntfs_remove_reparse() with a tag of 0, which makes it look the entry up
+by the file reference alone.  That search goes through an index ordered
+by tag as if it were ordered by reference, so on a volume that holds more
+than one tag it can end at another entry.  ntfs_remove_reparse() then
+returns without an error, and the entry of the deleted file stays.
+
+On a volume from Windows Server 2025 with symbolic links and junctions,
+I removed one junction with ntfs3.  chkdsk then reported
+
+  An index entry from index $R of file 1A is incorrect.
+
+and the same after removing all the links, after renaming a file over
+one, and after removing the last of two hard links to one.  A volume on
+which ntfs3 made all the links has one tag only, and there the entry was
+found.
+
+Read the tag with ni_reparse_tag() and pass it, so that the entry is
+removed by its whole key.  If the tag cannot be read, keep the search by
+reference.  ni_decompress_file() removes a reparse point in the same way
+and gets the same change: chkdsk reported the same error after ntfs3
+opened a file for writing that Windows had compressed with
+"compact /exe".
+
+ni_reparse_tag() moves up to its new callers.  It asked for the 24 bytes
+of struct REPARSE_POINT in a resident attribute, which includes a GUID
+that reparse points of Microsoft do not have.  The tag is the first four
+bytes, so ask for those.  For ni_update_parent() this keeps the tag of a
+reparse point with less than 16 bytes of data in the parent, where it
+wrote 0 before.
+
+Fixes: 4342306f0f0d ("fs/ntfs3: Add file operations and implementation")
+Cc: <stable@vger.kernel.org> # after "fs/ntfs3: keep the reparse tag of a long symlink in the parent"
+Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
+---
+ fs/ntfs3/frecord.c | 67 ++++++++++++++++++++++++----------------------
+ 1 file changed, 35 insertions(+), 32 deletions(-)
+
+diff --git a/fs/ntfs3/frecord.c b/fs/ntfs3/frecord.c
+index 8f69eb27e..8d01be0ed 100644
+--- a/fs/ntfs3/frecord.c
++++ b/fs/ntfs3/frecord.c
+@@ -1557,6 +1557,37 @@ void ni_remove_attr_le(struct ntfs_inode *ni, struct ATTRIB *attr,
+ 		al_remove_le(ni, le);
+ }
+ 
++/*
++ * ni_reparse_tag - Return the tag of the reparse point in @attr.
++ *
++ * The tag is the first field of the reparse data (MS-FSCC 2.1.2.2).
++ * ntfs_create_inode() keeps the reparse data of a long symlink
++ * non-resident, so it may have to be read from disk.  Returns 0 if it
++ * cannot be read.
++ */
++static __le32 ni_reparse_tag(struct ntfs_inode *ni, const struct ATTRIB *attr)
++{
++	struct runs_tree run;
++	const __le32 *res;
++	__le32 tag;
++
++	if (!attr->non_res) {
++		res = resident_data_ex(attr, sizeof(tag));
++		return res ? *res : 0;
++	}
++
++	if (attr->nres.svcn ||
++	    le64_to_cpu(attr->nres.valid_size) < sizeof(tag))
++		return 0;
++
++	run_init(&run);
++	if (attr_load_runs_vcn(ni, ATTR_REPARSE, NULL, 0, &run, 0) ||
++	    ntfs_read_run_nb(ni->mi.sbi, &run, 0, &tag, sizeof(tag), NULL))
++		tag = 0;
++	run_close(&run);
++	return tag;
++}
++
+ /*
+  * ni_delete_all - Remove all attributes and frees allocates space.
+  *
+@@ -1581,7 +1612,8 @@ int ni_delete_all(struct ntfs_inode *ni)
+ 			;
+ 		} else if (attr->type == ATTR_REPARSE) {
+ 			mi_get_ref(&ni->mi, &ref);
+-			ntfs_remove_reparse(sbi, 0, &ref);
++			ntfs_remove_reparse(sbi, ni_reparse_tag(ni, attr),
++					    &ref);
+ 		} else if (attr->type == ATTR_ID && !attr->non_res &&
+ 			   le32_to_cpu(attr->res.data_size) >=
+ 				   sizeof(struct GUID)) {
+@@ -2120,7 +2152,8 @@ remove_wof:
+ 			struct MFT_REF ref;
+ 
+ 			mi_get_ref(&ni->mi, &ref);
+-			ntfs_remove_reparse(sbi, 0, &ref);
++			ntfs_remove_reparse(sbi, ni_reparse_tag(ni, attr),
++					    &ref);
+ 		}
+ 
+ 		if (!attr->non_res)
+@@ -3028,36 +3061,6 @@ int ni_write_parents(struct ntfs_inode *ni, int sync)
+ 	return err;
+ }
+ 
+-/*
+- * ni_reparse_tag - Return the tag of the reparse point in @attr.
+- *
+- * The tag is the first field of the reparse data (MS-FSCC 2.1.2.2).
+- * ntfs_create_inode() keeps the reparse data of a long symlink
+- * non-resident, so it may have to be read from disk.  Returns 0 if it
+- * cannot be read.
+- */
+-static __le32 ni_reparse_tag(struct ntfs_inode *ni, struct ATTRIB *attr)
+-{
+-	const struct REPARSE_POINT *rp;
+-	struct runs_tree run;
+-	__le32 tag;
+-
+-	if (!attr->non_res) {
+-		rp = resident_data_ex(attr, sizeof(struct REPARSE_POINT));
+-		return rp ? rp->ReparseTag : 0;
+-	}
+-
+-	if (le64_to_cpu(attr->nres.data_size) < sizeof(tag))
+-		return 0;
+-
+-	run_init(&run);
+-	if (attr_load_runs_vcn(ni, ATTR_REPARSE, NULL, 0, &run, 0) ||
+-	    ntfs_read_run_nb(ni->mi.sbi, &run, 0, &tag, sizeof(tag), NULL))
+-		tag = 0;
+-	run_close(&run);
+-	return tag;
+-}
+-
+ /*
+  * ni_update_parent
+  *
+-- 
+2.54.0 (Apple Git-157)
+

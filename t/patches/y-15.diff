@@ -1,0 +1,45 @@
+From f28afa88448f18fe50164fcca559f87ac594f072 Mon Sep 17 00:00:00 2001
+From: Showta Ishizaki <zakinko@snowrabbit.org>
+Date: Fri, 25 Dec 2026 18:00:00 +0900
+Subject: [PATCH 15/25] fs/ntfs3: split a run if a collapse leaves no room for
+ it
+
+If a collapse takes the beginning of a run, the LCN of what is left can
+need one byte more in the mapping pairs.  If the MFT record is full,
+mi_pack_runs() then returns ENOSPC.  The clusters are free already, but
+the old mapping pairs still list them, so another file can get clusters
+that this one still uses.
+
+I tried this on a normal volume, with a file in one segment and a stream
+that fills up its MFT record.  fallocate() returned ENOSPC, read() returned
+EINVAL until the next mount, and the file still listed clusters that were
+free in the bitmap.
+
+Try again with the first 64 clusters of the run then, as attr_pack_runs()
+does for the first segment.  The rest goes into a new segment as usual.
+
+Fixes: be71b5cba2e6 ("fs/ntfs3: Add attrib operations")
+Cc: stable@vger.kernel.org
+Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
+---
+ fs/ntfs3/attrib.c | 4 ++++
+ 1 file changed, 4 insertions(+)
+
+diff --git a/fs/ntfs3/attrib.c b/fs/ntfs3/attrib.c
+index 382edc435..c79b1aefb 100644
+--- a/fs/ntfs3/attrib.c
++++ b/fs/ntfs3/attrib.c
+@@ -2540,6 +2540,10 @@ int attr_collapse_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
+ 			err = attr_pack_seg(ni, mi, attr, run,
+ 					    evcn1 - svcn - eat, &le_b, &attr_b,
+ 					    &mi_b);
++			/* The same as in attr_pack_runs(), see there for the 64. */
++			if (err == -ENOSPC && evcn1 - svcn - eat > 64)
++				err = attr_pack_seg(ni, mi, attr, run, 64,
++						    &le_b, &attr_b, &mi_b);
+ 			if (err)
+ 				goto out;
+ 
+-- 
+2.54.0 (Apple Git-157)
+

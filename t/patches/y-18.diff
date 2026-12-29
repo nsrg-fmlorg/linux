@@ -1,0 +1,50 @@
+From 31041e99cb405a12734c34e63d10decea72f58e2 Mon Sep 17 00:00:00 2001
+From: Showta Ishizaki <zakinko@snowrabbit.org>
+Date: Mon, 28 Dec 2026 18:00:00 +0900
+Subject: [PATCH 18/25] fs/ntfs3: shift all segments of a stream when inserting
+ a range
+
+FALLOC_FL_INSERT_RANGE has to shift all segments of $DATA behind the new
+range.  The loop in attr_insert_range() stops at an attribute with a name,
+so in an alternative data stream the later segments stay where they were.
+
+After inserting 16 clusters at the start of a sparse stream with 16
+segments, fallocate() returned 0, but read() returned EIO, and after the
+next mount the stream had its old size and wrong contents.
+
+Go on while the attribute is a segment of the data of this inode, instead
+of the unnamed one.  attr_is_file_data() tells that for the collapse
+already.  The loop that takes the insertion back after an error has the
+same problem.
+
+Fixes: be310476e886 ("fs/ntfs3: Add basic support for alternative data streams")
+Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
+---
+ fs/ntfs3/attrib.c | 4 ++--
+ 1 file changed, 2 insertions(+), 2 deletions(-)
+
+diff --git a/fs/ntfs3/attrib.c b/fs/ntfs3/attrib.c
+index 159481c7c..1dd1818cb 100644
+--- a/fs/ntfs3/attrib.c
++++ b/fs/ntfs3/attrib.c
+@@ -3048,7 +3048,7 @@ int attr_insert_range(struct ntfs_inode *ni, u64 vbo, u64 bytes)
+ 	next_svcn = le64_to_cpu(attr->nres.evcn) + 1;
+ 
+ 	while ((attr = ni_enum_attr_ex(ni, attr, &le, &mi)) &&
+-	       attr->type == ATTR_DATA && !attr->name_len) {
++	       attr_is_file_data(ni, attr)) {
+ 		if (!attr->non_res) {
+ 			err = -EINVAL;
+ 			goto bad_inode;
+@@ -3147,7 +3147,7 @@ undo_insert_range:
+ 		goto bad_inode;
+ 
+ 	while ((attr = ni_enum_attr_ex(ni, attr, &le, &mi)) &&
+-	       attr->type == ATTR_DATA && !attr->name_len) {
++	       attr_is_file_data(ni, attr)) {
+ 		if (!attr->non_res)
+ 			goto bad_inode;
+ 		le64_sub_cpu(&attr->nres.svcn, len);
+-- 
+2.54.0 (Apple Git-157)
+

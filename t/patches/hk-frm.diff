@@ -1,0 +1,23 @@
+diff --git a/fs/ntfs3/attrib.c b/fs/ntfs3/attrib.c
+index 541f653c3..a3892621e 100644
+--- a/fs/ntfs3/attrib.c
++++ b/fs/ntfs3/attrib.c
+@@ -1267,7 +1267,7 @@ int attr_data_get_block_locked(struct ntfs_inode *ni, CLST vcn, CLST clen,
+ 			zero = true;
+ 
+ 		/* The segment that was looked up has to be the one with 'vcn0'. */
+-		if (vcn0 < svcn || evcn1 <= vcn0) {
++		if (vcn0 < svcn || evcn1 <= vcn0 || ntfs3_hook(0)) {
+ 			err = -EINVAL;
+ 			goto out;
+ 		}
+@@ -1282,7 +1282,8 @@ int attr_data_get_block_locked(struct ntfs_inode *ni, CLST vcn, CLST clen,
+ 			attr = ni_find_attr(ni, NULL, &le, ATTR_DATA,
+ 					    ni->file.ads.name,
+ 					    ni->file.ads.len, &vcn, &mi);
+-			if (!attr) {
++			ntfs3_seen(0);
++			if (!attr || ntfs3_hook(1)) {
+ 				err = -EINVAL;
+ 				goto out;
+ 			}

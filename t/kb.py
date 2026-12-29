@@ -1,0 +1,239 @@
+#!/usr/bin/env python3
+# Returns that need a damaged volume, made to happen once by a hook that only the test kernels have,
+# and what a review found: names that differ only in case, a full record, links.
+#   kb.py <out> <kernel name> <section>...
+import glob, os, struct, sys, threading, time
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import ads, k7, k8, rindex
+from k8 import *
+
+HP = '/sys/module/ntfs3/parameters/test_'
+PLAIN = 'mount -t ntfs3 -o loop %s %s' % (IMG, M); NOCASE = 'mount -t ntfs3 -o loop,nocase %s %s' % (IMG, M)
+
+def hooks():
+	return os.path.exists(HP + 'hook')
+
+def hset(bit):
+	open(HP + 'hook', 'w').write(str(1 << bit))
+
+def hget():
+	return int(open(HP + 'hook').read())
+
+def seen():
+	"""The branches that were taken since the last call."""
+	v = int(open(HP + 'seen').read()); open(HP + 'seen', 'w').write('0')
+	return [i for i in range(16) if v >> i & 1]
+
+def tryum():
+	try:
+		um(); return 'ok'
+	except SystemExit as e:
+		return str(e)[:80]
+
+def s_hfrm():
+	"""The two returns of EINVAL in the write into a frame that two segments share."""
+	if not hooks():
+		note('  no hooks in this kernel'); return
+	c = 4096; size = 16 << 20
+	fresh('64M'); g3(); want = bytearray(size)
+	with open(M + '/f', 'wb', 0) as f, open(M + '/g', 'wb', 0) as g:
+		f.truncate(size)
+		for v in range(1, size // c, 3):
+			b = A[v * c % (1 << 20):][:c]; f.seek(v * c); f.write(b); g.write(b); want[v * c:v * c + c] = b
+	g3um(); want = bytes(want); s0 = f_attr('f'); un = [q[0] for q in s0[1:] if q[0] % 16]
+	hole = lambda v: not any(want[v * c:v * c + c])
+	after = [x for b in un for x in [y for y in range(b, b - b % 16 + 16) if hole(y)][:1]]
+	note('  ntfs-3g made the file: %d segments, %d of them start inside a frame, %d holes right behind such a start' % (len(s0), len(un), len(after)))
+	if not after:
+		return
+	v = after[0]; p = M + '/f'; w = B[:c]; new = want[:v * c] + w + want[v * c + c:]; sh('cp --sparse=always %s %s.0' % (IMG, IMG))
+	def rd(x):
+		q = err(lambda: open(p, 'rb').read())
+		return q if isinstance(q, str) else 'right' if q == x else '%d clusters wrong' % sum(q[i * c:][:c] != x[i * c:][:c] for i in range(len(x) // c))
+	for bit, what in ((None, 'no hook'), (0, 'the segment that was looked up does not have the cluster'), (1, 'no segment is found for the start of the frame')):
+		for again in (False, True):
+			sh('cp --sparse=always %s.0 %s' % (IMG, IMG)); mnt('force'); seen(); fd = os.open(p, os.O_RDWR)
+			if bit is not None:
+				hset(bit)
+			e = err(lambda: os.pwrite(fd, w, v * c)); left = hget(); sn = seen()
+			e2 = err(lambda: os.pwrite(fd, w, v * c)) if again else 'not tried'
+			ef = err(lambda: os.fsync(fd)); os.close(fd); exp = new if c in (e, e2) else want
+			x = rd(exp); os.sync(); u = tryum(); st = d.st(); mnt('force'); y = rd(exp); u2 = tryum()
+			ok = (e == c if bit is None else e == 'Invalid argument' and not left) and 0 in sn and (not again or bit is None or e2 == c) and x == y == 'right' and st.startswith(CLEAN) and u == u2 == 'ok'
+			note('  %s%s: write of cluster %d: %s, the hook is %s, the branch for a frame that starts in the segment before was %s; the same write again: %s; fsync %s; read %s, umount %s, %s; after a new mount read %s' % (
+				'' if ok else 'BAD ', what, v, 'ok' if e == c else e, 'still set' if left else 'used up' if bit is not None else 'not set', 'taken' if 0 in sn else 'NOT taken', 'ok' if e2 == c else e2, ef, x, u, st, y))
+			dmesg(BADMSG, 6)
+	sh('rm -f %s.0' % IMG)
+
+def s_hrp():
+	"""The returns of ni_reparse_tag() without a tag: the entry in $Reparse has to go with the file all the same."""
+	if not hooks():
+		note('  no hooks in this kernel'); return
+	BR = {1: 'resident tag read', 2: 'resident data too short', 3: 'non-resident, not read', 4: 'non-resident tag read', 5: 'non-resident, the read fails'}
+	for n, bits in ((10, ((None, 'no hook'), (2, 'the resident data is shorter than a tag'))),
+			(1000, ((None, 'no hook'), (3, 'the attribute does not begin at 0 or has less than 4 valid bytes'), (4, 'the tag cannot be read from the disk')))):
+		for bit, what in bits:
+			fresh('64M'); mnt(); os.symlink('a' * n, M + '/l'); os.symlink('b' * n, M + '/keep'); os.sync(); um(); a = rindex.check(IMG); mnt(); seen()
+			if bit is not None:
+				hset(bit)
+			r = err(lambda: os.unlink(M + '/l')); os.sync(); ex = os.path.lexists(M + '/l'); u = tryum(); left = hget(); sn = seen(); b = rindex.check(IMG); st = d.st()
+			mnt(); k = err(lambda: os.readlink(M + '/keep')); ex2 = os.path.lexists(M + '/l'); um()
+			ok = r == 'ok' and not ex and not ex2 and not left and 'entries without a file 0 ' in b and 'files without an entry 0 ' in b and st.startswith(CLEAN) and k == 'b' * n and u == 'ok'
+			note('  %ssymlink of %d characters, %s: unlink %s, the hook is %s, taken: %s; before: %s; after: %s; the link is %s; the other link reads %s; umount %s; %s' % (
+				'' if ok else 'BAD ', n, what, r, 'still set' if left else 'used up' if bit is not None else 'not set', [BR.get(i, i) for i in sn], a, b, 'still there' if ex or ex2 else 'gone', 'right' if k == 'b' * n else k, u, st))
+			dmesg(BADMSG, 6)
+
+def s_hnc():
+	"""ni_fname_name() has seen the name in another case, and then the list of attributes cannot be followed."""
+	if not hooks():
+		note('  no hooks in this kernel'); return
+	for bit in (None, 5):
+		fresh('64M'); run(PLAIN); put(M + '/File', b'the file'); run('umount ' + M); run(NOCASE); seen()
+		if bit is not None:
+			hset(bit)
+		r = err(lambda: os.unlink(M + '/file')); left = hget(); os.sync(); u = tryum(); run(PLAIN); names = sorted(n for n in os.listdir(M) if n[0] != '$' and n != 'System Volume Information'); dat = k7.rd(M + '/File'); run('umount ' + M)
+		rec = ondisk(['File']); fix = sh('ntfsfix -n %s' % IMG, True)
+		note('  %s: unlink of "file" where the record has "File": %s, the hook is %s; umount %s; without nocase the directory has %s, File reads %s; a record in use with the name File: %s; %s; ntfsfix -n: rc %d' % (
+			'no hook' if bit is None else 'the list ends in an error', r, 'still set' if left else 'used up' if bit is not None else 'not set', u, names, dat, 'yes' if rec else 'no', d.st(), fix.returncode))
+		dmesg(BADMSG, 6)
+
+def s_hcs():
+	"""attr_check_segments() when the entry behind the last segment has no attribute."""
+	if not hooks():
+		note('  no hooks in this kernel'); return
+	for op, mode in (('collapse', d.COLLAPSE), ('punch', d.KEEP | d.PUNCH)):
+		for bit in (None, 7):
+			want = bytes(border_file()); s0 = segs('f'); mnt('sparse'); p = M + '/f'; fd = os.open(p, os.O_RDWR)
+			if bit is not None:
+				hset(bit)
+			r = err(lambda: d.falloc(fd, mode, 32 * C, 16 * C)); left = hget(); os.close(fd)
+			exp = want if r != 'ok' else want[:32 * C] + want[48 * C:] if op == 'collapse' else want[:32 * C] + bytes(16 * C) + want[48 * C:]
+			def rd():
+				q = err(lambda: open(p, 'rb').read())
+				return q if isinstance(q, str) else 'as expected' if q == exp else 'as before' if q == want else 'WRONG, %d bytes' % len(q)
+			x = rd(); os.sync(); u = tryum(); st = d.st(); mnt('sparse,force'); y = rd(); um()
+			note('  %s of 16 clusters in a file of %d segments, %s: %s, the hook is %s; read %s; umount %s; %s; after a new mount read %s' % (
+				op, len(s0), 'no hook' if bit is None else 'the entry behind the last segment has no attribute', r, 'still set' if left else 'used up' if bit is not None else 'not set', x, u, st, y))
+			dmesg(BADMSG, 6)
+
+def s_haf():
+	"""attr_allocate_frame() when a segment cannot be removed: a compressed file with many segments, each frame written again with data that does not compress."""
+	if not hooks():
+		note('  no hooks in this kernel'); return
+	fresh('64M'); mnt(); p = M + '/f'; open(p, 'wb').close(); r = sh('chattr +c ' + p, True)
+	if r.returncode:
+		note('  chattr +c: %s' % r.stderr.strip()); um(); return
+	fr = 16 * C; n = 300; want = []
+	fd = os.open(p, os.O_WRONLY); gd = os.open(M + '/g', os.O_WRONLY | os.O_CREAT)
+	for i in range(n):
+		b = A[i * 7 % 1000:][:C] * 3 + bytes(13 * C); os.pwrite(fd, b, i * fr); os.fsync(fd); os.write(gd, A[:C]); os.fsync(gd); want.append(b)
+	os.close(fd); os.close(gd)
+	os.sync(); um(); s0 = segs('f'); mnt(); seen(); hset(6); fd = os.open(p, os.O_RDWR); hit = None
+	for i in range(n):
+		b = B[i * 13 % 4096:][:fr]; e = err(lambda: os.pwrite(fd, b, i * fr)); e2 = err(lambda: os.fsync(fd))
+		if not hget():
+			hit = (i, 'ok' if e == fr else e, e2); break
+		want[i] = b
+	os.close(fd); left = hget(); sn = seen()
+	def rd():
+		q = err(lambda: open(p, 'rb').read())
+		if isinstance(q, str):
+			return q
+		bad = [i for i in range(n) if q[i * fr:][:fr] != want[i] and not (hit and i == hit[0])]
+		return 'right but for the frame of the failure' if not bad else '%d frames wrong, first %s' % (len(bad), bad[:4])
+	x = rd(); os.sync(); u = tryum(); st = d.st(); mnt('force'); y = rd(); um()
+	note('  compressed file of %d frames in %d segments; with the hook set, each frame written again: %s; the loop that removes a segment was %s; read %s; umount %s; %s; after a new mount read %s' % (
+		n, len(s0), 'the hook was used at frame %d: write %s, fsync %s' % hit if hit else 'the hook is still set after all frames', 'reached' if 6 in sn else 'not reached', x, u, st, y))
+	dmesg(BADMSG, 8)
+
+def s_negd():
+	"""With nocase, two names that differ only in case: remove one, then use the other."""
+	def others():
+		return sorted(n for n in os.listdir(M) if n[0] != '$' and n != 'System Volume Information')
+	for gone, kept in (('a', 'A'), ('A', 'a')):
+		fresh('64M'); run(PLAIN); put(M + '/a', b'the file a'); put(M + '/A', b'the file A'); run('umount ' + M); run(NOCASE)
+		r = err(lambda: os.unlink(M + '/' + gone)); r1 = k7.rd(M + '/' + kept)
+		def wr():
+			fd = os.open(M + '/' + kept, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644); os.write(fd, b'new data'); os.close(fd)
+		r2 = err(wr); now = others(); os.sync(); u = tryum(); run(PLAIN); o = {n: k7.rd(M + '/' + n) for n in others()}; run('umount ' + M)
+		bad = r != 'ok' or r1 != 'the file ' + kept or r2 != 'ok' or o != {kept: 'new data'}
+		note('  %sfiles a and A, with nocase: rm %s: %s; then read %s: %s; write to %s with O_CREAT: %s; names %s; umount %s; without nocase %s; %s' % ('BAD ' if bad else '', gone, r, kept, r1, kept, r2, now, u, o, d.st())); dmesg(BADMSG, 6)
+	for gone, kept in (('d', 'D'), ('D', 'd')):
+		fresh('64M'); run(PLAIN); os.mkdir(M + '/d'); os.mkdir(M + '/D'); put(M + '/%s/in' % kept, b'inside'); run('umount ' + M); run(NOCASE)
+		r = err(lambda: os.rmdir(M + '/' + gone)); r1 = err(lambda: sorted(os.listdir(M + '/' + kept))); r2 = err(lambda: os.mkdir(M + '/' + kept)); now = others(); os.sync(); u = tryum(); run(PLAIN); o = {n: err(lambda: sorted(os.listdir(M + '/' + n))) for n in others()}; run('umount ' + M)
+		bad = r != 'ok' or r1 != ['in'] or r2 != 'File exists' or o != {kept: ['in']}
+		note('  %sdirectories d and D, with nocase: rmdir %s: %s; then ls %s: %s; mkdir %s: %s; names %s; umount %s; without nocase %s; %s' % ('BAD ' if bad else '', gone, r, kept, r1, kept, r2, now, u, o, d.st())); dmesg(BADMSG, 6)
+
+def rec_state(name):
+	"""Free bytes of the base record, the bytes for the mapping pairs of $DATA and its runs, and whether there is an attribute list."""
+	v = Vol(IMG); n, b = base_of(v, name); v.f.close(); used, size = struct.unpack_from('<II', b, 0x18); at = attrs(b)
+	da = [t for t in at if t['type'] == 0x80 and not t['raw'][9]]; x = da[0]['raw'] if da else b''
+	nonres = bool(da and da[0]['nonres'])
+	return {'free': size - used, 'list': any(t['type'] == 0x20 for t in at), 'pairs': len(x) - struct.unpack_from('<H', x, 0x20)[0] if nonres else None, 'runs': [(l, n_) for _, l, n_ in d.runs(x)][:3] if nonres else None}
+
+def s_room():
+	"""A file grows again when its record is full and its mapping pairs have 8 bytes: clusters of 512 bytes above LCN 2^23, 17 MiB in one run."""
+	p = M + '/v'
+	for kind in ('one run', 'three runs'):
+		k7.CL = '-c 512'; fresh('6G'); k7.CL = ''; mnt()
+		with open(p, 'wb', 0) as f, open(M + '/x', 'wb', 0) as g:
+			for i in range(1 if kind == 'one run' else 3):
+				f.write(A[:4096]); os.fsync(f.fileno()); g.write(A[:4096]); os.fsync(g.fileno())
+		os.sync(); um(); s0 = rec_state('v'); mnt()
+		fd = os.open(M + '/pad', os.O_WRONLY | os.O_CREAT); t0 = time.time(); rp = err(lambda: d.falloc(fd, 0, 0, 4300 << 20)); os.close(fd)
+		os.truncate(p, 0); os.sync(); um(); s1 = rec_state('v'); mnt(); free = s1['free']; i = 0; rl = []
+		while free > 600:
+			rl.append(err(lambda: os.link(p, '%s/L%02d%s' % (M, i, 'x' * 97)))); free -= 296; i += 1
+		if free >= 96:
+			rl.append(err(lambda: os.link(p, '%s/L%02d%s' % (M, i, 'y' * ((free - 90) // 2 - 3)))))
+		os.sync(); um(); s2 = rec_state('v'); mnt()
+		fd = os.open(p, os.O_WRONLY); r = err(lambda: d.falloc(fd, 0, 0, 17 << 20)); r2 = err(lambda: os.fsync(fd)); os.close(fd); sz = os.stat(p).st_size; os.sync(); u = tryum(); s3 = rec_state('v'); st = d.st()
+		note('  the file had %s (%s bytes for the mapping pairs); pad of 4300 MiB: %s in %d s; after truncate to 0: %s; links to fill the record: %s; then %s; fallocate of 17 MiB: %s, fsync %s, size %d; then %s; umount %s; %s' % (
+			kind, s0['pairs'], rp, time.time() - t0, s1, sorted(set(rl)), s2, r, r2, sz, s3, u, st)); dmesg(BADMSG, 6)
+
+def s_lnk():
+	"""link() on a symlink to a directory and on one to a file."""
+	fresh('64M'); mnt(); os.mkdir(M + '/sub'); put(M + '/f', b'f'); os.symlink('sub', M + '/l'); os.symlink('f', M + '/lf'); r = {}
+	for n in ('l', 'lf'):
+		r[n] = err(lambda: os.link(M + '/' + n, M + '/' + n + '2', follow_symlinks=False))
+	os.sync(); um(); k = ondisk(['l', 'lf'])
+	note('  ln -s sub l; ln -s f lf; then ln -P l l2: %s; ln -P lf lf2: %s; the records are %s; %s' % (r['l'], r['lf'], k, d.st())); dmesg(BADMSG, 4)
+
+def s_optrace():
+	"""readlink() and symlink() while the mount options are replaced by a remount, 40 s."""
+	fresh('64M'); mnt(); os.mkdir(M + '/sub'); os.symlink('C:/x', M + '/abs'); stop = time.time() + 40; cnt = {}
+	def loop(name, fn):
+		n = 0
+		while time.time() < stop:
+			err(fn); n += 1
+		cnt[name] = n
+	def mk():
+		os.symlink('sub', M + '/t'); os.unlink(M + '/t')
+	def rm():
+		sh('mount -o remount,native_symlink=rel %s; mount -o remount,native_symlink=raw %s; mount -o remount,noads %s; mount -o remount,ads %s' % (M, M, M, M), True)
+	th = [threading.Thread(target=loop, args=a) for a in (('readlink', lambda: os.readlink(M + '/abs')), ('readlink 2', lambda: os.readlink(M + '/abs')), ('symlink', mk), ('remount', rm))]
+	[t.start() for t in th]; [t.join() for t in th]; um()
+	note('  40 s: %s; %s' % (sorted(cnt.items()), d.st())); dmesg(BADMSG, 12)
+
+def s_unc():
+	"""Links from Windows whose print name is empty or has a prefix: a volume mount point, UNC names, a long path."""
+	src = OUT + '/win-nt.raw'
+	if not os.path.exists(src):
+		note('  no volume from Windows'); return
+	for opt in ('', 'native_symlink=rel'):
+		sh('cp --sparse=always %s %s' % (src, IMG)); r = sh('mount -t ntfs3 -o loop%s %s %s' % (',' + opt if opt else '', IMG, M), True)
+		if r.returncode:
+			note('  -o %s: mount fails: %s' % (opt, r.stderr.strip())); continue
+		sh('dmesg -C'); L = M + '/nt'
+		for n in sorted(os.listdir(L)):
+			q = L + '/' + n; ls = err(lambda: os.lstat(q).st_size); t = err(lambda: os.readlink(q)); f = err(lambda: sorted(os.listdir(q)) if os.path.isdir(q) else open(q, 'rb').read(20).decode())
+			m = sh("dmesg -c | grep -c 'drive separator'", True).stdout.strip()
+			note('  -o %s: %s: lstat size %s, readlink %s%s, through it %s; "missing drive separator" in the log %s times' % (opt or '(nothing more)', n, ls, repr(t), ' (%d characters)' % len(t) if t not in ('Invalid argument',) else '', f, m))
+		um(); dmesg(BADMSG, 6)
+
+if __name__ == '__main__':
+	k7.cur = sys.argv[3]
+	for k, v in list(vars(k5).items()) + list(vars(k5.k4).items()) + list(vars(rework).items()) + list(vars(d).items()) + list(vars(k7).items()) + list(vars(k8).items()) + list(globals().items()):
+		if k.startswith('s_'):
+			setattr(ads, k, v)
+	ads.main()

@@ -59,6 +59,17 @@ a) s sent-all.diff zhl-1.diff; git add fs/ntfs3 Documentation/filesystems; git -
 mla) out mlplainm; s sentml-all.diff zhl-1.diff; out mlsentm; warn sent; cp $HOME/ws-now $HOME/ws-last
    wg reparse rp2-1.diff; wg nocase nc-1.diff nc5-2.diff nc5-3.diff nc5-4.diff; wg mapping $(all zmap); wg collapse $(all zcol); wg streams $(all zstr)
    wg 01-v2 $(all z01); wg dirlink $(all dlv); wg frame zfrm-1.diff; wg header zhdr-1.diff; out mlallm;;	# the mainline with all that is on the list, and the other sets on it
+h) s sent-all.diff zhl-1.diff; git add fs/ntfs3 Documentation/filesystems; git -c user.name=ci -c user.email=ci@ci commit -qm sent; out nsentm
+   s nc-1.diff nc5-2.diff nc5-3.diff; out nsn3m; git checkout -q .
+   s zfrm-1.diff hk-core.diff hk-frm.diff; out nhfrm; git checkout -q .
+   s rp2-1.diff hk-core.diff hk-rp.diff; out nhrpm; git checkout -q .
+   s rp2-1.diff nc-1.diff nc5-2.diff nc5-3.diff nc5-4.diff $(all zmap) $(all zcol) $(all zstr) $(all z01) $(all dlv) zfrm-1.diff zhdr-1.diff hk-old.diff; out nhallm; git checkout -q .
+   s $(all y) hk-new.diff; out nhfixm;;	# the tree with all that is on the list; test hooks on the frame, on $Reparse, on all sets as they were reviewed and as they are now
+g) s sent-all.diff zhl-1.diff; git add fs/ntfs3 Documentation/filesystems; git -c user.name=ci -c user.email=ci@ci commit -qm sent
+   s y-01.diff; w y-02.diff; s y-03.diff y-04.diff; w y-05.diff; s y-06.diff y-07.diff y-08.diff y-09.diff y-10.diff y-11.diff y-12.diff; w y-13.diff; s y-14.diff; w y-15.diff
+   s y-16.diff y-17.diff y-18.diff; w y-19.diff y-20.diff y-21.diff; s y-22.diff y-23.diff y-24.diff y-25.diff
+   r=0; mk -j$(nproc) W=1 fs/ntfs3/ > $HOME/x 2>&1 || r=$?; echo "== all 25: exit $r, CC $(grep -c ' CC ' $HOME/x)"; grep -E 'error:|warning:' $HOME/x || true
+   for p in $(all y); do echo "-- checkpatch $p"; perl scripts/checkpatch.pl --strict --no-signoff --ignore COMMIT_MESSAGE,MISSING_SIGN_OFF $P/$p || true; done;;	# the warnings of the patches that changed after the review, on the same tree
 *) exit 1;;
 esac
 git diff --stat | tail -3; ccache -s | head -8

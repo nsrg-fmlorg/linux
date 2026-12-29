@@ -21,11 +21,11 @@ jobs:
     needs: plan
     if: needs.plan.outputs.w == 'true'
     runs-on: windows-2025
-    timeout-minutes: 20
+    timeout-minutes: 40
     steps:
       - uses: actions/checkout@v4
       - shell: pwsh
-        run: ./t/mk.ps1 vol links
+        run: ./t/mk.ps1 vol compressed,sparse,spread-compressed,files,segments,links,nt
       - uses: actions/upload-artifact@v4
         with: { name: volumes, path: vol, retention-days: 7 }
 
@@ -82,7 +82,7 @@ jobs:
       - uses: actions/download-artifact@v4
         with: { name: 'kernel-${{ matrix.c }}', path: k }
       - uses: actions/download-artifact@v4
-        if: needs.plan.outputs.w == 'true' && (matrix.t == 'k8' || matrix.t == 'k9')
+        if: needs.plan.outputs.w == 'true' && (matrix.t == 'k8' || matrix.t == 'k9' || matrix.t == 'kb')
         with: { name: volumes, path: vol }
       - run: |
           sudo apt-get -q update
