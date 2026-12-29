@@ -1210,6 +1210,7 @@ static int llbitmap_read_sb(struct llbitmap *llbitmap)
 	struct mddev *mddev = llbitmap->mddev;
 	unsigned long daemon_sleep;
 	unsigned long chunksize;
+	unsigned long chunks;
 	unsigned long events;
 	sector_t sync_size;
 	struct page *sb_page;
@@ -1264,11 +1265,6 @@ static int llbitmap_read_sb(struct llbitmap *llbitmap)
 	sync_size = le64_to_cpu(sb->sync_size);
 	if (!sync_size)
 		sync_size = mddev->resync_max_sectors;
-	if (sync_size > mddev->resync_max_sectors) {
-		pr_err("md/llbitmap: %s: sync_size %llu exceeds array sync size %llu",
-		       mdname(mddev), sync_size, mddev->resync_max_sectors);
-		goto out_put_page;
-	}
 	chunksize = le32_to_cpu(sb->chunksize);
 	if (!is_power_of_2(chunksize)) {
 		pr_err("md/llbitmap: %s: chunksize not a power of 2",
@@ -1282,6 +1278,16 @@ static int llbitmap_read_sb(struct llbitmap *llbitmap)
 		       mdname(mddev), chunksize, sync_size,
 		       mddev->bitmap_info.space);
 		goto out_put_page;
+	}
+
+	/*
+	 * The array superblocks are not written together with this one.  When
+	 * they say that no reshape is active, their size is the right one, and
+	 * the bits on disk are for that size already.
+	 */
+	if (mddev->reshape_position == MaxSector) {
+		sync_size = mddev->resync_max_sectors;
+		llbitmap_calculate_chunks(mddev, sync_size, &chunksize, &chunks);
 	}
 
 	daemon_sleep = le32_to_cpu(sb->daemon_sleep);
