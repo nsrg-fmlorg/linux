@@ -513,6 +513,20 @@ int ip_tunnel_encap_setup(struct ip_tunnel *t,
 }
 EXPORT_SYMBOL_GPL(ip_tunnel_encap_setup);
 
+/* tunnel->hlen of a registered device has grown by @len.  Where the
+ * change goes on to bind the device again, that computes both anew.
+ */
+void ip_tunnel_hlen_changed(struct net_device *dev, int len, bool set_mtu)
+{
+	int headroom = dev->needed_headroom + len;
+
+	dev->needed_headroom = ip_tunnel_limit_headroom(max(headroom, 0));
+	if (set_mtu)
+		WRITE_ONCE(dev->mtu,
+			   max_t(int, dev->mtu - len, dev->min_mtu));
+}
+EXPORT_SYMBOL_GPL(ip_tunnel_hlen_changed);
+
 static int tnl_update_pmtu(struct net_device *dev, struct sk_buff *skb,
 			    struct rtable *rt, __be16 df,
 			    const struct iphdr *inner_iph,

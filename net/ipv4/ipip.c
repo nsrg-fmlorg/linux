@@ -504,6 +504,7 @@ static int ipip_changelink(struct net_device *dev, struct nlattr *tb[],
 	struct ip_tunnel_parm_kern p;
 	bool collect_md;
 	__u32 fwmark = t->fwmark;
+	int hlen = t->hlen;
 
 	if (!rtnl_dev_link_net_capable(dev, t->net))
 		return -EPERM;
@@ -513,6 +514,7 @@ static int ipip_changelink(struct net_device *dev, struct nlattr *tb[],
 
 		if (err < 0)
 			return err;
+		ip_tunnel_hlen_changed(dev, t->hlen - hlen, !tb[IFLA_MTU]);
 	}
 
 	ipip_netlink_parms(data, &p, &collect_md, &fwmark);

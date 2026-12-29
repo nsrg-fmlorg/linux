@@ -461,6 +461,7 @@ int ip_tunnel_encap_del_ops(const struct ip_tunnel_encap_ops *op,
 
 int ip_tunnel_encap_setup(struct ip_tunnel *t,
 			  struct ip_tunnel_encap *ipencap);
+void ip_tunnel_hlen_changed(struct net_device *dev, int len, bool set_mtu);
 
 static inline enum skb_drop_reason
 pskb_inet_may_pull_reason(struct sk_buff *skb)
