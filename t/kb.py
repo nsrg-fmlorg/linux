@@ -160,6 +160,69 @@ def s_g3c():
 			n, ', in turn with another file' if two else '', len(s0), q if isinstance(q, str) else 'right' if q == want else 'WRONG, %d bytes' % len(q), u))
 		dmesg(BADMSG, 6)
 
+def seg_why(v, x):
+	"""Which check of mi_enum_attr() refuses this non-resident attribute record, read from the code of the master."""
+	asize = len(x); flags, = struct.unpack_from('<H', x, 12); ext = flags & 0x80ff; ro, cu = struct.unpack_from('<HB', x, 0x20); svcn, evcn = struct.unpack_from('<QQ', x, 0x10)
+	alloc, data, valid = struct.unpack_from('<QQQ', x, 0x28); w = []; m = v.cs - 1
+	asize < 0x40 and w.append('asize < SIZEOF_NONRESIDENT'); ro > asize and w.append('run_off > asize')
+	svcn > (evcn + 1) % (1 << 64) and w.append('svcn > evcn + 1'); valid > data and w.append('valid_size > data_size'); data > alloc and w.append('data_size > alloc_size'); alloc & m and w.append('alloc_size not on a cluster')
+	if not svcn and ext:
+		if asize < 0x48:
+			w.append('asize < SIZEOF_NONRESIDENT_EX')
+		else:
+			tot, = struct.unpack_from('<Q', x, 0x40); tot & m and w.append('total_size not on a cluster'); tot > alloc and w.append('total_size > alloc_size')
+	else:
+		cu and w.append('c_unit set in a record that is not the first of a sparse or compressed attribute'); alloc > os.path.getsize(IMG) and w.append('alloc_size > volume')
+	return 'size %d, flags %#x, run_off %#x, c_unit %d, vcn %d..%d, alloc %d, data %d, valid %d%s: %s' % (
+		asize, flags, ro, cu, svcn, evcn if evcn < 1 << 63 else -1, alloc, data, valid, ', total %d' % struct.unpack_from('<Q', x, 0x40)[0] if ro >= 0x48 else '', '; '.join(w) or 'passes')
+
+def seg_dump(what):
+	"""The headers of all $DATA with several segments on the image, then what ntfs3 reads."""
+	v = Vol(IMG); base = {}; names = {}
+	for r in range(sum(l for _, _, l in v.runs) * v.cs // v.rs):
+		try:
+			q = v.rec(r)
+		except SystemExit:
+			break
+		if q[:4] != b'FILE' or not q[0x16] & 1:
+			continue
+		b = struct.unpack_from('<Q', q, 0x20)[0] & 0xffffffffffff or r
+		for t in attrs(q):
+			x = t['raw']
+			if t['type'] == 0x30 and not t['nonres']:
+				names[r] = t['data'][0x42:0x42 + 2 * t['data'][0x40]].decode('utf-16le', 'replace')
+			if t['nonres'] and t['type'] == 0x80:
+				o = struct.unpack_from('<H', x, 10)[0]; base.setdefault((b, bytes(x[o:o + 2 * x[9]])), []).append((r, x))
+	v2 = v; n = 0
+	for (b, nm), l in sorted(base.items()):
+		if len(l) < 2:
+			continue
+		n += 1; l.sort(key=lambda t: struct.unpack_from('<Q', t[1], 0x10)[0])
+		note('  %s: record %d (%s)%s, %d segments' % (what, b, names.get(b, '?'), ' stream ' + nm.decode('utf-16le') if nm else '', len(l)))
+		for r, x in l[:3] + l[-1:] if len(l) > 4 else l:
+			note('    in record %d: %s' % (r, seg_why(v2, x)))
+	v.f.close(); n or note('  %s: no $DATA with several segments' % what)
+	mnt('force'); bad = {}; ok = 0
+	for d_, _, fs in os.walk(M):
+		for f in fs:
+			e = err(lambda: len(open(os.path.join(d_, f), 'rb').read()))
+			if isinstance(e, str):
+				bad[os.path.join(d_, f)[len(M):]] = e
+			else:
+				ok += 1
+	u = tryum(); note('  %s: ntfs3 read %d files, failed on %s; umount %s' % (what, ok, bad or 'none', u)); dmesg(BADMSG, 6)
+
+def s_seghdr():
+	"""What is in the attribute records of a compressed file with several segments, written by ntfs-3g and by Windows, and does ntfs3 read it?"""
+	fr = 16 * C
+	fresh('128M'); g_opt('compression'); os.mkdir(M + '/d'); sh('setfattr -h -v 0x00080000 -n system.ntfs_attrib %s/d' % M)
+	with open(M + '/d/f', 'wb', 0) as f:
+		for i in range(300):
+			f.write(b''.join(b'%06d text %d ' % (i, k // 40) for k in range(6000))[:fr - 5000] + A[i * 5000 % (1 << 20):][:5000])
+	g3um(); seg_dump('ntfs-3g, compressed, 300 frames')
+	for n in sorted(glob.glob(OUT + '/win-*.raw')):
+		sh('cp --sparse=always %s %s; truncate -s +4096 %s' % (n, IMG, IMG)); seg_dump('Windows, ' + os.path.basename(n)[4:-4])
+
 def s_negd():
 	"""With nocase, two names that differ only in case: remove one, then use the other."""
 	def others():

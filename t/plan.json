@@ -1,28 +1,15 @@
 {
  "c": [
-  "k",
-  "i"
+  "pm"
  ],
- "w": false,
+ "w": true,
  "b": [],
  "x": [
   {
-   "c": "k",
-   "k": "ny5m",
-   "t": "k8",
-   "s": "colstale"
-  },
-  {
-   "c": "k",
-   "k": "nsentm",
-   "t": "k8",
-   "s": "colstale"
-  },
-  {
-   "c": "i",
-   "k": "nhfixm",
-   "t": "k8",
-   "s": "colstale"
+   "c": "pm",
+   "k": "nplainm",
+   "t": "kb",
+   "s": "seghdr"
   }
  ]
 }
