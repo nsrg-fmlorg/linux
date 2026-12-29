@@ -1,0 +1,45 @@
+From e2f677aaa3a18342f01ec1385f3d0c398de39a96 Mon Sep 17 00:00:00 2001
+From: Showta Ishizaki <zakinko@snowrabbit.org>
+Date: Tue, 29 Dec 2026 13:00:01 +0900
+Subject: [PATCH] ip: ip6tnl: keep the tunnel's encapsulation on change
+
+"ip link change ... type ip6tnl" reads the tunnel's current options
+first, but not the encapsulation, and sends its own defaults for it. A
+change of any other option takes FOU or GUE off the tunnel:
+
+  # ip link add t0 type ip6tnl local 2001:db8::1 remote 2001:db8::2 \
+        encap fou encap-sport 5555 encap-dport 5555
+  # ip link change t0 type ip6tnl fwmark 7
+  # ip -d link show t0
+
+The tunnel has no encapsulation any more. Read the four attributes, as
+link_iptnl.c does for ipip and sit.
+
+Signed-off-by: Showta Ishizaki <zakinko@snowrabbit.org>
+---
+ ip/link_ip6tnl.c | 9 +++++++++
+ 1 file changed, 9 insertions(+)
+
+diff --git a/ip/link_ip6tnl.c b/ip/link_ip6tnl.c
+index c2a05cee..8a03c573 100644
+--- a/ip/link_ip6tnl.c
++++ b/ip/link_ip6tnl.c
+@@ -149,6 +149,15 @@ static int ip6tunnel_parse_opt(struct link_util *lu, int argc, char **argv,
+ 		if (iptuninfo[IFLA_IPTUN_FWMARK])
+ 			fwmark = rta_getattr_u32(iptuninfo[IFLA_IPTUN_FWMARK]);
+ 
++		if (iptuninfo[IFLA_IPTUN_ENCAP_TYPE])
++			encaptype = rta_getattr_u16(iptuninfo[IFLA_IPTUN_ENCAP_TYPE]);
++		if (iptuninfo[IFLA_IPTUN_ENCAP_FLAGS])
++			encapflags = rta_getattr_u16(iptuninfo[IFLA_IPTUN_ENCAP_FLAGS]);
++		if (iptuninfo[IFLA_IPTUN_ENCAP_SPORT])
++			encapsport = rta_getattr_u16(iptuninfo[IFLA_IPTUN_ENCAP_SPORT]);
++		if (iptuninfo[IFLA_IPTUN_ENCAP_DPORT])
++			encapdport = rta_getattr_u16(iptuninfo[IFLA_IPTUN_ENCAP_DPORT]);
++
+ 		free(answer);
+ 	}
+ 
+-- 
+2.54.0 (Apple Git-157)
+

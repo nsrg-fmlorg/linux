@@ -13,6 +13,9 @@ on:
         description: KCSAN
         type: boolean
         default: false
+      iproute2:
+        description: build iproute2 v7.4.0 for the tests (plain, or patched with .github/vcsum/iproute2.patch)
+        default: ""
       stages:
         description: JSON list of stage groups; empty for all
         type: string
@@ -116,12 +119,23 @@ jobs:
           name: kernel-${{ inputs.kcsan && 'kcsan' || inputs.debug && 'debug' || 'plain' }}
           path: out
 
+      - name: iproute2
+        if: inputs.iproute2 != ''
+        run: |
+          sudo apt-get install -qy --no-install-recommends libmnl-dev bison flex pkg-config
+          git clone -q --depth 1 --branch v7.4.0 https://github.com/iproute2/iproute2.git ${{ runner.temp }}/iproute2
+          cd ${{ runner.temp }}/iproute2
+          [ "${{ inputs.iproute2 }}" != patched ] || git apply $GITHUB_WORKSPACE/.github/vcsum/iproute2.patch
+          ./configure > /dev/null && make -s -j4 > /dev/null
+          ip/ip -V
+          echo "IP2=${{ runner.temp }}/iproute2/ip:" >> $GITHUB_ENV
+
       - name: Test
         run: |
           cp out/tun .github/vcsum/suite/tun-selftest-new
           OUT=${{ runner.temp }}/vcsum; mkdir -p $OUT
           vng --run out/bzImage --user root --cpus 4 --memory 6G --rwdir $OUT --append vhost_net.experimental_zcopytx=1 \
-            --exec "OUT=$OUT STAGES='${{ matrix.stages }}' sh .github/vcsum/run.sh" 2>&1 | tail -40
+            --exec "PATH=$IP2$PATH OUT=$OUT STAGES='${{ matrix.stages }}' sh .github/vcsum/run.sh" 2>&1 | tail -40
           grep -h '^# ' $OUT/result.txt | tail -20
           grep -E 'BUG:|WARNING:|KASAN|UBSAN|lockdep|circular locking' $OUT/dmesg.txt | head -40 || true
           grep -q '# RESULT: PASS' $OUT/result.txt
