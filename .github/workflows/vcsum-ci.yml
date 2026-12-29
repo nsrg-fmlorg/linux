@@ -135,8 +135,8 @@ jobs:
           retention-days: 30
 
   # stages '["um"]': UML's vector driver in legacy receive mode, run on
-  # the runner itself.  One GRE frame that fails the header check and
-  # four good ones, sent in one burst.
+  # the runner itself.  Five GRE frames that fail the header check, sent
+  # in one burst: are all of them read?
   um:
     if: inputs.stages == '["um"]'
     runs-on: ubuntu-24.04
@@ -164,7 +164,6 @@ jobs:
           cp ${{ runner.temp }}/um/linux $W/uml
           cd $W && sudo timeout 120 ./uhost | tee out.txt
           d=$(awk '/rx_dropped:/{print $NF}' out.txt)
-          p=$(awk '/rx_packets:/{print $NF}' out.txt)
-          echo "# um: rx_dropped $d rx_packets $p (expect 1 and 4)"
-          test "$d" = 1 && test "$p" = 4
+          echo "# um: rx_dropped $d (expect 5)"
+          test "$d" = 5
 
