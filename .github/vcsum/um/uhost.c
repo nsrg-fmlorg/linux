@@ -68,12 +68,8 @@ int main(void)
 	close(pfd[1]);
 	f = fdopen(pfd[0], "r");
 	while (fgets(line, sizeof(line), f)) {
-		if (strstr(line, "UML-") || strstr(line, "kmsg:") ||
-		    strstr(line, "/sys/class") || strstr(line, "vec0") ||
-		    strstr(line, "refcount") || strstr(line, "WARNING") ||
-		    strstr(line, "Linux version") || strstr(line, "rror") ||
-		    strstr(line, "anic"))
-			printf("uml: %s", line);
+		/* everything: the run is short */
+		printf("uml: %s", line);
 		if (!sent && strstr(line, "UML-READY")) {
 			sent = 1;
 			sleep(1);
