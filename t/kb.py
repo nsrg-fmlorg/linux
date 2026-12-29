@@ -153,12 +153,12 @@ def s_negd():
 		r = err(lambda: os.unlink(M + '/' + gone)); r1 = k7.rd(M + '/' + kept)
 		def wr():
 			fd = os.open(M + '/' + kept, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o644); os.write(fd, b'new data'); os.close(fd)
-		r2 = err(wr); now = others(); os.sync(); u = tryum(); run(PLAIN); o = {n: k7.rd(M + '/' + n) for n in others()}; run('umount ' + M)
+		r2 = err(wr); now = others(); os.sync(); u = tryum(); run(PLAIN.replace('-o loop', '-o loop,force')); o = {n: k7.rd(M + '/' + n) for n in others()}; run('umount ' + M)
 		bad = r != 'ok' or r1 != 'the file ' + kept or r2 != 'ok' or o != {kept: 'new data'}
 		note('  %sfiles a and A, with nocase: rm %s: %s; then read %s: %s; write to %s with O_CREAT: %s; names %s; umount %s; without nocase %s; %s' % ('BAD ' if bad else '', gone, r, kept, r1, kept, r2, now, u, o, d.st())); dmesg(BADMSG, 6)
 	for gone, kept in (('d', 'D'), ('D', 'd')):
 		fresh('64M'); run(PLAIN); os.mkdir(M + '/d'); os.mkdir(M + '/D'); put(M + '/%s/in' % kept, b'inside'); run('umount ' + M); run(NOCASE)
-		r = err(lambda: os.rmdir(M + '/' + gone)); r1 = err(lambda: sorted(os.listdir(M + '/' + kept))); r2 = err(lambda: os.mkdir(M + '/' + kept)); now = others(); os.sync(); u = tryum(); run(PLAIN); o = {n: err(lambda: sorted(os.listdir(M + '/' + n))) for n in others()}; run('umount ' + M)
+		r = err(lambda: os.rmdir(M + '/' + gone)); r1 = err(lambda: sorted(os.listdir(M + '/' + kept))); r2 = err(lambda: os.mkdir(M + '/' + kept)); now = others(); os.sync(); u = tryum(); run(PLAIN.replace('-o loop', '-o loop,force')); o = {n: err(lambda: sorted(os.listdir(M + '/' + n))) for n in others()}; run('umount ' + M)
 		bad = r != 'ok' or r1 != ['in'] or r2 != 'File exists' or o != {kept: ['in']}
 		note('  %sdirectories d and D, with nocase: rmdir %s: %s; then ls %s: %s; mkdir %s: %s; names %s; umount %s; without nocase %s; %s' % ('BAD ' if bad else '', gone, r, kept, r1, kept, r2, now, u, o, d.st())); dmesg(BADMSG, 6)
 

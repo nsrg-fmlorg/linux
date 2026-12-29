@@ -65,7 +65,7 @@ h) s sent-all.diff zhl-1.diff; git add fs/ntfs3 Documentation/filesystems; git -
    s rp2-1.diff hk-core.diff hk-rp.diff; out nhrpm; git checkout -q .
    s rp2-1.diff nc-1.diff nc5-2.diff nc5-3.diff nc5-4.diff $(all zmap) $(all zcol) $(all zstr) $(all z01) $(all dlv) zfrm-1.diff zhdr-1.diff hk-old.diff; out nhallm; git checkout -q .
    s $(all y) hk-new.diff; out nhfixm;;	# the tree with all that is on the list; test hooks on the frame, on $Reparse, on all sets as they were reviewed and as they are now
-i) s sent-all.diff zhl-1.diff; git add fs/ntfs3 Documentation/filesystems; git -c user.name=ci -c user.email=ci@ci commit -qm sent
+i) s sent-all.diff zhl-1.diff; git add fs/ntfs3 Documentation/filesystems; git -c user.name=ci -c user.email=ci@ci commit -qm sent; out nsentm
    s shao-1.diff cho-1.diff zfrm-1.diff hk-core.diff hk-frm.diff; out nhfrm; git checkout -q .
    s rp2-1.diff nc-1.diff nc5-2.diff nc5-3.diff nc5-4.diff $(all zmap) $(all zcol) $(all zstr) $(all z01) $(all dlv) zfrm-1.diff zhdr-1.diff hk-old.diff; out nhallm; git checkout -q .
    s $(all y) hk-new.diff; out nhfixm;;	# the frame with the two fixes of others that a write into a hole needs; all sets as reviewed and as they are now
