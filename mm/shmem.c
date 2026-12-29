@@ -55,8 +55,10 @@ static struct vfsmount *shm_mnt __ro_after_init;
 
 #include <linux/xattr.h>
 #include <linux/exportfs.h>
+#include <linux/nfs4_acl.h>
 #include <linux/posix_acl.h>
 #include <linux/posix_acl_xattr.h>
+#include <uapi/linux/nfs4.h>
 #include <linux/mman.h>
 #include <linux/string.h>
 #include <linux/slab.h>
@@ -123,6 +125,7 @@ struct shmem_options {
 	int huge;
 	int seen;
 	bool noswap;
+	bool nfs4acl;
 	unsigned short quota_types;
 	struct shmem_quota_limits qlimits;
 #if IS_ENABLED(CONFIG_UNICODE)
@@ -1573,8 +1576,8 @@ static int shmem_getattr(const struct mnt_idmap *idmap,
 	return 0;
 }
 
-static int shmem_setattr(const struct mnt_idmap *idmap,
-			 struct dentry *dentry, struct iattr *attr)
+static int __shmem_setattr(const struct mnt_idmap *idmap,
+			   struct dentry *dentry, struct iattr *attr)
 {
 	struct inode *inode = d_inode(dentry);
 	struct shmem_inode_info *info = SHMEM_I(inode);
@@ -1653,6 +1656,24 @@ static int shmem_setattr(const struct mnt_idmap *idmap,
 			inode_set_mtime_to_ts(inode, inode_get_ctime(inode));
 		inode_inc_iversion(inode);
 	}
+	return error;
+}
+
+static int shmem_setattr(const struct mnt_idmap *idmap,
+			 struct dentry *dentry, struct iattr *attr)
+{
+	struct inode *inode = d_inode(dentry);
+	struct nfs4_inode_acl *acl;
+	int error;
+
+	acl = nfs4_acl_setattr_prepare(idmap, inode, attr);
+	if (IS_ERR(acl))
+		return PTR_ERR(acl);
+	error = __shmem_setattr(idmap, dentry, attr);
+	if (error)
+		nfs4_acl_setattr_abort(acl);
+	else
+		nfs4_acl_setattr_commit(inode, acl);
 	return error;
 }
 
@@ -4096,6 +4117,13 @@ static int shmem_statfs(struct dentry *dentry, struct kstatfs *buf)
 	return 0;
 }
 
+static int shmem_acl_create(struct inode *dir, struct inode *inode)
+{
+	if (IS_NFS4ACL(dir))
+		return nfs4_acl_create(dir, inode);
+	return simple_acl_create(dir, inode);
+}
+
 /*
  * File creation. Allocate an inode, and we're done..
  */
@@ -4114,7 +4142,7 @@ shmem_mknod(const struct mnt_idmap *idmap, struct inode *dir,
 	if (IS_ERR(inode))
 		return PTR_ERR(inode);
 
-	error = simple_acl_create(dir, inode);
+	error = shmem_acl_create(dir, inode);
 	if (error)
 		goto out_iput;
 	error = security_inode_init_security(inode, dir, &dentry->d_name,
@@ -4155,7 +4183,7 @@ shmem_tmpfile(const struct mnt_idmap *idmap, struct inode *dir,
 					     shmem_initxattrs, NULL);
 	if (error && error != -EOPNOTSUPP)
 		goto out_iput;
-	error = simple_acl_create(dir, inode);
+	error = shmem_acl_create(dir, inode);
 	if (error)
 		goto out_iput;
 	d_tmpfile(file, inode);
@@ -4611,6 +4639,9 @@ static const struct xattr_handler * const shmem_xattr_handlers[] = {
 	&shmem_security_xattr_handler,
 	&shmem_trusted_xattr_handler,
 	&shmem_user_xattr_handler,
+#ifdef CONFIG_TMPFS_NFS4_ACL
+	&nfs4_acl_xattr_handler,
+#endif
 	NULL
 };
 
@@ -4742,6 +4773,7 @@ enum shmem_param {
 	Opt_casefold_version,
 	Opt_casefold,
 	Opt_strict_encoding,
+	Opt_nfs4acl,
 };
 
 static const struct constant_table shmem_param_enums_huge[] = {
@@ -4764,6 +4796,9 @@ const struct fs_parameter_spec shmem_fs_parameters[] = {
 	fsparam_flag  ("inode32",	Opt_inode32),
 	fsparam_flag  ("inode64",	Opt_inode64),
 	fsparam_flag  ("noswap",	Opt_noswap),
+#ifdef CONFIG_TMPFS_NFS4_ACL
+	fsparam_flag  ("nfs4acl",	Opt_nfs4acl),
+#endif
 #ifdef CONFIG_TMPFS_QUOTA
 	fsparam_flag  ("quota",		Opt_quota),
 	fsparam_flag  ("usrquota",	Opt_usrquota),
@@ -4927,6 +4962,9 @@ static int shmem_parse_one(struct fs_context *fc, struct fs_parameter *param)
 		}
 		ctx->noswap = true;
 		break;
+	case Opt_nfs4acl:
+		ctx->nfs4acl = true;
+		break;
 	case Opt_quota:
 		if (fc->user_ns != &init_user_ns)
 			return invalfc(fc, "Quotas in unprivileged tmpfs mounts are unsupported");
@@ -5085,6 +5123,11 @@ static int shmem_reconfigure(struct fs_context *fc)
 		goto out;
 	}
 
+	if (ctx->nfs4acl && !(fc->root->d_sb->s_iflags & SB_I_NFS4ACL)) {
+		err = "Cannot switch to NFSv4 ACLs on remount";
+		goto out;
+	}
+
 	if (ctx->seen & SHMEM_SEEN_QUOTA &&
 	    !sb_any_quota_loaded(fc->root->d_sb)) {
 		err = "Cannot enable quota on remount";
@@ -5184,6 +5227,8 @@ static int shmem_show_options(struct seq_file *seq, struct dentry *root)
 	mpol_put(mpol);
 	if (sbinfo->noswap)
 		seq_printf(seq, ",noswap");
+	if (root->d_sb->s_iflags & SB_I_NFS4ACL)
+		seq_puts(seq, ",nfs4acl");
 #ifdef CONFIG_TMPFS_QUOTA
 	if (sb_has_quota_active(root->d_sb, USRQUOTA))
 		seq_printf(seq, ",usrquota");
@@ -5236,6 +5281,39 @@ static void shmem_put_super(struct super_block *sb)
 static const struct dentry_operations shmem_ci_dentry_ops = {
 	.d_hash = generic_ci_d_hash,
 	.d_compare = generic_ci_d_compare,
+};
+#endif
+
+#ifdef CONFIG_TMPFS_NFS4_ACL
+static bool shmem_supports_nfs4_acl(const struct super_block *sb,
+				    enum nfs4_acl_type type)
+{
+	return type == NFS4ACL_ACL || type == NFS4ACL_DACL;
+}
+
+static u32 shmem_nfs4_aclsupport(const struct super_block *sb)
+{
+	return ACL4_SUPPORT_ALLOW_ACL | ACL4_SUPPORT_DENY_ACL;
+}
+
+static struct nfs4_acl *shmem_get_nfs4_acl(struct dentry *dentry,
+					   enum nfs4_acl_type type)
+{
+	return nfs4_acl_inode_get(d_inode(dentry));
+}
+
+static int shmem_set_nfs4_acl(struct dentry *dentry, enum nfs4_acl_type type,
+			      const struct nfs4_acl *acl)
+{
+	/* There are no idmapped mounts with SB_I_NOIDMAP. */
+	return nfs4_acl_inode_set(&nop_mnt_idmap, d_inode(dentry), acl);
+}
+
+static const struct nfs4_acl_operations shmem_nfs4_acl_ops = {
+	.supports	= shmem_supports_nfs4_acl,
+	.aclsupport	= shmem_nfs4_aclsupport,
+	.get_acl	= shmem_get_nfs4_acl,
+	.set_acl	= shmem_set_nfs4_acl,
 };
 #endif
 
@@ -5339,6 +5417,14 @@ static int shmem_fill_super(struct super_block *sb, struct fs_context *fc)
 #endif
 #ifdef CONFIG_TMPFS_POSIX_ACL
 	sb->s_flags |= SB_POSIXACL;
+#endif
+#ifdef CONFIG_TMPFS_NFS4_ACL
+	if (ctx->nfs4acl) {
+		sb->s_flags &= ~SB_POSIXACL;
+		/* The umask does not apply where an ACL is inherited. */
+		sb->s_iflags |= SB_I_NFS4ACL | SB_I_NOIDMAP | SB_I_NOUMASK;
+		sb->s_nfs4_acl_op = &shmem_nfs4_acl_ops;
+	}
 #endif
 	uuid_t uuid;
 	uuid_gen(&uuid);

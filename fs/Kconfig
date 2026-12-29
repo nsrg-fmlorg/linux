@@ -217,6 +217,20 @@ config TMPFS_XATTR
 
 	  If unsure, say N.
 
+config TMPFS_NFS4_ACL
+	bool "Tmpfs NFSv4 Access Control Lists"
+	depends on TMPFS_XATTR
+	select FS_NFS4_ACL
+	default n
+	help
+	  This lets a tmpfs mounted with the option "nfs4acl" have NFSv4 ACLs
+	  in place of POSIX ACLs.  They are enforced for local access, and
+	  nfsd offers them to its clients.
+
+	  To set and show them, use nfs4_setfacl(1) and nfs4_getfacl(1).
+
+	  If unsure, say N.
+
 config TMPFS_INODE64
 	bool "Use 64-bit ino_t by default in tmpfs"
 	depends on TMPFS && 64BIT

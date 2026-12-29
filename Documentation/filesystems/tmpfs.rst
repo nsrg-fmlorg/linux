@@ -108,6 +108,21 @@ noswap  Disables swap. Remounts must respect the original settings.
         By default swap is enabled.
 ======  ===========================================================
 
+With CONFIG_TMPFS_NFS4_ACL, tmpfs can have NFSv4 ACLs (RFC 8881 section 6) in
+place of POSIX ACLs:
+
+=======  ===================================================================
+nfs4acl  Files have NFSv4 ACLs. This cannot be changed on remount, and such a
+         tmpfs cannot be mounted idmapped.
+=======  ===================================================================
+
+The ACL is the extended attribute system.nfs4_acl, which nfs4_getfacl(1) and
+nfs4_setfacl(1) use. Setting it sets the mode as well. chmod(2) does not change
+the ACL, but limits it: nobody gets more than the mode allows, where the group
+permissions stand for every user and group that the ACL names. The attribute
+shows what is left of the ACL. A later chmod(2) to a wider mode brings back what
+an earlier one took, and setting an ACL ends the limit.
+
 tmpfs also supports Transparent Huge Pages which requires a kernel
 configured with CONFIG_TRANSPARENT_HUGEPAGE and with huge supported for
 your system (has_transparent_hugepage(), which is architecture specific).
