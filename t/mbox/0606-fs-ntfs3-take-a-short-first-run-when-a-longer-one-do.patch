@@ -1,4 +1,4 @@
-From 5a6c3502884f338c23c77692afd2b4d880b8356f Mon Sep 17 00:00:00 2001
+From 6bf9cbc3354869126990b2e5ac9989b3584304cb Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Tue, 29 Dec 2026 17:52:25 +0900
 Subject: [PATCH 606/623] fs/ntfs3: take a short first run when a longer one

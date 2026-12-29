@@ -1,4 +1,4 @@
-From 37c5043e7c351967878512313d856f0c79aff674 Mon Sep 17 00:00:00 2001
+From f7f2f3c36ca2627aae9ad8dd8eca79ab012e28fb Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Fri, 25 Dec 2026 18:00:00 +0900
 Subject: [PATCH 107/107] fs/ntfs3: drop the mapping pairs when a file loses

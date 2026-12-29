@@ -1,4 +1,4 @@
-From dafda900f2ce33e164a60927c71a41f11bd8b0e1 Mon Sep 17 00:00:00 2001
+From 5974513b2c2f9566ff115bbd570d4f06f94d2ce7 Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Tue, 29 Dec 2026 17:53:33 +0900
 Subject: [PATCH 612/623] fs/ntfs3: keep "nocase" as it was mounted on a

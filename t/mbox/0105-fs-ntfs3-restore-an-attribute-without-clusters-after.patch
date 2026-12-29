@@ -1,4 +1,4 @@
-From c3f54551fbe0455ff5579eb4f2851cb9460708e0 Mon Sep 17 00:00:00 2001
+From c149e7f6db8249c52a8e7119537c3040365186e9 Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Tue, 29 Dec 2026 22:20:00 +0900
 Subject: [PATCH 105/107] fs/ntfs3: restore an attribute without clusters after
@@ -17,6 +17,12 @@ the record keeps the runs of the clusters which undo_1 frees.
 Let mi_pack_runs() pack an empty range.  It leaves the zero that ends
 the mapping pairs and sets evcn to svcn - 1.  No other caller asks for
 an empty range.
+
+I checked this with an error injected into ni_insert_nonresident(), for
+a file that had been truncated to nothing and whose first new run was
+packed in part.  Without the change fallocate() returned ENOSPC, and
+every later call on the file failed with EINVAL.  With it the file is as
+it was before the call, and the next fallocate() extends it.
 
 Fixes: 0e5b044cbf3a ("fs/ntfs3: Refactoring attr_set_size to restore after errors")
 Cc: stable@vger.kernel.org

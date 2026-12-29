@@ -1,4 +1,4 @@
-From f4e3d10508ed762170a8aad447d8d911083d21bf Mon Sep 17 00:00:00 2001
+From a6cc21b8cf493e2d5101d0ac830c6883c93a7c25 Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Tue, 29 Dec 2026 05:00:00 +0900
 Subject: [PATCH 608/623] fs/ntfs3: match a name in the other case with

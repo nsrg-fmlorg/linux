@@ -1,4 +1,4 @@
-From ea4d24db5abba555ae67b574827502a04a2bbc46 Mon Sep 17 00:00:00 2001
+From 6571ca23a34e7f72259236a99cc38c7fc320761c Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Tue, 29 Dec 2026 04:20:00 +0900
 Subject: [PATCH 623/623] fs/ntfs3: create a symlink to a directory as a

@@ -1,4 +1,4 @@
-From d85496f44c4998717139920cec8cd6b034edad5f Mon Sep 17 00:00:00 2001
+From 51c49ab9d17aeb6e6c504378cb031a535d575a51 Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Fri, 25 Dec 2026 18:00:00 +0900
 Subject: [PATCH 615/623] fs/ntfs3: count all removed clusters when a collapse

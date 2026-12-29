@@ -1,4 +1,4 @@
-From a814be842723002f6621e4930cd2e0de2e8e092f Mon Sep 17 00:00:00 2001
+From d96b7c2d8762097b99e436b4fa7ca6ab2896534e Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Tue, 29 Dec 2026 10:19:22 +0900
 Subject: [PATCH 611/623] fs/ntfs3: drop the dentry of a removed name with

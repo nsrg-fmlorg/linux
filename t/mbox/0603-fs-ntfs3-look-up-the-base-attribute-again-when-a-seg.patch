@@ -1,4 +1,4 @@
-From 5b880034953beb132ccd1141fabdf30196d899dd Mon Sep 17 00:00:00 2001
+From b3354f828d0f7fc30b416772bff9db2c60b2c250 Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Fri, 25 Dec 2026 18:00:00 +0900
 Subject: [PATCH 603/623] fs/ntfs3: look up the base attribute again when a

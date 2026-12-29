@@ -1,4 +1,4 @@
-From dbfd50f0776f8843edc0376cec576f1054f51d87 Mon Sep 17 00:00:00 2001
+From c6bbcd511754ae39c0f7b71dea0b89395eada3ae Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Tue, 29 Dec 2026 04:20:00 +0900
 Subject: [PATCH 622/623] fs/ntfs3: keep the directory flag of a symlink to a

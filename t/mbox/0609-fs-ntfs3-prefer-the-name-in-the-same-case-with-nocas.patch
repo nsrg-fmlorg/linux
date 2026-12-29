@@ -1,4 +1,4 @@
-From e47c4db4c403a9e0f13ebd4783450db0945e6c30 Mon Sep 17 00:00:00 2001
+From 851d6abf2c09e28f245f55d957359c0aa2231b8e Mon Sep 17 00:00:00 2001
 From: Showta Ishizaki <zakinko@snowrabbit.org>
 Date: Tue, 29 Dec 2026 07:10:00 +0900
 Subject: [PATCH 609/623] fs/ntfs3: prefer the name in the same case with
