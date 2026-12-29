@@ -1567,8 +1567,10 @@ nfqnl_rcv_dev_event(struct notifier_block *this,
 {
 	struct net_device *dev = netdev_notifier_info_to_dev(ptr);
 
-	/* Drop any packets associated with the downed device */
-	if (event == NETDEV_DOWN)
+	/* Drop any packets associated with the downed device, or with one
+	 * that will not pass them on the way it did when they were queued.
+	 */
+	if (event == NETDEV_DOWN || event == NETDEV_FLUSH_SENDERS)
 		nfqnl_dev_drop(dev_net(dev), dev->ifindex);
 	return NOTIFY_DONE;
 }
