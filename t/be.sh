@@ -2,7 +2,7 @@
 # $N: base, lbl (the label set), v2 (the 13 for the names of streams), v2lbl (both).
 #     kbase, k01, kdl: symbolic links (be3.c), without the diffs, with those for junctions and drives, and with those for links to directories.
 #     gbase, gall: files with several segments (be2.c), without the diffs and with those for them.
-case $N in bsent|bnew) . t/beb.sh; exit 0;; esac
+case $N in bsent|bnew|fsent|fnew) . t/beb.sh; exit 0;; esac
 K=none; . t/get.sh
 case $N in v2*) for p in $P/v2-*.diff; do ap $p; done;; esac
 case $N in *lbl) for p in $P/lbl-*.diff; do ap $p; done;; two) ap $P/s02-1.diff; ap $P/vcn-1.diff;; hdr) ap $P/hdr-1.diff;;
