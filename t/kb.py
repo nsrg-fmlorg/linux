@@ -118,14 +118,28 @@ def s_hcs():
 
 def s_haf():
 	"""attr_allocate_frame() when a segment cannot be removed: a compressed file of ntfs-3g with many segments, each frame written again with data that does not compress."""
+	haf(False)
+
+def s_haf2():
+	"""The same with a file that ntfs3 wrote into a compressed directory."""
+	haf(True)
+
+def haf(by3):
 	if not hooks():
 		note('  no hooks in this kernel'); return
 	fresh('128M'); g_opt('compression'); os.mkdir(M + '/d'); sh('setfattr -h -v 0x00080000 -n system.ntfs_attrib %s/d' % M); p = M + '/d/f'
 	fr = 16 * C; n = 300; want = []
-	with open(p, 'wb', 0) as f, open(M + '/d/g', 'wb', 0) as g:	# ntfs-3g compresses; the two files grow in turn
+	if by3:
+		g3um(); mnt()
+	with open(p, 'wb', 0) as f, open(M + '/d/g', 'wb', 0) as g:	# the two files grow in turn
 		for i in range(n):
 			b = b''.join(b'%06d text %d ' % (i, k // 40) for k in range(6000))[:fr - 5000] + A[i * 5000 % (1 << 20):][:5000]; f.write(b); g.write(b); want.append(b)
-	g3um()
+			if by3:
+				os.fsync(f.fileno()); os.fsync(g.fileno())
+	if by3:
+		um()
+	else:
+		g3um()
 	s0 = segs('f'); mnt(); seen(); hset(6); fd = os.open(p, os.O_RDWR); hit = None
 	for i in range(n):
 		b = B[i * 13 % 4096:][:fr]; e = err(lambda: os.pwrite(fd, b, i * fr)); e2 = err(lambda: os.fsync(fd))
