@@ -8729,8 +8729,10 @@ int netdev_walk_all_upper_dev_rcu(struct net_device *dev,
 EXPORT_SYMBOL_GPL(netdev_walk_all_upper_dev_rcu);
 
 /* Walk only what passes the frame down as it is: a bond or team, a
- * VLAN, a macvlan and a bridge.  Below anything else the frame is built
- * anew, as a vxlan device does on its underlay.
+ * VLAN, a macvlan, an ipvlan and a bridge.  Below anything else the
+ * frame is built anew, as a vxlan device does on its underlay.  An
+ * ipvlan passes the frame down in the L2 mode only, but the mode is the
+ * port's and can change: walk it in every mode.
  */
 static bool netdev_passes_frame_down(const struct net_device *dev)
 {
@@ -8742,7 +8744,8 @@ static bool netdev_passes_frame_down(const struct net_device *dev)
 	 * and priv_flags can change meanwhile.
 	 */
 	return data_race(netif_is_lag_master(dev) || is_vlan_dev(dev) ||
-			 netif_is_macvlan(dev) || netif_is_bridge_master(dev));
+			 netif_is_macvlan(dev) || netif_is_ipvlan(dev) ||
+			 netif_is_bridge_master(dev));
 }
 
 /* A bridge can hold BR_MAX_PORTS ports, each of them stacked again, and
@@ -8782,8 +8785,8 @@ static bool __netdev_lowers_start_eth(struct net_device *dev, int depth,
  * hands them the frame as it is.  An IFF_TUN device that TUNSETLINK made
  * ARPHRD_ETHER takes a frame that is L3 from offset 0, and it can be a
  * port of a port, or of a bridge.  True if @dev is no bond, team, VLAN,
- * macvlan or bridge, or if every device below it, down through those,
- * has dev_has_eth_header().  False also past NETDEV_LOWERS_WALK_MAX
+ * macvlan, ipvlan or bridge, or if every device below it, down through
+ * those, has dev_has_eth_header().  False also past NETDEV_LOWERS_WALK_MAX
  * devices.
  */
 bool netdev_lowers_start_eth(const struct net_device *dev)
