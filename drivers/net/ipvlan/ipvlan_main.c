@@ -885,6 +885,13 @@ static int ipvlan_device_event(struct notifier_block *unused,
 		ret = NOTIFY_BAD;
 		break;
 
+	case NETDEV_FLUSH_SENDERS:
+		/* ipvlan_xmit_mode_l2() leaves multicast frames to the
+		 * work, which hands them to the port device later.
+		 */
+		flush_work(&port->wq);
+		break;
+
 	case NETDEV_NOTIFY_PEERS:
 	case NETDEV_BONDING_FAILOVER:
 	case NETDEV_RESEND_IGMP:
