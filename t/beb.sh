@@ -1,8 +1,8 @@
 # s390x (64 bit, big-endian, KASAN) under TCG, on the tree with all that is on the list.
-# $N: bsent (that tree) or bnew (with the diff for the frame, the one for $Reparse, and the test hooks that tell which branch ran).
+# $N: bsent (that tree, with the two fixes of others) or bnew (with the diff for the frame, the one for $Reparse, and the test hooks that tell which branch ran).
 # be5.c: writes into the holes of a sparse file of ntfs-3g.  be4.c: symlinks made and removed.
 K=none; . t/get.sh
-ap $P/sent-all.diff; ap $P/zhl-1.diff
+ap $P/sent-all.diff; ap $P/zhl-1.diff; ap $P/shao-1.diff; ap $P/cho-1.diff	# the two fixes of others that a write into a hole needs
 if [ $N = bnew ]; then for p in zfrm-1 rp2-1 hk-core hk-frm hk-rp; do ap $P/$p.diff; done; fi
 X=s390x-linux-gnu-
 mk() { command make ARCH=s390 CROSS_COMPILE=$X CC="ccache ${X}gcc" "$@"; }
@@ -22,9 +22,19 @@ with open("m/f", "wb", 0) as f, open("m/g", "wb", 0) as g:
         b = bytes([v % 251 + 1]) * c; f.seek(v * c); f.write(b); g.write(b)
 '
     sudo umount m; sleep 1
+  else	# links with other tags than the one of ntfs3: symlinks of ntfs-3g, and junctions set through ntfs-3g
+    sudo ntfs-3g b m; sudo mkdir m/sub
+    for i in 0 1 2 3; do sudo ln -s sub m/g$i; done
+    for i in 0 1; do sudo mkdir m/j$i; sudo setfattr -h -n system.ntfs_reparse_data -v 0x$(python3 -I -c '
+import struct
+s = "\\??\\C:\\sub".encode("utf-16-le"); p = "C:\\sub".encode("utf-16-le")
+b = struct.pack("<HHHH", 0, len(s), len(s) + 2, len(p)) + s + bytes(2) + p + bytes(2)
+print((struct.pack("<IHH", 0xA0000003, len(b), 0) + b).hex())') m/j$i || echo "setfattr j$i failed"; done
+    sudo umount m; sleep 1
+    echo "## before: $(python3 -I -c "import sys; sys.path.insert(0, '$T'); import rindex; print(rindex.check('b'), rindex.tags('b'))" 2>&1 | tail -1)"
   fi
   echo "## ---- $B on $N"
   timeout 2400 qemu-system-s390x -M s390-ccw-virtio -cpu max,zpci=on -m 2G -smp 2 -nographic -kernel linux/arch/s390/boot/bzImage -initrd initrd -append 'console=ttysclp0 panic=-1' -drive file=b,if=virtio,format=raw < /dev/null > log 2>&1 || echo "qemu $?"
   grep -aE '^## |KASAN|BUG|WARNING|ntfs3|Oops|Unhandled' log || true; grep -qa '^## end' log || tail -40 log
-  if [ $B = be5 ]; then python3 -I $T/segs.py b f || echo 'segs failed'; else echo "## $(python3 -I $T/rindex.py b)" || echo 'rindex failed'; fi
+  if [ $B = be5 ]; then python3 -I $T/segs.py b f 2>&1 | cut -c1-600 | tail -3; else echo "## after: $(python3 -I -c "import sys; sys.path.insert(0, '$T'); import rindex; print(rindex.check('b'), rindex.tags('b'))" 2>&1 | tail -1)"; fi
 done

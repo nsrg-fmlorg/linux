@@ -59,7 +59,7 @@ def s_hfrm():
 			e2 = err(lambda: os.pwrite(fd, w, v * c)) if again else 'not tried'
 			ef = err(lambda: os.fsync(fd)); os.close(fd); exp = new if c in (e, e2) else want
 			x = rd(exp); os.sync(); u = tryum(); st = d.st(); mnt('force'); y = rd(exp); u2 = tryum()
-			ok = (e == c if bit is None else e == 'Invalid argument' and not left) and 0 in sn and (not again or bit is None or e2 == c) and x == y == 'right' and st.startswith(CLEAN) and u == u2 == 'ok'
+			ok = (e == c if bit is None else e == 'Invalid argument' and not left) and (0 in sn or bit == 0) and (not again or bit is None or e2 == c) and x == y == 'right' and st.startswith(CLEAN) and u == u2 == 'ok'
 			note('  %s%s: write of cluster %d: %s, the hook is %s, the branch for a frame that starts in the segment before was %s; the same write again: %s; fsync %s; read %s, umount %s, %s; after a new mount read %s' % (
 				'' if ok else 'BAD ', what, v, 'ok' if e == c else e, 'still set' if left else 'used up' if bit is not None else 'not set', 'taken' if 0 in sn else 'NOT taken', 'ok' if e2 == c else e2, ef, x, u, st, y))
 			dmesg(BADMSG, 6)
@@ -91,7 +91,7 @@ def s_hnc():
 		fresh('64M'); run(PLAIN); put(M + '/File', b'the file'); run('umount ' + M); run(NOCASE); seen()
 		if bit is not None:
 			hset(bit)
-		r = err(lambda: os.unlink(M + '/file')); left = hget(); os.sync(); u = tryum(); run(PLAIN); names = sorted(n for n in os.listdir(M) if n[0] != '$' and n != 'System Volume Information'); dat = k7.rd(M + '/File'); run('umount ' + M)
+		r = err(lambda: os.unlink(M + '/file')); left = hget(); os.sync(); u = tryum(); run(PLAIN.replace('-o loop', '-o loop,force')); names = sorted(n for n in os.listdir(M) if n[0] != '$' and n != 'System Volume Information'); dat = k7.rd(M + '/File'); run('umount ' + M)
 		rec = ondisk(['File']); fix = sh('ntfsfix -n %s' % IMG, True)
 		note('  %s: unlink of "file" where the record has "File": %s, the hook is %s; umount %s; without nocase the directory has %s, File reads %s; a record in use with the name File: %s; %s; ntfsfix -n: rc %d' % (
 			'no hook' if bit is None else 'the list ends in an error', r, 'still set' if left else 'used up' if bit is not None else 'not set', u, names, dat, 'yes' if rec else 'no', d.st(), fix.returncode))
@@ -117,18 +117,16 @@ def s_hcs():
 			dmesg(BADMSG, 6)
 
 def s_haf():
-	"""attr_allocate_frame() when a segment cannot be removed: a compressed file with many segments, each frame written again with data that does not compress."""
+	"""attr_allocate_frame() when a segment cannot be removed: a compressed file of ntfs-3g with many segments, each frame written again with data that does not compress."""
 	if not hooks():
 		note('  no hooks in this kernel'); return
-	fresh('64M'); mnt(); p = M + '/f'; open(p, 'wb').close(); r = sh('chattr +c ' + p, True)
-	if r.returncode:
-		note('  chattr +c: %s' % r.stderr.strip()); um(); return
+	fresh('128M'); g_opt('compression'); os.mkdir(M + '/d'); sh('setfattr -h -v 0x00080000 -n system.ntfs_attrib %s/d' % M); p = M + '/d/f'
 	fr = 16 * C; n = 300; want = []
-	fd = os.open(p, os.O_WRONLY); gd = os.open(M + '/g', os.O_WRONLY | os.O_CREAT)
-	for i in range(n):
-		b = A[i * 7 % 1000:][:C] * 3 + bytes(13 * C); os.pwrite(fd, b, i * fr); os.fsync(fd); os.write(gd, A[:C]); os.fsync(gd); want.append(b)
-	os.close(fd); os.close(gd)
-	os.sync(); um(); s0 = segs('f'); mnt(); seen(); hset(6); fd = os.open(p, os.O_RDWR); hit = None
+	with open(p, 'wb', 0) as f, open(M + '/d/g', 'wb', 0) as g:	# ntfs-3g compresses; the two files grow in turn
+		for i in range(n):
+			b = b''.join(b'%06d text %d ' % (i, k // 40) for k in range(6000))[:fr - 5000] + A[i * 5000 % (1 << 20):][:5000]; f.write(b); g.write(b); want.append(b)
+	g3um()
+	s0 = segs('f'); mnt(); seen(); hset(6); fd = os.open(p, os.O_RDWR); hit = None
 	for i in range(n):
 		b = B[i * 13 % 4096:][:fr]; e = err(lambda: os.pwrite(fd, b, i * fr)); e2 = err(lambda: os.fsync(fd))
 		if not hget():

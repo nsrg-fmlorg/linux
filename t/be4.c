@@ -37,6 +37,7 @@ static void seen(void)
 
 int main(void)
 {
+	struct stat st;
 	char p[64], t[800];
 	int i, n;
 
@@ -63,6 +64,14 @@ int main(void)
 	for (i = 0; i < 4; i++) {
 		snprintf(p, sizeof(p), "/m/t/l%d", i);
 		printf("## unlink l%d: %s\n", i, say(unlink(p)));
+	}
+	for (i = 0; i < 4; i++) {	/* links of ntfs-3g, with other tags */
+		snprintf(p, sizeof(p), "/m/g%d", i);
+		if (!lstat(p, &st))
+			printf("## unlink g%d: %s\n", i, say(unlink(p)));
+		snprintf(p, sizeof(p), "/m/j%d", i);
+		if (!lstat(p, &st))
+			printf("## rmdir j%d: %s\n", i, say(rmdir(p)));
 	}
 	sync();
 	seen();

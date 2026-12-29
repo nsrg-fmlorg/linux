@@ -136,5 +136,12 @@ def dirs(path, base=0):
 	lost = [n for r in allat for a in allat[r] if a['type'] == 0x30 for n in [p.fname(a)[0]] if n not in ref.get((struct.unpack_from('<Q', a['data'])[0] & 0xffffffffffff, r), [])]
 	v.f.close(); return '$I30: entries without a file %d %s, files without an entry %d %s' % (len(bad), bad[:4], len(lost), lost[:4])
 
+def tags(path, base=0):
+	"""How many entries each tag has."""
+	out, _ = load(path, base); c = {}
+	for e in out:
+		c[hex(e[1])] = c.get(hex(e[1]), 0) + 1
+	return 'tags %s' % sorted(c.items())
+
 if __name__ == '__main__':
 	print(check(sys.argv[1], int(sys.argv[2]) if len(sys.argv) > 2 else 0))

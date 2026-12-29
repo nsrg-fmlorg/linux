@@ -42,13 +42,13 @@ static void chk(const char *what)
 {
 	static unsigned char b[C];
 	int fd = open("/m/f", O_RDONLY);
-	long v, i, bad = 0, first = -1;
+	long v, i, bad = 0, unread = 0, first = -1;
 	int want;
 
 	for (v = 0; v < N; v++) {
 		want = v % 3 == 1 ? v % 251 + 1 : done[v] ? 0xee : 0;
 		if (pread(fd, b, C, v * C) != C) {
-			bad++;
+			unread++;
 			continue;
 		}
 		for (i = 0; i < C; i++)
@@ -61,7 +61,7 @@ static void chk(const char *what)
 		}
 	}
 	close(fd);
-	printf("## %s: %ld of %d clusters wrong, first %ld\n", what, bad, N, first);
+	printf("## %s: open %s; %ld of %d clusters wrong, first %ld; %ld not read\n", what, fd < 0 ? strerror(errno) : "ok", bad, N, first, unread);
 }
 
 int main(void)
@@ -99,7 +99,7 @@ int main(void)
 	chk("after the writes");
 	seen();
 	printf("## umount: %s\n", say(umount("/m")));
-	printf("## mount: %s\n", say(mount("/dev/vda", "/m", "ntfs3", 0, "")));
+	printf("## mount with force: %s\n", say(mount("/dev/vda", "/m", "ntfs3", 0, "force")));
 	chk("after a new mount");
 	sync();
 	printf("## umount: %s\n", say(umount("/m")));
