@@ -799,7 +799,7 @@ static void ipgre_link_update(struct net_device *dev, bool set_mtu)
 	len = tunnel->tun_hlen - len;
 	tunnel->hlen = tunnel->hlen + len;
 
-	if (dev->header_ops)
+	if (dev->header_ops == &ipgre_header_ops)
 		dev->hard_header_len += len;
 	else
 		dev->needed_headroom += len;
