@@ -1,0 +1,31 @@
+name: md raid5 resume
+permissions: { contents: read }
+on: { push: { branches: [md-raid5-resume] } }
+concurrency: { group: md-raid5-resume, cancel-in-progress: true }
+jobs:
+  kernel:
+    name: kernel ${{ matrix.k }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 30
+    strategy: { matrix: { k: [s, d, p, f] } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/cache@v4
+        with: { path: ~/.cache/ccache, key: "mdres-${{ matrix.k }}-${{ github.run_id }}", restore-keys: "mdres-${{ matrix.k }}-" }
+      - run: bash md/build.sh ${{ matrix.k }}
+      - uses: actions/upload-artifact@v4
+        with: { name: "k-${{ matrix.k }}", path: work, include-hidden-files: true, if-no-files-found: error, retention-days: 3 }
+  run:
+    needs: kernel
+    name: run ${{ matrix.n }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 50
+    strategy: { fail-fast: false, matrix: { n: [1, 2, 3, 4] } }
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: a }
+      - run: mkdir k; for x in s d p f; do mv a/k-$x k/$x; done; bash md/run.sh 4
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "out-${{ matrix.n }}", path: out, retention-days: 7 }

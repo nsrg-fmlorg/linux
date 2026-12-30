@@ -1,0 +1,6 @@
+#!/bin/sh
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root TERM=dumb MDADM_NO_UDEV=1
+mount -t proc proc /proc; mount -t sysfs sys /sys; mount -t devtmpfs dev /dev 2>/dev/null; mkdir -p /run /tmp /dev/shm; mount -t tmpfs run /run; mkdir -p /run/mdadm; mount -t tmpfs tmp /tmp
+ln -sf /proc/self/fd /dev/fd; echo 4 > /proc/sys/kernel/printk
+T=$(sed 's/.*T=//' /proc/cmdline | tr : ' '); echo "GUEST $(uname -r) $T"
+python3 -u /t/g.py $T 2>&1; dmesg | grep -A25 -E 'BUG|WARNING|md:|md/raid' | cut -c1-150 | tail -60; echo "GUEST END"; echo o > /proc/sysrq-trigger; sleep 60
